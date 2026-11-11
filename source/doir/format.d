@@ -433,7 +433,7 @@ unittest { // indentation, spacing, blank lines, comments and multi-line tokens,
 	scope(exit) fp.string.free(commented);
 	assert(fp.string.slice(commented) == "n : namespace = // c\n{\n}\n");
 	// The corpus formats without changing what it parses to (only its layout), and the printer agrees with the formatter on layout.
-	static immutable string[5] corpus = ["standard.doir", "reference/compiler.doir", "reference/machine.doir", "reference/host.doir", "reference/backends.doir"];
+	static immutable string[10] corpus = ["standard.doir", "standard.os.doir", "os.linux.doir", "os.windows.doir", "os.freestanding.doir", "reference/compiler.doir", "reference/machine.doir", "reference/operating_system.doir", "reference/host.doir", "reference/backends.doir"];
 	foreach (path; corpus) {
 		static import doir.source;
 		char* text = fp.io.readFile(path).get;

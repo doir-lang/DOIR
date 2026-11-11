@@ -9,7 +9,7 @@ A `*.reject.doir` file in `tests/syntax`, or in `tests/conformance` with a case 
 
     uv run tests/parse_diff.py [file.doir...]
 
-With no files it checks the corpus (`standard.doir`, `test.doir`, `test_call.doir`), `tests/conformance` and `tests/syntax`.
+With no files it checks the corpus (`standard.doir`, `standard.os.doir`, the operating systems `os.*.doir`, `test.doir`, `test_call.doir`), `tests/conformance` and `tests/syntax`.
 Build `bin/doir` first (`dub build --compiler=ldc2`).
 """
 
@@ -57,7 +57,9 @@ def main():
 		print("bin/doir is missing; run dub build --compiler=ldc2", file=sys.stderr)
 		return 1
 	files = [pathlib.Path(a) for a in sys.argv[1:]] or (
-		[ROOT / "standard.doir", ROOT / "test.doir", ROOT / "test_call.doir"]
+		[ROOT / "standard.doir", ROOT / "standard.os.doir"]
+		+ sorted(ROOT.glob("os.*.doir"))
+		+ [ROOT / "test.doir", ROOT / "test_call.doir"]
 		+ sorted((ROOT / "tests" / "conformance").rglob("*.doir"))
 		+ sorted((ROOT / "tests" / "syntax").glob("*.doir")))
 	parser = doir_grammar.load(doir_grammar.GRAMMAR)

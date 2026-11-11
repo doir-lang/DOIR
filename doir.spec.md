@@ -241,6 +241,10 @@ One file is the program: on the host its top-level declarations run top to botto
 A build with no target gets one by default: the backend native to the machine the compiler runs on, or Mizu if that cannot be determined (`T-Value`).
 There is no `main`.
 
+A backend is a machine and an operating system together.
+Its namespace pastes both a machine file (`reference/machine.doir`, or x86 or RISC-V) and an operating-system file (`os.linux.doir`, `os.windows.doir` or `os.freestanding.doir`), and their `std` namespaces merge (`OS-Target`).
+The machine supplies `std`'s primitives, and the operating system supplies `std.os`: files, directories, processes, memory, time, threads and the heap (Part II §19).
+
 ```rust
 x86_backend : namespace = { ... }      // machine, compiler_impl and the std bodies for x86
 spirv_backend : namespace = { ... }
@@ -956,7 +960,7 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   > - **`array(τ, n)`:** the values as one array value, an ordinary binding like any other aggregate, so nothing is freed.
   >   It is ill-formed unless the count is comptime and equal to $n$.
   >   The count is comptime when running `init`, then `condition` and `step` alone without the body, folds (`C-Interpret`, in comptime memory, `MEM-Comptime`) and the body stores to none of the memory they read; so `std.while`, which has no `step`, has a comptime count only when it is zero.
-  > - **`pointer(τ)`:** element 0 of a heap allocation (`MEM-Heap`) that the loop grows as it runs, whatever the count.
+  > - **`pointer(τ)`:** element 0 of a heap allocation (`std.os.heap`, `MEM-Heap`) that the loop grows as it runs, whatever the count.
   >   The allocation begins $h$ bytes before element 0, where $h$ is the size of `std.pointer_sized` rounded up to the alignment of $\tau$, and holds the count there as a `std.pointer_sized`.
   >   `std.loop_length(p)` reads it and `std.free_loop_result(p)` frees the allocation; the caller must free it.
   >   If the heap refuses, the loop still runs every iteration and returns null.
@@ -1087,6 +1091,7 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   > The library stays loaded until the compiler exits; there is no unloading.
   > When the host can load none of the paths it is a compile error at the call, annotating each path with the loader's reason for refusing it, whose hint is to install the library or add the path it lives at.
   > A program's comptime answers now depend on a native library, so `H-Det` holds only as far as that library gives the same answers on every host.
+  > `compiler.load_library` is the same operation for code below `std` (`H-Boot`), such as an operating system loading its C library (`OS-Target`).
 - **[FP-Load] Binding a Prototype to a Library:**  
   $$
   \frac{e \vdash l \Downarrow L \quad e \vdash a \Downarrow f \quad \text{val}(f) = \{\text{FunctionReturn}, \text{Valueless}\}}{\langle c : \_ = \mathrm{std.functions.load\_from\_library}(l, a) \rangle \rightsquigarrow \text{Library}(f) := L; \quad \text{Alias}(c) := f}
@@ -1101,7 +1106,7 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   > So the prototype's type may not take a pack, a block or an always-comptime argument, since a native function has one fixed shape (`FP-Call`).
   > Binding the same prototype to the same library again changes nothing (`M-Idempotent`); binding it to a second library, or binding a function with a body, is ill-formed, a compile error at the call whose hint names the earlier library or the body.
   > A symbol the library does not define is a compile error at the call whose hint names the symbol and the library.
-  > `std.meta.functions.load_from_library` is the entity form, and `std.functions.load_from_library` wraps it (`RF-Wrapper`).
+  > `std.meta.functions.load_from_library` is the entity form, and `std.functions.load_from_library` wraps it (`RF-Wrapper`); `compiler.load_from_library` is the same operation for code below `std` (`H-Boot`).
 
 ---
 
@@ -1314,6 +1319,7 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   | Examples | `compiler.emit`, `compiler.base_type`, `compiler.levels.lower_to`, `compiler.levels.check`, `compiler.assembler.*`, `compiler.paste_file` | `std.meta.entity_of`, `std.meta.types.field_offset_bits`, `std.import` |
 
   Some names are floor rather than debt.
+  `compiler.library`, `compiler.load_library`, `compiler.load_from_library` and `compiler.set_symbol_name` are floor because the operating system pasted into a backend binds its C library below `std` (`OS-Target`); they are the same `HostServices` entries as `std.load_library`, `std.functions.load_from_library` and `std.functions.set_symbol_name`, under a second name, and `std.library` aliases `compiler.library`.
   `compiler.entity` lives at level 0 because the `compiler_impl` hooks need it below `std`, and `compiler.argument_count` and `compiler.argument` let `compiler_impl.pass_arguments` and bridge calls (`T-Bridge`) inspect call arguments without violating `L-Mono`; `compiler.paste_file` is how a build without `std` brings in files, by pasting them; `std.import`, which compiles a file separately, is not its twin but a different operation above level 0.
   One debt is visible: `compiler.entity` pins the entity type to the host word the bootstrap invented.
   And every name in Part I §7 is still called, by this repository or by the Mizu level Phase 5 ports (`mizu.doir`, `tree/D`); the legacy names nothing called (`always_comptime`, `indicate_yield`, `debug_print`, `current_entity`, `assembler.yield_register`) are retired, and a port that meets one replaces it with its `std` counterpart.
@@ -1549,12 +1555,12 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   > An allocation inside a loop body allocates on every iteration, so cells a loop reuses are allocated before it.
 - **[MEM-Heap] The Heap:**  
   $$
-  \mathrm{std.heap.allocate}(n, a),\ \mathrm{std.heap.reallocate}(p, n, a) : \mathtt{byte\_pointer} \cup \{\text{null}\} \qquad \mathrm{std.heap.free}(p)
+  \mathrm{std.os.heap.allocate}(n, a),\ \mathrm{std.os.heap.reallocate}(p, n, a) : \mathtt{byte\_pointer} \cup \{\text{null}\} \qquad \mathrm{std.os.heap.free}(p)
   $$
   > **In Plain English:** `allocate` returns `n` bytes aligned to `a`, or null when refused.
   > `reallocate` resizes `p`, keeping the first `min(old, n)` bytes, and returns null when refused, leaving `p` valid; a null `p` allocates.
   > `free` releases `p`; null is a no-op.
-  > The machine supplies the runtime bodies (`I-Extern`); the comptime host supplies the comptime ones (`MEM-Comptime`).
+  > The heap is the operating system's, not the machine's: the operating system pasted into the target supplies the runtime bodies (`OS-Sig`, `I-Extern`), and the comptime host the comptime ones (`MEM-Comptime`).
 - **[MEM-Static] Static Storage:**  
   $$
   \mathrm{std.static.allocate}(T) \rightsquigarrow v \quad \text{Flags}(v) \supseteq \{\text{Comptime}\} \quad v \text{ points to zero-initialized storage for one } T \text{ that lives as long as the program}
@@ -1574,7 +1580,7 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   $$
   \frac{\text{a memory primitive executes during } \text{cmp}(n) \text{ (C-Interpret)}}{\text{it acts on the host's comptime memory, laid out for the target (H-Target), and its pointer results are Comptime}}
   $$
-  > **In Plain English:** The comptime interpreter has a stack and a heap of its own, provided through the `HostServices` table (`H-Services`): `std.stack`, `std.heap`, `std.pointers.load`, `store`, `load_field`, `store_field`, `offset`, `element_pointer` and `difference` all work there, with target sizes, alignments and byte order, so a metaprogram can build a dynarray or a hash table.
+  > **In Plain English:** The comptime interpreter has a stack and a heap of its own, provided through the `HostServices` table (`H-Services`): `std.stack`, `std.os.heap`, `std.pointers.load`, `store`, `load_field`, `store_field`, `offset`, `element_pointer` and `difference` all work there, with target sizes, alignments and byte order, so a metaprogram can build a dynarray or a hash table.
   > Comptime stack memory lives as long as the interpreted frame; comptime heap memory not freed by the time `cmp(n)` terminates is released then (`L-Freeze`).
 - **[MEM-Escape] Comptime Pointers Stay in Comptime:**  
   $$
@@ -1812,7 +1818,7 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   > One build can have x86 and SPIR-V targets at once.
   > With one target it is the host; with several, `compiler.levels.set_host` marks the one that runs the program's root (`L-Entry`), and leaving it out or marking two is an error.
   > The host mark is read by descent, not by the scan, so it may be written in any level.
-  > A build with no target gets one by default, supplied by the compiler with that backend's own passes: the backend native to the machine the compiler runs on, or Mizu if the compiler cannot tell what that is.
+  > A build with no target gets one by default, supplied by the compiler with that backend's own passes: the backend native to the machine the compiler runs on, paired with the operating system the compiler runs on (`OS-Target`), or Mizu with the freestanding one if the compiler cannot tell what they are.
   > Whatever would have lowered straight onto `builtin` lowers onto it instead, and it is the host.
   > Where this specification indexes descent by $\tau$ (`Lowered`, `VirtualReg`$_\tau$, `T-Live`, `T-Bridge`), $\tau$ ranges over the targets.
 - **[T-Live] Declarations Are Live for a Target Set:**  
@@ -1923,10 +1929,11 @@ where $\pi^{*}$ applies $\pi$ to every entity id inside a component value (`Pare
   The compiler calls the `compiler_impl` hooks itself while lowering a function.
   Their signatures name only `compiler` and `machine` entities, so `L-Mono` holds: the entity handle they take is `compiler.entity`, which `std.meta.entity` aliases.
 
-  Beyond the table a backend supplies the body of every `standard.doir` prototype that is neither a host hook (`H-Hook`) nor given a software body by `standard.emulated.doir` (`I-Extern`), including the runtime heap behind `std.heap` (`MEM-Heap`), and its physical register classes (`REG-Phys`, Part I §7), which are calls into the builtin block.
+  Beyond the table a backend supplies the body of every `standard.doir` prototype that is neither a host hook (`H-Hook`) nor given a software body by `standard.emulated.doir` (`I-Extern`), and its physical register classes (`REG-Phys`, Part I §7), which are calls into the builtin block.
   It may define an emulated one too, and its definition then replaces the software body for every operand type that operation takes; the operations over both integers and floats have one prototype per kind (`N-Kind`), so a backend replaces the integer and float bodies separately.
   Its descent passes are not in the namespace: they are the passes of its edge onto `compiler.levels.builtin` (`L-Lower`).
   `reference/machine.doir` states the whole contract as declarations.
+  The same namespace also holds an operating system, which supplies `std.os` and the heap; that half of the signature is `OS-Sig`'s.
 - **[T-Optional] Optional Target Features:**  
   $$
   \frac{n \in \text{opt}(\mathtt{std}) \quad S \text{ does not provide } n}{\text{every alias of } n \text{ is absent: declaring it is well-formed, using it is ill-formed (A-Res)}}
@@ -1969,6 +1976,54 @@ Both registers are components on the binding's own entity, indexed per target $\
   > **In Plain English:** The register allocator for target $\tau$ maps each virtual register to a real target register (like `RAX` on x86 or `R0` on ARM), or to a stack spill slot when registers run out, and records the result on every entity holding that virtual register under target $\tau$.
   > Because `allocate` depends only on $v$, values joined by `REG-Share` share the exact same CPU register.
   > A runtime aggregate is one virtual register of its storage size; how the machine holds it is the machine's choice.
+
+---
+
+## 19. The Operating System
+
+`std` is to RISC-V what `std.os` is to POSIX: a small portable core that a target supplies, with software bodies for what can be written over it.
+`standard.os.doir` declares it and `standard.doir` pastes it into `std` (`I-Paste`); [`reference/operating_system.doir`](reference/operating_system.doir) states what an operating system must supply, as `reference/machine.doir` does for a machine.
+
+- **[OS-Target] A Target Is a Machine and an Operating System:**  
+  $$
+  \text{a backend namespace } N \text{ that pastes a machine file and an operating-system file supplies } \mathrm{sig}(\mathtt{std}) \cup \mathrm{sig}(\mathtt{std.os})\text{; their } \mathtt{std} \text{ namespaces merge (R-Merge)}
+  $$
+  > **In Plain English:** A target is not a machine alone: x86 with Linux, RISC-V with Linux, x86 with Windows and Mizu with nothing are four targets.
+  > The backend namespace pastes both files, so the machine's `std` (its primitives) and the operating system's `std` (its `std.os` bodies) are one namespace, and `std`'s prototypes bind to both through `I-Extern`, with no new mechanism: a namespace made a level adds no prefix (`R-Mangle`), so the operating system's `open` in `std.os.files` has the symbol `std.os.files.open`.
+  > An operating system is written at level 1, beside the machine, so it names the machine's `std` and the floor but not `std`'s own declarations (`L-Mono`); it restates the values of `std.os.errors` and `std.os.files.flags` it returns.
+  > It is written over the system's C library, which it loads with the floor's `compiler.load_library`, renaming each C prototype to its C symbol (`compiler.set_symbol_name`, `M-SymbolName`) and binding it with `compiler.load_from_library` (`FP-Library`, `FP-Load`, `H-Boot`).
+  > The C library's namespace sits at the backend's root, so the levels above see it like any backend member (`R-Unqual`), as a platform extension.
+  > A target pastes one operating system; two would define each `std.os` name twice (`WF-Unique`).
+- **[OS-Sig] Operating-System Signature Satisfaction:**  
+  $$
+  \frac{\text{target } S \quad n \in \mathrm{sig}(\mathtt{std.os})}{S \text{ provides } n}
+  $$
+  > **In Plain English:** `sig(std.os)` is every bodyless prototype of `std.os` not given a body in `std.os.emulated`: the calls of `std.os.files`, `directories`, `process`, `memory`, `time`, `threads` and `heap` that `reference/operating_system.doir` lists.
+  > The others, `files.write_all`, `files.read_all`, `files.size` and `files.print`, have software bodies an operating system may replace (`I-Extern`); `threads.create` is an inline wrapper over `threads.start`, since a function pointer type cannot be written below `std` (`FP-Type`).
+  > A thread entry is a DOIR function the system calls, so the backend's convention for `std.os.threads.entry_t` must be the platform's C convention; it returns nothing, since Windows keeps only 32 bits of a thread's result.
+  > Every `std.os` function type is never comptime, as `std.os.heap`'s are, so an emitted call is never folded away (`C-Call`).
+- **[OS-Result] Results Carry Their Failure:**  
+  $$
+  \mathtt{std.os.result} = \mathtt{std.pointer\_difference}; \qquad r \ge 0 \implies r \text{ is the result}; \qquad r < 0 \implies -r \in \mathtt{std.os.errors}
+  $$
+  > **In Plain English:** A call that can fail returns its result, a byte count, a position or a handle, or the negated code of a portable failure; there is no `errno`.
+  > An operating system maps its own codes onto `std.os.errors`, and one with no portable meaning onto `errors.other`.
+  > A failed call leaves its arguments as they were.
+  > A call that returns a pointer refuses with null instead, as `std.os.heap` does (`MEM-Heap`); one that copies a name returns its length and writes the name only when it fits with its terminator, so a result of at least the capacity asks for a larger buffer.
+- **[OS-Unsupported] Absent Areas Still Bind:**  
+  $$
+  \frac{n \in \mathrm{sig}(\mathtt{std.os}) \quad \text{the operating system cannot provide } n}{\text{it defines } n \text{ returning } -\mathtt{std.os.errors.unsupported}\text{, null, or nothing}}
+  $$
+  > **In Plain English:** An operating system without files, threads or a heap still defines every name, so every symbol binds and a program that uses one fails at run time with a code it can test, as POSIX's `ENOSYS`, rather than at link time.
+  > `os.freestanding.doir` is the operating system with no system at all: it stops the machine on `exit`, refuses every allocation, and fails or does nothing everywhere else.
+- **[OS-Comptime] The Native Operating System Serves Comptime:**  
+  $$
+  \frac{\text{the interpreter runs a call of } n \in \mathtt{std.os} \text{ (C-Interpret)}}{\text{it runs the native operating system's definition of } n\text{, whatever operating system the target pairs with}}
+  $$
+  > **In Plain English:** As the comptime host supplies the comptime heap (`MEM-Heap`, `MEM-Comptime`), it supplies the rest of `std.os` from the operating system the compiler itself runs on: `os.linux.doir` on Linux, `os.windows.doir` on Windows, and `os.freestanding.doir` on anything else.
+  > Their C libraries are loaded into the compiler (`FP-Library`), so a metaprogram can read a file or the clock on the build machine.
+  > When the native operating system is not the target's, the host evaluates its file for comptime alone: it is never lowered, and its libraries are no dependency of the program, so a Windows program builds on Linux.
+  > Comptime answers then depend on the build machine, so `H-Det` holds only as far as its operating system answers alike, as `FP-Library` already says of native libraries.
 
 ---
 
