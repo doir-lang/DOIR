@@ -6,7 +6,7 @@ module doir.byte_emiter;
 import ecrs.storage : EntityId;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -16,14 +16,14 @@ import doir.module_;
 
 /// The slot holding entity `e`'s emitted bytes, grown into existence and
 /// cleared: `opt.computeCompilerNamespace` can fold the same entity twice.
-private ubyte** slotFor(ref ubyte** values, EntityId e) @trusted {
+private fp.dynarray.DynamicArray!ubyte* slotFor(ref fp.dynarray.DynamicArray!(fp.dynarray.DynamicArray!ubyte) values, EntityId e) @trusted {
 	while (daLength(values) <= e)
-		fp.dynarray.pushBack(values, cast(ubyte*) null);
+		fp.dynarray.pushBack(values, fp.dynarray.DynamicArray!ubyte.init);
 	fp.dynarray.free(values[e]);
 	return &values[e];
 }
 
-private void emitNumberAssign(ref ubyte** values, ref Module mod, EntityId subtree) @trusted {
+private void emitNumberAssign(ref fp.dynarray.DynamicArray!(fp.dynarray.DynamicArray!ubyte) values, ref Module mod, EntityId subtree) @trusted {
 	// Either kind of constant is a byte here - `opt.computeCompilerNamespace`
 	// leaves a `ComptimeNumber` behind on a folded `compiler.truncate_to_byte` /
 	// `shift_right` call, and `mizu`'s `emit_register` hands exactly those to
@@ -56,7 +56,7 @@ private void emitNumberAssign(ref ubyte** values, ref Module mod, EntityId subtr
 	}
 }
 
-private void emitCall(ref ubyte** values, ref ubyte* out_, ref Module mod, EntityId subtree) @trusted {
+private void emitCall(ref fp.dynarray.DynamicArray!(fp.dynarray.DynamicArray!ubyte) values, ref fp.dynarray.DynamicArray!ubyte out_, ref Module mod, EntityId subtree) @trusted {
 	if (!hasComponent!Call(mod, subtree)) return;
 
 	// A function body is a declaration nothing jumps to, so its bytes would
@@ -92,7 +92,7 @@ private void emitCall(ref ubyte** values, ref ubyte* out_, ref Module mod, Entit
 /// namespace, and `opt.sinkDeclarations` moves every namespace below the code.
 /// Filling the table lazily during the emitting walk made a `compiler.emit`
 /// that ran before the walk reached its operand an out-of-range index instead.
-private void collectValues(ref ubyte** values, ref Module mod, EntityId subtree) @trusted {
+private void collectValues(ref fp.dynarray.DynamicArray!(fp.dynarray.DynamicArray!ubyte) values, ref Module mod, EntityId subtree) @trusted {
 	for (size_t i = 0; i < daLength(getComponent!Block(mod, subtree).related); ++i) {
 		immutable e = getComponent!Block(mod, subtree).related[i];
 		if (hasComponent!Block(mod, e)) collectValues(values, mod, e);
@@ -100,7 +100,7 @@ private void collectValues(ref ubyte** values, ref Module mod, EntityId subtree)
 	}
 }
 
-private void emitBlock(ref ubyte** values, ref ubyte* out_, ref Module mod, EntityId subtree) @trusted {
+private void emitBlock(ref fp.dynarray.DynamicArray!(fp.dynarray.DynamicArray!ubyte) values, ref fp.dynarray.DynamicArray!ubyte out_, ref Module mod, EntityId subtree) @trusted {
 	assert(hasComponent!Block(mod, subtree));
 
 	for (size_t i = 0; i < daLength(getComponent!Block(mod, subtree).related); ++i) {
@@ -115,15 +115,15 @@ private void emitBlock(ref ubyte** values, ref ubyte* out_, ref Module mod, Enti
 /// Walks `root`, returning the bytes it emits as a libfp dynarray the caller
 /// frees with `fp.dynarray.free`. The per-entity scratch is internal: every
 /// caller only ever built one, handed it straight here and freed it again.
-ubyte* emitAll(ref Module mod, EntityId root) @trusted {
-	ubyte** values = null; // indexed by entity
+fp.dynarray.DynamicArray!ubyte emitAll(ref Module mod, EntityId root) @trusted {
+	fp.dynarray.DynamicArray!(fp.dynarray.DynamicArray!ubyte) values; // indexed by entity
 	scope(exit) {
 		foreach (i; 0 .. daLength(values))
 			fp.dynarray.free(values[i]);
 		fp.dynarray.free(values);
 	}
 
-	ubyte* out_;
+	fp.dynarray.DynamicArray!ubyte out_;
 	collectValues(values, mod, root);
 	emitBlock(values, out_, mod, root);
 	return out_;

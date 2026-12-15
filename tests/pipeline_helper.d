@@ -45,7 +45,7 @@ Fixture makeModuleWithBuiltins() {
 /// straight to `parseSource`.
 struct BuilderFixture {
 	Module mod;
-	BlockBuilder* builders;
+	fp.dynarray.DynamicArray!BlockBuilder builders;
 	EntityId root = invalidEntity;
 }
 

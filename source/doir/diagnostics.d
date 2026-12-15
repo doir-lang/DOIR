@@ -7,8 +7,10 @@ module doir.diagnostics;
 import core.stdc.stdio : fprintf, stderr;
 import core.stdc.stdlib : abort;
 
-import diagnose.diagnostics : Ansi, Diagnostic, Kind, Manager, pushAnnotation;
-import diagnose.source_location : Detailed, SourceLocation;
+import diagnose.diagnostics : Ansi, Diagnostic, Kind, Manager, pushAnnotation = pushAnnotationAtEnd;
+static import diagnose.source_location;
+static import fp.string;
+import diagnose.source_location : Detailed = LineColumnRange, SourceLocation = ByteRange;
 
 import ecrs.storage : EntityId;
 
@@ -90,15 +92,24 @@ enum DiagnosticType {
 // Diagnostic construction
 // ---------------------------------------------------------------------------
 
+private string diagnosticCode(DiagnosticType type) {
+	final switch (type) {
+		static foreach (member; __traits(allMembers, DiagnosticType)) {
+			case __traits(getMember, DiagnosticType, member):
+				return member;
+		}
+	}
+}
+
 /// Builds (but does not push) the diagnostic for `type`, registering `source`
 /// against `path` so the manager can render the offending line.
 Diagnostic generateDiagnostic(DiagnosticType type, Detailed location, const(char)[] source, const(char)[] path) @trusted {
-	diagnostics().registerSource(path, source);
+	static import diagnose.diagnostics;
+	cast(void) diagnose.diagnostics.addSource(diagnostics(), path, source);
 
 	Diagnostic out_;
-	out_.hasCode = true;
-	out_.code = cast(size_t) type;
-	out_.location = location;
+	out_.location = diagnose.source_location.Location(location);
+	out_.code = diagnosticCode(type);
 
 	switch (type) {
 		// Errors
@@ -164,20 +175,42 @@ Diagnostic generateDiagnostic(DiagnosticType type, Detailed location, const(char
 	return out_;
 }
 
+/// Converts a `ByteRange` into a 1-based `LineColumnRange` against `source`.
+Detailed toDetailed(SourceLocation location, const(char)[] source) {
+	return Detailed(
+		location.file,
+		diagnose.source_location.lineColumn(source, location.startByte),
+		diagnose.source_location.lineColumn(source, location.endByte));
+}
+
+/// A point `Location` at `location.startByte` in `source`.
+diagnose.source_location.Location startPoint(SourceLocation location, const(char)[] source) {
+	immutable pos = diagnose.source_location.lineColumn(source, location.startByte);
+	return diagnose.source_location.Location(Detailed(location.file, pos, pos));
+}
+
+/// A point `Location` at the start of `location`.
+diagnose.source_location.Location startPoint(diagnose.source_location.Location location) {
+	immutable pos = location.lineColumn.start;
+	return diagnose.source_location.Location(Detailed(location.lineColumn.file, pos, pos));
+}
+
 /// Ditto, from a byte-range location.
 Diagnostic generateDiagnostic(DiagnosticType type, SourceLocation location, const(char)[] source, const(char)[] path) {
-	return generateDiagnostic(type, location.toDetailed(source), source, path);
+	return generateDiagnostic(type, toDetailed(location, source), source, path);
 }
 
 /// Builds the diagnostic for `type` and pushes it onto the global manager,
 /// returning the pushed copy so the caller can hang annotations off it.
 ref Diagnostic pushDiagnostic(DiagnosticType type, Detailed location, const(char)[] source, const(char)[] path) {
-	return diagnostics().push(generateDiagnostic(type, location, source, path));
+	static import diagnose.diagnostics;
+	return *diagnose.diagnostics.push(diagnostics(), generateDiagnostic(type, location, source, path));
 }
 
 /// Ditto, from a byte-range location.
 ref Diagnostic pushDiagnostic(DiagnosticType type, SourceLocation location, const(char)[] source, const(char)[] path) {
-	return diagnostics().push(generateDiagnostic(type, location, source, path));
+	static import diagnose.diagnostics;
+	return *diagnose.diagnostics.push(diagnostics(), generateDiagnostic(type, location, source, path));
 }
 
 
@@ -279,7 +312,7 @@ void expectsXInputs(ref Module mod, EntityId subtree, const(char)[] name, const(
 
 	Diagnostic.Annotation annotation;
 	annotation.message = text(DoirAnsi.func, name, Ansi.reset, " expects ", x, " inputs");
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 
@@ -297,7 +330,7 @@ void parameterError(ref Module mod, EntityId subtree, const(char)[] name, size_t
 	auto range = parseParameterRange(spanOf(source, location), i);
 	if (!range.isNull)
 		location.startByte += (range.get.start + range.get.end) / 2;
-	annotation.position = location.start(source);
+	annotation.range = startPoint(location, source);
 	pushAnnotation(*diag, annotation);
 }
 
@@ -315,7 +348,7 @@ void parameterError(ref Module mod, EntityId subtree, const(char)[] name, size_t
 /// shorter than the text that produced it. The message stays right either way,
 /// which is why this is worth doing rather than printing a byte offset and
 /// leaving the reader to count.
-void stringContentsError(ref Module mod, EntityId stringEntity, char* message,
+void stringContentsError(ref Module mod, EntityId stringEntity, fp.string.String message,
 	size_t offset) @trusted
 {
 	auto location = findSourceLocation(mod, stringEntity);
@@ -337,7 +370,7 @@ void stringContentsError(ref Module mod, EntityId stringEntity, char* message,
 
 	Diagnostic.Annotation annotation;
 	annotation.message = message;
-	annotation.position = location.start(source);
+	annotation.range = startPoint(location, source);
 	pushAnnotation(*diag, annotation);
 }
 
@@ -350,21 +383,35 @@ void noAssociatedRegister(ref Module mod, EntityId subtree, EntityId target) @tr
 	Diagnostic.Annotation annotation;
 	annotation.message = text("Entity ", DoirAnsi.info, cast(size_t) target, Ansi.reset,
 		" doesn't have an associated register");
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 
 /// A plain single-annotation diagnostic anchored at the whole entity, which
 /// several passes build by hand.
-void simpleCallError(ref Module mod, EntityId subtree, char* message) @trusted {
+void simpleCallError(ref Module mod, EntityId subtree, fp.string.String message) @trusted {
 	auto location = findDetailedSourceLocation(mod, subtree);
 	auto diag = &pushDiagnostic(DiagnosticType.InvalidFunctionCall,
 		location, sourceOf(mod, location), location.file);
 
 	Diagnostic.Annotation annotation;
 	annotation.message = message;
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
+}
+
+/// Compatibility UFCS wrappers over `diagnose.diagnostics` free functions.
+void clear(ref Manager mgr) @trusted {
+	static import diagnose.diagnostics;
+	diagnose.diagnostics.clear(mgr);
+}
+bool hasErrors(ref const Manager mgr) @trusted {
+	static import diagnose.diagnostics;
+	return diagnose.diagnostics.hasErrors(mgr);
+}
+size_t count(ref const Manager mgr) @trusted {
+	static import fp.dynarray;
+	return fp.dynarray.size(mgr.diagnostics);
 }
 
 
@@ -388,25 +435,26 @@ unittest { // `text` renders each piece type it accepts
 	assert(strSlice(s) == "n=42 f=1.5 s=str");
 
 	// A libfp string is a piece too, and a null one contributes nothing.
-	char* inner = text("inner");
+	auto inner = text("inner");
 	scope(exit) strFree(inner);
-	char* nested = text("[", inner, "]");
+	auto nested = text("[", inner, "]");
 	scope(exit) strFree(nested);
 	assert(strSlice(nested) == "[inner]");
 
-	char* nothing = null;
-	char* withNull = text("<", nothing, ">");
+	fp.string.String nothing;
+	auto withNull = text("<", nothing, ">");
 	scope(exit) strFree(withNull);
 	assert(strSlice(withNull) == "<>");
 
 	// `appendText` is the same thing onto an existing string.
-	char* built = text("a");
+	auto built = text("a");
 	scope(exit) strFree(built);
 	appendText(built, "b", cast(size_t) 1);
 	assert(strSlice(built) == "ab1");
 }
 
 unittest { // every catalogued diagnostic has a message, and a kind
+	static import diagnose.diagnostics;
 	static foreach (type; [
 		DiagnosticType.LanguageChangeNotSupported, DiagnosticType.FileDoesNotExist,
 		DiagnosticType.NumberingStartsAt1, DiagnosticType.NumberingOutOfOrder,
@@ -416,34 +464,35 @@ unittest { // every catalogued diagnostic has a message, and a kind
 		DiagnosticType.StringProcessingError, DiagnosticType.FailedToResolveLookup,
 	]) {{
 		auto diag = generateDiagnostic(type, Detailed.init, "", "t.doir");
-		scope(exit) diagnostics().push(diag); // takes ownership of the message
+		scope(exit) diagnose.diagnostics.push(diagnostics(), diag); // takes ownership of the message
 		assert(diag.kind == Kind.error);
-		assert(diag.hasCode && diag.code == cast(size_t) type);
-		assert(diag.message !is null);
+		assert(diag.code.length > 0);
+		assert(diag.message.ptr !is null);
 	}}
 	assert(diagnostics().hasErrors());
 	diagnostics().clear();
 
 	auto warning = generateDiagnostic(DiagnosticType.CompilerNamespaceReserved,
 		Detailed.init, "", "t.doir");
-	diagnostics().push(warning);
+	diagnose.diagnostics.push(diagnostics(), warning);
 	assert(warning.kind == Kind.warning);
 	assert(!diagnostics().hasErrors());
 	diagnostics().clear();
 
 	// `Invalid` is not a diagnostic at all: it falls through with no message.
 	auto invalid = generateDiagnostic(DiagnosticType.Invalid, Detailed.init, "", "t.doir");
-	diagnostics().push(invalid);
-	assert(invalid.message is null);
+	diagnose.diagnostics.push(diagnostics(), invalid);
+	assert(invalid.message.ptr is null);
 	diagnostics().clear();
 }
 
 unittest { // the byte-range overloads resolve their location against the source
+	static import diagnose.diagnostics;
 	enum source = "x : compiler.byte = 1\n";
 	auto diag = generateDiagnostic(DiagnosticType.InvalidType,
 		SourceLocation("t.doir", 0, 1), source, "t.doir");
-	diagnostics().push(diag);
-	assert(diag.location.file == "t.doir");
+	diagnose.diagnostics.push(diagnostics(), diag);
+	assert(diag.location.lineColumn.file == "t.doir");
 	diagnostics().clear();
 
 	pushDiagnostic(DiagnosticType.InvalidType, SourceLocation("t.doir", 0, 1), source, "t.doir");

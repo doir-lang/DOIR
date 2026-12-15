@@ -49,7 +49,7 @@ module doir.pipeline.opt.assign_temporaries;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -71,7 +71,7 @@ private enum size_t noPosition = size_t.max;
 
 /// Union-find over `SharesTemporary`, so that a chain of aliases - `a` with
 /// `b`, `b` with `c` - is one set rather than two overlapping pairs.
-private EntityId findRoot(EntityId* parent, EntityId e) @trusted {
+private EntityId findRoot(ref fp.dynarray.DynamicArray!EntityId parent, EntityId e) @trusted {
 	while (parent[e] != e) {
 		parent[e] = parent[parent[e]]; // halve the path on the way past
 		e = parent[e];
@@ -79,7 +79,7 @@ private EntityId findRoot(EntityId* parent, EntityId e) @trusted {
 	return e;
 }
 
-private void unite(EntityId* parent, EntityId a, EntityId b) @trusted {
+private void unite(ref fp.dynarray.DynamicArray!EntityId parent, EntityId a, EntityId b) @trusted {
 	immutable ra = findRoot(parent, a);
 	immutable rb = findRoot(parent, b);
 	if (ra == rb) return;
@@ -129,7 +129,7 @@ private bool isUnreachedBody(ref Module mod, EntityId e) {
 /// order, descending into each block - which is the order `byte_emiter` walks
 /// and therefore the order the machine runs.
 private void walkEmissionOrder(ref Module mod, EntityId block,
-	ref size_t* position, ref EntityId* order) @trusted
+	ref fp.dynarray.DynamicArray!size_t position, ref fp.dynarray.DynamicArray!EntityId order) @trusted
 {
 	foreach (i; 0 .. daLength(getComponent!Block(mod, block).related)) {
 		immutable e = getComponent!Block(mod, block).related[i];
@@ -175,7 +175,7 @@ private void walkEmissionOrder(ref Module mod, EntityId block,
 /// gave every `Number` a register would ask the machine for 257 of them before
 /// the program did anything.
 private void collectDemand(ref Module mod, const(EntityId)[] order,
-	ref bool* needed, ref EntityId* subjectOf) @trusted
+	ref fp.dynarray.DynamicArray!bool needed, ref fp.dynarray.DynamicArray!EntityId subjectOf) @trusted
 {
 	immutable registerFor = resolveCached(mod, "compiler.assembler.register_for", 1);
 	immutable yieldRegister = resolveCached(mod, "compiler.assembler.yield_register", 1);
@@ -247,32 +247,28 @@ bool assignTemporaries(ref Module mod, EntityId root = currentCanonicalizeRoot) 
 
 	immutable count = entityCount(mod);
 
-	size_t* position = null;
+	auto position = fp.dynarray.create!size_t(count);
 	scope(exit) fp.dynarray.free(position);
-	fp.dynarray.growToSize(position, count);
 	foreach (i; 0 .. count) position[i] = noPosition;
 
-	EntityId* order = null;
+	fp.dynarray.DynamicArray!EntityId order;
 	scope(exit) fp.dynarray.free(order);
 
 	walkEmissionOrder(mod, global, position, order);
 
-	bool* needed = null;
+	auto needed = fp.dynarray.create!bool(count);
 	scope(exit) fp.dynarray.free(needed);
-	fp.dynarray.growToSize(needed, count);
 	foreach (i; 0 .. count) needed[i] = false;
 
-	EntityId* subjectOf = null;
+	auto subjectOf = fp.dynarray.create!EntityId(count);
 	scope(exit) fp.dynarray.free(subjectOf);
-	fp.dynarray.growToSize(subjectOf, count);
 	foreach (i; 0 .. count) subjectOf[i] = invalidEntity;
 
-	collectDemand(mod, order[0 .. daLength(order)], needed, subjectOf);
+	collectDemand(mod, fp.dynarray.slice(order), needed, subjectOf);
 
 	// --- what shares with what ------------------------------------------
-	EntityId* parent = null;
+	auto parent = fp.dynarray.create!EntityId(count);
 	scope(exit) fp.dynarray.free(parent);
-	fp.dynarray.growToSize(parent, count);
 	foreach (i; 0 .. count) parent[i] = cast(EntityId) i;
 
 	foreach (i; 0 .. count) {
@@ -285,10 +281,9 @@ bool assignTemporaries(ref Module mod, EntityId root = currentCanonicalizeRoot) 
 	// --- live ranges, per set rather than per entity ----------------------
 	// Keyed on the set's root, so that `alias_temporaries` makes one range out
 	// of two by construction rather than by a merge afterwards.
-	size_t* first = null, last = null;
+	auto first = fp.dynarray.create!size_t(count);
+	auto last = fp.dynarray.create!size_t(count);
 	scope(exit) { fp.dynarray.free(first); fp.dynarray.free(last); }
-	fp.dynarray.growToSize(first, count);
-	fp.dynarray.growToSize(last, count);
 	foreach (i; 0 .. count) { first[i] = noPosition; last[i] = 0; }
 
 	void note(EntityId e, size_t at) {
@@ -337,7 +332,7 @@ bool assignTemporaries(ref Module mod, EntityId root = currentCanonicalizeRoot) 
 	// --- the sweep --------------------------------------------------------
 	// `inUse[t]` is the position after which the temporary `t + 1` is free;
 	// `size_t.max` means never.
-	size_t* inUse = null;
+	fp.dynarray.DynamicArray!size_t inUse;
 	scope(exit) fp.dynarray.free(inUse);
 
 	// A temporary once decided is never renumbered, so a later round only

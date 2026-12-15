@@ -8,7 +8,7 @@ blk : block = {
 	_ : std.u64 = compiler.assembler.pin_register(std.u64, q, mizu.x1)
 	_ : std.u64 = std.debug_print(q)
 }
-true : std.u64 = 1
+true : std.u64 = 0
 ran : std.u64 = std.execute_if(blk, true)
 
 a : std.u64 = 5

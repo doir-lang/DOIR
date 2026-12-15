@@ -20,7 +20,7 @@ module doir.pipeline.sema.type_properties;
 
 import ecrs.storage : EntityId, invalidEntity;
 
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -171,7 +171,7 @@ bool computeTypeProperties(ref Module mod, EntityId subtree) @trusted {
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import tests.pipeline_helper;
 }
 

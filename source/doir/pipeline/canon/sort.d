@@ -4,7 +4,7 @@
 module doir.pipeline.canon.sort;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import ecrs.context : reorderEntities;
 import ecrs.storage : EntityId, invalidEntity;
@@ -61,7 +61,7 @@ private void sortParametersFirst(ref Module mod, EntityId* related, size_t count
 	}
 }
 
-private void sortTreeWalk(ref Module mod, EntityId subtree, ref EntityId* order, ref SortedEntitySet found) @trusted {
+private void sortTreeWalk(ref Module mod, EntityId subtree, ref fp.dynarray.DynamicArray!EntityId order, ref SortedEntitySet found) @trusted {
 	if (found.contains(subtree)) return;
 	found.insert(subtree);
 
@@ -71,7 +71,7 @@ private void sortTreeWalk(ref Module mod, EntityId subtree, ref EntityId* order,
 	if (hasComponent!Block(mod, subtree)) {
 		auto block = &getComponent!Block(mod, subtree);
 		if (functionDef || functionDefLookup)
-			sortParametersFirst(mod, block.related, daLength(block.related));
+			sortParametersFirst(mod, block.related.ptr, daLength(block.related));
 
 		// Re-read the block each iteration: the recursion below can add
 		// components (and so reallocate the Block storage) underneath us.
@@ -88,8 +88,8 @@ private void sortTreeWalk(ref Module mod, EntityId subtree, ref EntityId* order,
 /// followed by every entity the walk never reached. Returns (and publishes
 /// as `newRoot`) the root's new id.
 EntityId sort(ref Module mod, EntityId root) @trusted {
-	EntityId* order = null;
-	scope(exit) if (order !is null) fp.dynarray.free(order);
+	fp.dynarray.DynamicArray!EntityId order;
+	scope(exit) fp.dynarray.free(order);
 	fp.dynarray.pushBack(order, cast(EntityId) 0);
 
 	SortedEntitySet found;
@@ -102,11 +102,10 @@ EntityId sort(ref Module mod, EntityId root) @trusted {
 
 	SortedEntitySet all;
 	scope(exit) all.free();
-	foreach (e; 0 .. entityCount(mod))
+	foreach (e; 0 .. daLength(mod.ctx.indexTable))
 		all.insert(cast(EntityId) e);
-	if (mod.ctx.freelist !is null)
-		foreach (i; 0 .. daLength(mod.ctx.freelist))
-			all.remove(cast(EntityId) mod.ctx.freelist[i]);
+	foreach (i; 0 .. daLength(mod.ctx.freelist))
+		all.remove(cast(EntityId) mod.ctx.freelist[i]);
 
 	assert(order[daLength(order) - 1] == root);
 	immutable newRootId = cast(EntityId)(daLength(order) - 1);
@@ -116,20 +115,18 @@ EntityId sort(ref Module mod, EntityId root) @trusted {
 		if (!found.contains(e))
 			fp.dynarray.pushBack(order, e);
 
+	// `libECRS.reorderEntities` takes a full permutation of `indexTable`, so
+	// trailing freed slots are appended at the end (still on `freelist`).
+	foreach (i; 0 .. daLength(mod.ctx.freelist))
+		fp.dynarray.pushBack(order, cast(EntityId) mod.ctx.freelist[i]);
+
 	// reorderEntities wants size_t indices, not EntityId.
-	size_t* widened = null;
-	scope(exit) if (widened !is null) fp.dynarray.free(widened);
-	fp.dynarray.growToSize(widened, daLength(order));
+	auto widened = fp.dynarray.create!size_t(daLength(order));
+	scope(exit) fp.dynarray.free(widened);
 	foreach (i; 0 .. daLength(order))
 		widened[i] = order[i];
 
-	reorderEntities!(
-		Block, Parent, Pointer, FunctionReturnType, FunctionInputs,
-		Alias, TypeOf, Call, PrintAsCall, Monomorphizations, MonomorphizedFor,
-		FunctionLabels, SharesTemporary,
-		LookupFunctionReturnType,
-		LookupFunctionInputs, LookupAlias, LookupTypeOf, LookupCall
-	)(mod.ctx, widened[0 .. daLength(widened)]);
+	reorderEntities(mod.ctx, fp.dynarray.slice(widened));
 
 	// Every entity id may have just changed - any name -> entity resolution
 	// this module previously cached (`resolveCached`) is now stale.

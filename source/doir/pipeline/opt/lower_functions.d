@@ -40,7 +40,7 @@ module doir.pipeline.opt.lower_functions;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -430,9 +430,9 @@ bool sinkDeclarations(ref Module mod, EntityId root = currentCanonicalizeRoot) @
 	}
 	if (!outOfOrder) return true;
 
-	EntityId* code = null;
+	fp.dynarray.DynamicArray!EntityId code;
 	scope(exit) fp.dynarray.free(code);
-	EntityId* declarations = null;
+	fp.dynarray.DynamicArray!EntityId declarations;
 	scope(exit) fp.dynarray.free(declarations);
 
 	// Stable within each group: two labels, or two bodies, keep the order the

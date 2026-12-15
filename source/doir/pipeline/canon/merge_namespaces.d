@@ -18,7 +18,7 @@ module doir.pipeline.canon.merge_namespaces;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -55,11 +55,11 @@ bool mergeNamespaces(ref Module mod, EntityId subtree) @trusted {
 
 	// Collected before anything is edited: `mergeInto` touches `Parent` and
 	// `Flags`, and unlinking shifts the very indices the scan is walking.
-	EntityId* absorbed = null;
-	EntityId* absorbedBy = null;
+	fp.dynarray.DynamicArray!EntityId absorbed;
+	fp.dynarray.DynamicArray!EntityId absorbedBy;
 	scope(exit) {
-		if (absorbed !is null) fp.dynarray.free(absorbed);
-		if (absorbedBy !is null) fp.dynarray.free(absorbedBy);
+		fp.dynarray.free(absorbed);
+		fp.dynarray.free(absorbedBy);
 	}
 
 	{

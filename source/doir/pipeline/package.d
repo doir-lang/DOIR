@@ -8,7 +8,9 @@
 /// copies that drift apart.
 module doir.pipeline;
 
+static import diagnose.diagnostics;
 import ecrs.storage : EntityId, invalidEntity;
+import fp.dynarray : DynamicArray;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -166,7 +168,7 @@ bool mizuSchedule(ref Module mod) {
 		// schedule has no register round, and a lifted body's
 		// `register_for` on its own parameter has nothing to answer with.
 		breadthFirst!(computeCompilerNamespaceVisitor!true)(),
-	)(mod);
+	)(mod.ctx);
 }
 
 /// Everything between parsing and the final sort: canonicalizing the tree,
@@ -188,7 +190,7 @@ bool mizuSchedule(ref Module mod) {
 /// included files, materialized function types and parameters, blocks the
 /// comptime evaluator builds - and `sortSystem` is what renumbers them into the
 /// order the next phase's walks need to already be in.
-bool canonicalizeSchedule(ref Module mod, EntityId root, ref BlockBuilder* builders) {
+bool canonicalizeSchedule(ref Module mod, EntityId root, ref DynamicArray!BlockBuilder builders) {
 	clearFallbackScheduleOverride();
 	// Per compile, for the reason the line above is: the test runner puts many
 	// modules through this in one process, and a register class that
@@ -287,7 +289,7 @@ bool canonicalizeSchedule(ref Module mod, EntityId root, ref BlockBuilder* build
 		depthFirst!findFallbackScheduleOverride(),
 		// Pass two: lower, with the module's own schedule if it named one.
 		&moduleSystem!runFallbackSchedule,
-	)(mod);
+	)(mod.ctx);
 }
 
 
@@ -302,7 +304,7 @@ alias StageHook = bool function() @nogc nothrow;
 
 /// The default policy: stop as soon as a stage has raised an error, silently.
 bool stopOnError() {
-	return !diagnostics().hasErrors();
+	return !diagnose.diagnostics.hasErrors(diagnostics());
 }
 
 /// Runs everything after parsing - structure, canonicalize, sema, and the
@@ -312,7 +314,7 @@ bool stopOnError() {
 ///
 /// Returns the final (post-sort) root entity, or `invalidEntity` if `hook`
 /// stopped the compile. Diagnostics are left in `diagnostics()` either way.
-EntityId runPipeline(ref Module mod, ref BlockBuilder* builders, StageHook hook = &stopOnError) {
+EntityId runPipeline(ref Module mod, ref DynamicArray!BlockBuilder builders, StageHook hook = &stopOnError) {
 	auto root = builders[0].block;
 	structure(diagnostics(), mod, root);
 	if (!hook()) return invalidEntity;
@@ -337,9 +339,9 @@ EntityId runPipeline(ref Module mod, ref BlockBuilder* builders, StageHook hook 
 version (unittest) {
 	static import fp.dynarray;
 
-	import diagnose.source_location : SourceLocation;
+	import diagnose.source_location : SourceLocation = ByteRange;
 
-	import fp.dynarray : daLength = length;
+	import fp.dynarray : daLength = size;
 	import doir.parser : parseFile, parseSource;
 	import doir.pipeline.canon.sort : newRoot;
 	import tests.pipeline_helper;
@@ -436,7 +438,7 @@ unittest {
 		ubyte[8] id;
 		bool found = false;
 		auto encoder = &getComponent!Block(mod, attributeId).related;
-		foreach (i; 0 .. fp.dynarray.length(*encoder)) {
+		foreach (i; 0 .. fp.dynarray.size(*encoder)) {
 			immutable c = (*encoder)[i];
 			if (!hasComponent!DString(mod, c)) continue;
 			auto text = getComponent!DString(mod, c).value.view;
@@ -584,7 +586,7 @@ unittest {
 	internIn(mod, "compiler.emit_bytes");
 	auto bytes = emitAll(mod, newRoot);
 	scope(exit) fp.dynarray.free(bytes);
-	assert(fp.dynarray.length(bytes) > 0);
+	assert(fp.dynarray.size(bytes) > 0);
 	diagnostics().clear();
 }
 
@@ -619,13 +621,13 @@ unittest {
 	immutable return_ = resolveLookupName(mod, internIn(mod, "std.return"), root);
 	bool elaborated = false;
 	auto body_ = &getComponent!Block(mod, move);
-	foreach (i; 0 .. fp.dynarray.length(body_.related)) {
+	foreach (i; 0 .. fp.dynarray.size(body_.related)) {
 		immutable child = body_.related[i];
 		if (!hasComponent!Call(mod, child)) continue;
 		if (resolveAlias(mod, getComponent!Call(mod, child).related[0]) != return_) continue;
 
 		auto args = &getComponent!FunctionInputs(mod, child);
-		assert(fp.dynarray.length(args.related) == 2);
+		assert(fp.dynarray.size(args.related) == 2);
 		// Solved forward from the value: `move`'s own `T`, which is also what
 		// the hole on the left ends up with.
 		assert(resolveAlias(mod, args.related[0])

@@ -30,7 +30,7 @@ module doir.pipeline.canon.override_fallback_schedule;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.diagnostics;
 import doir.dynamic_systems : DynamicSystem, freeSystem, parseSystem, reportSystemError;

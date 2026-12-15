@@ -1,0 +1,80 @@
+
+path : compiler.byte_pointer = "standard.doir.mizu" // Form 2 string constant
+_ : _ = compiler.early_include(path)
+
+// name : type = value
+
+blk : block = {
+    a : std.u64 = 5 // FOrm 1 number consant
+    b : std.u64 = 3
+    c : std.u64 = std.add(a, b) // Form 3 function call
+    _ : _ = std.yield(c)
+}
+c : std.u64 = std.execute(blk)
+
+my_add : (T: deduced type, a: T, b: T) -> T = { // Form 4 function definition
+    my_add$std.u64 : (a: std.u64, b: std.u64) -> std.u64 = {
+        int_block : block = {
+            c : _ = asm.add(a, b)
+            _ : _ = std.yield(c)
+        }
+        out : _ = std.execute(int_block)
+        _ : _ = std.return(out)
+    }
+    is_float : std.u1 = std.types.equivalent(T, std.f64)
+
+    float_block : block = {
+        c : _ = asm.add_float(a, b)
+        _ : _ = std.yield(c)
+    }
+    int_block : block = {
+        c : _ = asm.add(a, b)
+        _ : _ = std.yield(c)
+    }
+    out : _ = std.if(is_float, float_block, int_block)
+    _ : _ = std.return(out)
+}
+_ : _ = my_add$std.u64(a, b)
+
+asm : namespace = {
+    add_t : type = (a: asm.u64, b: asm.u64) -> asm.u64 
+    _ : _ = std.functions.always_inline(add_t)
+    add : add_t = {
+        a_reg = compiler.assembler.register = compiler.assembler.register_for(a)
+        b_reg = compiler.assembler.register = compiler.assembler.register_for(b)
+        out : compiler.assembler.register = compiler.assembler.return_register()
+        bytes : compiler.byte_pointer = "\x25\x00\x00\x00\x00\x00\x00\x00"
+        _ :_  = compiler.emit_bytes(bytes)
+        _ : _ = asm_emit_register(out)
+        _ : _ = asm_emit_register(a_reg)
+        _ : _ = asm_emit_register(b_reg)
+    }
+}
+_ : _ = {
+        a_reg = compiler.assembler.register = compiler.assembler.register_for(a)
+        b_reg = compiler.assembler.register = compiler.assembler.register_for(b)
+        out : compiler.assembler.register = compiler.assembler.return_register()
+        bytes : compiler.byte_pointer = "\x25\x00\x00\x00\x00\x00\x00\x00"
+        _ :_  = compiler.emit_bytes(bytes)
+        _ : _ = {
+		%8 : compiler.pointer_sized = 8
+		shift : compiler.pointer_sized = compiler.shift_right(r, %8)
+		low : compiler.byte = compiler.truncate_to_byte(r)
+		_ : compiler.byte = compiler.emit(low)
+		high : compiler.byte = compiler.truncate_to_byte(shift)
+		_ : compiler.byte = compiler.emit(high)
+		_ : compiler.assembler.register = compiler.indicate_return(compiler.assembler.register)
+	}
+        _ : _ = asm_emit_register(a_reg)
+        _ : _ = asm_emit_register(b_reg)
+    }
+
+vec2 : type = {
+    x : std.f64
+    y : std.f64
+}
+vec2_pointer : type = std.types.pointer(vec2)
+v : vec2_pointer = std.stack.allocate(vec2)
+v_x = std.f64_pointer = std.types.field_pointer(v, vec2.x)
+%5 = std.f64 = 5.5
+_ : _ = std.pointers.store(v_x, %5)

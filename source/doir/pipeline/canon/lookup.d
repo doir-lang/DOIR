@@ -2,12 +2,12 @@
 /// sema/lookup.cpp.
 module doir.pipeline.canon.lookup;
 
-import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation;
+import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation = pushAnnotationAtEnd;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
 
-import fp.string : findSlices;
+import fp.string : findSlices = find;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -69,7 +69,7 @@ private void unresolvedDiagnostic(ref Module mod, EntityId e, const(char)[] what
 
 	Diagnostic.Annotation annotation;
 	annotation.message = text(what, DoirAnsi.info, name, Ansi.reset, " appears to not exist");
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 
@@ -108,8 +108,8 @@ bool lookupsResolved(ref Module mod, EntityId e) @trusted {
 		if (valid) {
 			auto old = &getComponent!LookupFunctionInputs(mod, e);
 			immutable count = length(*old);
-			EntityId* resolved = null;
-			scope(exit) if (resolved !is null) fp.dynarray.free(resolved);
+			fp.dynarray.DynamicArray!EntityId resolved;
+			scope(exit) fp.dynarray.free(resolved);
 			foreach (i; 0 .. count)
 				fp.dynarray.pushBack(resolved, (*old)[i].entity());
 
@@ -156,7 +156,7 @@ bool lookupsResolved(ref Module mod, EntityId e) @trusted {
 			immutable start = findSlices(spanOf(source, location), lookup.name().view, 0);
 			if (start != size_t.max)
 				location.startByte += start;
-			annotation.position = location.start(source);
+			annotation.range = startPoint(location, source);
 			pushAnnotation(*diag, annotation);
 			valid = false;
 		}

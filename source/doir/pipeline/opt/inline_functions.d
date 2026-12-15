@@ -6,7 +6,7 @@ module doir.pipeline.opt.inline_functions;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -88,7 +88,8 @@ bool inlineFunctions(ref Module mod, EntityId subtree) @trusted {
 
 	EntityMap paramReplacements;
 	scope(exit) paramReplacements.free();
-	foreach (i; 0 .. daLength(inputs)) {
+	immutable bindCount = daLength(inputs) < daLength(params) ? daLength(inputs) : daLength(params);
+	foreach (i; 0 .. bindCount) {
 		InternedString name;
 		if (hasComponent!Name(mod, params[i]))
 			name = getComponent!Name(mod, params[i]).value;
@@ -125,7 +126,7 @@ bool inlineFunctions(ref Module mod, EntityId subtree) @trusted {
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import doir.systems : beginLoweringBlock, beginLoweringSchedule, endLoweringBlock, endLoweringSchedule, ownedByCurrentLowering;
 	import tests.pipeline_helper;
 }

@@ -43,7 +43,7 @@ module doir.pipeline.sema.monomorphize;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 import fp.string : strFree = free, strSlice = slice;
 
 import doir.interface_;
@@ -76,8 +76,8 @@ private bool isComptimeArgument(ref Module mod, EntityId argument) {
 }
 
 /// The positions of `ft`'s comptime parameters, in order.
-private size_t* comptimePositions(ref Module mod, EntityId ft) @trusted {
-	size_t* positions = null;
+private fp.dynarray.DynamicArray!size_t comptimePositions(ref Module mod, EntityId ft) @trusted {
+	fp.dynarray.DynamicArray!size_t positions;
 	if (!hasComponent!FunctionInputs(mod, ft)) return positions;
 
 	auto params = &getComponent!FunctionInputs(mod, ft);
@@ -137,7 +137,7 @@ private InternedString monomorphizedName(ref Module mod, EntityId original, size
 		? getComponent!Name(mod, original).value.view
 		: "_";
 
-	char* spelled = text(base, "$", index);
+	auto spelled = text(base, "$", index);
 	scope(exit) strFree(spelled);
 	return internIn(mod, strSlice(spelled));
 }
@@ -159,10 +159,10 @@ private EntityId reducedFunctionType(ref Module mod, EntityId parent, EntityId f
 	auto declared = &getComponent!FunctionInputs(mod, ft);
 	immutable count = daLength(declared.related);
 
-	EntityId* inputs = null;
-	scope(exit) if (inputs !is null) fp.dynarray.free(inputs);
-	InternedString* names = null;
-	scope(exit) if (names !is null) fp.dynarray.free(names);
+	fp.dynarray.DynamicArray!EntityId inputs;
+	scope(exit) fp.dynarray.free(inputs);
+	fp.dynarray.DynamicArray!InternedString names;
+	scope(exit) fp.dynarray.free(names);
 
 	immutable hasNames = hasComponent!FunctionParameterNames(mod, ft)
 		&& getComponent!FunctionParameterNames(mod, ft).length == count;
@@ -179,11 +179,10 @@ private EntityId reducedFunctionType(ref Module mod, EntityId parent, EntityId f
 		: invalidEntity;
 
 	auto block = BlockBuilder(parent, &mod);
-	EntityId[0] noInputs;
 	immutable reduced = pushFunctionType(block, name,
-		inputs is null ? noInputs[] : inputs[0 .. daLength(inputs)],
+		fp.dynarray.slice(inputs),
 		returnType, returnType != invalidEntity,
-		names is null ? null : names[0 .. daLength(names)]);
+		fp.dynarray.slice(names));
 
 	// `always_inline` and friends are properties of the function type, and the
 	// specialization is the same function - so it inlines, or does not, exactly
@@ -224,8 +223,8 @@ private EntityId monomorphize(ref Module mod, EntityId original, EntityId ft,
 	// the copy after that would copy those copies. Lift them out for the
 	// duration: they are siblings of the one being made, not part of what it
 	// specializes.
-	EntityId* previous = null;
-	scope(exit) if (previous !is null) fp.dynarray.free(previous);
+	fp.dynarray.DynamicArray!EntityId previous;
+	scope(exit) fp.dynarray.free(previous);
 	{
 		auto related = &getComponent!Block(mod, original).related;
 		for (size_t i = daLength(*related); i-- > 0;)
@@ -257,7 +256,7 @@ private EntityId monomorphize(ref Module mod, EntityId original, EntityId ft,
 	// The copy's own parameters, not the original's - `deepCopy` made new
 	// entities for them, and it is those the copied body refers to.
 	auto parameters = associatedParameters(mod, declCount, copy);
-	scope(exit) if (parameters !is null) fp.dynarray.free(parameters);
+	scope(exit) fp.dynarray.free(parameters);
 	if (daLength(parameters) != declCount) return invalidEntity;
 
 	EntityMap substitutions;
@@ -325,7 +324,7 @@ private void dropComptimeArguments(ref Module mod, EntityId call, const(size_t)[
 /// Split out because the pass runs it twice - once to find the calls without
 /// touching anything, and once to act on them.
 private bool candidate(ref Module mod, EntityId subtree, out EntityId original,
-	out EntityId ft, out size_t* positions, out EntityId* key) @trusted
+	out EntityId ft, out fp.dynarray.DynamicArray!size_t positions, out fp.dynarray.DynamicArray!EntityId key) @trusted
 {
 	if (!hasComponent!Call(mod, subtree)) return false;
 	if (!hasComponent!FunctionInputs(mod, subtree)) return false;
@@ -364,8 +363,7 @@ private bool candidate(ref Module mod, EntityId subtree, out EntityId original,
 
 	positions = comptimePositions(mod, ft);
 	if (daLength(positions) == 0) {
-		if (positions !is null) fp.dynarray.free(positions);
-		positions = null;
+		fp.dynarray.free(positions);
 		return false;
 	}
 
@@ -376,7 +374,6 @@ private bool candidate(ref Module mod, EntityId subtree, out EntityId original,
 	immutable declCount = daLength(getComponent!FunctionInputs(mod, ft).related);
 	if (daLength(arguments.related) != declCount) {
 		fp.dynarray.free(positions);
-		positions = null;
 		return false;
 	}
 
@@ -384,8 +381,7 @@ private bool candidate(ref Module mod, EntityId subtree, out EntityId original,
 		immutable argument = resolveAlias(mod, arguments.related[positions[i]]);
 		if (!isComptimeArgument(mod, argument)) {
 			fp.dynarray.free(positions);
-			positions = null;
-			if (key !is null) { fp.dynarray.free(key); key = null; }
+			fp.dynarray.free(key);
 			return false;
 		}
 		fp.dynarray.pushBack(key, argument);
@@ -415,17 +411,17 @@ bool monomorphizeFunctions(ref Module mod, EntityId subtree) @trusted {
 	if (loweringThrowawayBlock()) return true;
 
 	EntityId original, ft;
-	size_t* positions = null;
-	EntityId* key = null;
+	fp.dynarray.DynamicArray!size_t positions;
+	fp.dynarray.DynamicArray!EntityId key;
 	scope(exit) {
-		if (positions !is null) fp.dynarray.free(positions);
-		if (key !is null) fp.dynarray.free(key);
+		fp.dynarray.free(positions);
+		fp.dynarray.free(key);
 	}
 
 	if (!candidate(mod, subtree, original, ft, positions, key)) return true;
 
-	auto keySlice = key[0 .. daLength(key)];
-	auto positionSlice = positions[0 .. daLength(positions)];
+	auto keySlice = fp.dynarray.slice(key);
+	auto positionSlice = fp.dynarray.slice(positions);
 
 	immutable existing = findMonomorphization(mod, original, keySlice);
 	if (existing != invalidEntity) {
@@ -453,7 +449,7 @@ bool monomorphizeFunctions(ref Module mod, EntityId subtree) @trusted {
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import tests.pipeline_helper;
 }
 

@@ -27,17 +27,23 @@ module doir.mizu.instructions;
 import core.stdc.string : strlen;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import mizu.lookup : Lookup;
 import mizu.opcode;
+private alias Reg = Register;
+private enum string mizuNext = q{
+	alias programCounter = pc;
+	alias environment = env;
+	alias stackPointer = sp;
+} ~ nextInstruction;
 
 import ecrs.storage : EntityId, invalidEntity;
 
-import diagnose.diagnostics : Diagnostic, Kind, pushAnnotation;
-import diagnose.source_location : SourceLocation;
+import diagnose.diagnostics : Diagnostic, Kind, pushAnnotation = pushAnnotationAtEnd;
+import diagnose.source_location : SourceLocation = ByteRange;
 
-import doir.diagnostics : DiagnosticType, diagnostics, pushDiagnostic;
+import doir.diagnostics : DiagnosticType, diagnostics, pushDiagnostic, startPoint;
 import doir.interface_;
 import doir.module_;
 import doir.string_helpers : InternedString, text;
@@ -465,7 +471,7 @@ extern(C) void* internName(Opcode* pc, ulong* registers, RegistersAndStack* env,
 /// the other compiler-side, which a program written against `mizu.doir` alone
 /// cannot reach.
 extern(C) void* labelToImmediate(Opcode* pc, ulong* registers, RegistersAndStack* env, ubyte* sp) @trusted {
-	import mizu.instructions.core : label2immediate;
+	import mizu.instructions.core : label2immediate = labelToImmediate;
 	registers[pc.out_] = label2immediate(stringArgument(registers[pc.a]));
 	mixin(mizuNext);
 }
@@ -495,30 +501,34 @@ extern(C) void* sourceLocationEndByte(Opcode* pc, ulong* registers, RegistersAnd
 }
 
 extern(C) void* sourceLocationStartLine(Opcode* pc, ulong* registers, RegistersAndStack* env, ubyte* sp) @trusted {
+	import diagnose.source_location : lineColumn;
 	auto mod = &storedModule(env);
 	auto location = locationOf(*mod, cast(EntityId) registers[pc.a]);
-	registers[pc.out_] = location.startLine(sourceOf(*mod, location));
+	registers[pc.out_] = lineColumn(sourceOf(*mod, location), location.startByte).line;
 	mixin(mizuNext);
 }
 
 extern(C) void* sourceLocationStartColumn(Opcode* pc, ulong* registers, RegistersAndStack* env, ubyte* sp) @trusted {
+	import diagnose.source_location : lineColumn;
 	auto mod = &storedModule(env);
 	auto location = locationOf(*mod, cast(EntityId) registers[pc.a]);
-	registers[pc.out_] = location.startColumn(sourceOf(*mod, location));
+	registers[pc.out_] = lineColumn(sourceOf(*mod, location), location.startByte).column;
 	mixin(mizuNext);
 }
 
 extern(C) void* sourceLocationEndLine(Opcode* pc, ulong* registers, RegistersAndStack* env, ubyte* sp) @trusted {
+	import diagnose.source_location : lineColumn;
 	auto mod = &storedModule(env);
 	auto location = locationOf(*mod, cast(EntityId) registers[pc.a]);
-	registers[pc.out_] = location.endLine(sourceOf(*mod, location));
+	registers[pc.out_] = lineColumn(sourceOf(*mod, location), location.endByte).line;
 	mixin(mizuNext);
 }
 
 extern(C) void* sourceLocationEndColumn(Opcode* pc, ulong* registers, RegistersAndStack* env, ubyte* sp) @trusted {
+	import diagnose.source_location : lineColumn;
 	auto mod = &storedModule(env);
 	auto location = locationOf(*mod, cast(EntityId) registers[pc.a]);
-	registers[pc.out_] = location.endColumn(sourceOf(*mod, location));
+	registers[pc.out_] = lineColumn(sourceOf(*mod, location), location.endByte).column;
 	mixin(mizuNext);
 }
 
@@ -538,7 +548,7 @@ private void emitDiagnostic(ref Module mod, EntityId at, Kind kind, ulong messag
 
 	Diagnostic.Annotation annotation;
 	annotation.message = text(stringArgument(message));
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 
@@ -746,7 +756,7 @@ extern(C) void* typeConvertible(Opcode* pc, ulong* registers, RegistersAndStack*
 version (unittest) {
 	static import fp.dynarray;
 
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import doir.parser : parseSource;
 	import doir.pipeline : runPipeline;
 

@@ -20,7 +20,7 @@ import core.stdc.stdio : printf;
 
 import doir.interface_ : Flags;
 import doir.mizu.instructions : doirLookup;
-import mizu.lookup : notFound;
+import fp.pointer : notFound;
 
 @nogc nothrow:
 
@@ -441,8 +441,18 @@ private void emitU16(ushort value) {
 }
 
 private void emitOpcodeId(const(char)[] name) {
-	immutable id = doirLookup.lookupId(name);
-	assert(id != notFound, "unknown instruction");
+	import core.stdc.stdio : fprintf, stderr;
+	const(char)[] lookupName = name;
+	if (name == "modulus") lookupName = "remainder";
+	else if (name == "sqrtF32") lookupName = "squareRootF32";
+	else if (name == "setIfInfinityF32") lookupName = "setIfInfiniteF32";
+	else if (name == "sqrtF64") lookupName = "squareRootF64";
+	else if (name == "setIfInfinityF64") lookupName = "setIfInfiniteF64";
+	immutable id = doirLookup.lookupId(lookupName);
+	if (id == notFound) {
+		fprintf(stderr, "mizu-gen: unknown instruction: %.*s\n", cast(int) name.length, name.ptr);
+		assert(false, "unknown instruction");
+	}
 	emitU64(id);
 }
 
@@ -789,6 +799,27 @@ extern(C) int main(int argc, char** argv) @trusted {
 	blank();
 	++indent;
 
+	// The 16-byte Mizu binary header (`mizu.serialize.BinaryHeader`), so the
+	// emitted `res.bin` is directly loadable by `mizu.portable_format` and
+	// MizuRunner. Kept inside `mizu` so its name never collides at module scope,
+	// and emitted at module scope below so `opt.sinkDeclarations` keeps it at
+	// offset 0 ahead of every emitted instruction.
+	{
+		import mizu.lookup : defaultLookup;
+		import mizu.serialize : BinaryHeader;
+		auto header = BinaryHeader(defaultLookup.tableHash);
+		version (BigEndian) {
+			import mizu.serialize : swapHeaderEndianness;
+			swapHeaderEndianness(header);
+		}
+		auto bytes = (cast(const(ubyte)*) &header)[0 .. BinaryHeader.sizeof];
+		tabs();
+		printf("binary_header : compiler.byte_pointer = \"");
+		foreach (b; bytes) printf("\\x%02x", b);
+		printf("\"\n");
+	}
+	blank();
+
 	line("%64 : compiler.pointer_sized = 64");
 	line("u64 : type = compiler.base_type(%64, %64)");
 	line("comptime : namespace = {");
@@ -1048,6 +1079,7 @@ extern(C) int main(int argc, char** argv) @trusted {
 	printf("}\n");
 	blank();
 
+	printf("_ : compiler.byte = compiler.emit_bytes(mizu.binary_header)\n");
 	// The schedule again, as the fallback every including module inherits.
 	printf("_ : compiler.pointer_sized = compiler.override_fallback_schedule(mizu.schedule)\n");
 	printf("_ : mizu.u64 = compiler.assembler.begin_register_allocation()\n");

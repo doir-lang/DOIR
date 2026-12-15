@@ -34,7 +34,7 @@
 module doir.register_classes;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 @nogc nothrow:
 
@@ -60,7 +60,7 @@ enum RegisterClass {
 private static immutable RegisterClass[2] allocatableClasses =
 	[RegisterClass.callerSaved, RegisterClass.calleeSaved];
 
-private __gshared RegisterRange*[3] classes;
+private __gshared fp.dynarray.DynamicArray!RegisterRange[3] classes;
 
 /// Whether `r` overlaps `[first, last]` or sits immediately beside it.
 ///
@@ -86,7 +86,7 @@ void declareRegisterRange(RegisterClass cls, uint first, uint last) @trusted {
 		} else (*list)[kept++] = r;
 	}
 	if (daLength(*list) > kept)
-		fp.dynarray.popBackCount(*list, daLength(*list) - kept);
+		fp.dynarray.resize(*list, kept);
 
 	size_t at = 0;
 	while (at < daLength(*list) && (*list)[at].first < first) ++at;
@@ -95,16 +95,13 @@ void declareRegisterRange(RegisterClass cls, uint first, uint last) @trusted {
 
 /// Forgets every declared range. Called when a compile begins.
 void clearRegisterClasses() @trusted {
-	foreach (i; 0 .. classes.length) {
+	foreach (i; 0 .. classes.length)
 		fp.dynarray.free(classes[i]);
-		classes[i] = null;
-	}
 }
 
 /// The ranges declared for one class: disjoint, non-adjacent, ascending.
 const(RegisterRange)[] registerRanges(RegisterClass cls) @trusted {
-	auto a = classes[cast(size_t) cls];
-	return a is null ? null : a[0 .. daLength(a)];
+	return fp.dynarray.slice(classes[cast(size_t) cls]);
 }
 
 /// How many registers a class holds.

@@ -8,12 +8,12 @@ import core.stdc.stdio : printf, snprintf;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import mizu.opcode : setupEnvironment, startFromEnvironment;
 
 import doir.byte_emiter;
-import mizu.opcode : Reg;
+import mizu.opcode : Reg = Register;
 
 import doir.comptime.program;
 import doir.interface_;
@@ -205,7 +205,7 @@ private enum size_t maximumRegionSize = maximumResults;
 /// `comptimeEvaluationClaims` once per call in the module, and the answer is
 /// usually "no", so a fresh allocation per question is a lot of malloc for a
 /// walk that touches nothing.
-private __gshared EntityId* regionScratch;
+private __gshared fp.dynarray.DynamicArray!EntityId regionScratch;
 
 /// A comptime call this pass is entitled to run: everything `evaluableCall`
 /// asks, and a callee that bottoms out in a Mizu instruction.
@@ -233,7 +233,7 @@ private bool ownedCall(ref Module mod, EntityId subtree) @trusted {
 /// clears it, which is how a refusal deep in the recursion reaches the top.
 private __gshared bool regionDeferred;
 
-private bool collectRegion(ref Module mod, EntityId subtree, ref EntityId* region) @trusted {
+private bool collectRegion(ref Module mod, EntityId subtree, ref fp.dynarray.DynamicArray!EntityId region) @trusted {
 	if (!ownedCall(mod, subtree)) return false;
 
 	// A DAG rather than a tree: two calls can read the same argument, and the
@@ -384,7 +384,7 @@ bool comptimeEvaluate(ref Module mod, EntityId subtree, SystemFunction mizuSched
 	if (alreadyFolded(mod, subtree)) return true;
 
 
-	EntityId* region;
+	fp.dynarray.DynamicArray!EntityId region;
 	scope(exit) fp.dynarray.free(region);
 	if (!collectRegion(mod, subtree, region)) return true;
 
@@ -509,7 +509,7 @@ private bool lowerSpliced(ref Module mod, EntityId call, SystemFunction mizuSche
 
 version (unittest) {
 	import doir.pipeline : mizuSchedule;
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import doir.systems : moduleSystem;
 	import tests.pipeline_helper : compile, PipelineResult, withMizu;
 

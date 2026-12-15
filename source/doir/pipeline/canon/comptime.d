@@ -4,8 +4,8 @@ module doir.pipeline.canon.comptime;
 
 import ecrs.storage : EntityId, invalidEntity;
 
-import fp.dynarray : daLength = length;
-import fp.string : strFree = free, strSlice = slice;
+import fp.dynarray : daLength = size;
+import fp.string : String, strFree = free, strSlice = slice;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -134,7 +134,7 @@ bool validateComptime(ref Module mod, EntityId subtree) @trusted {
 		if (resolveAlias(mod, getComponent!Call(mod, subtree).related[0]) == registerFor
 			&& nonComptimeInput == 1) return true;
 
-		char* name;
+		String name;
 		scope(exit) strFree(name);
 		if (hasComponent!Name(mod, subtree))
 			name = text(getComponent!Name(mod, subtree).value.view);

@@ -6,13 +6,14 @@
 module doir.interface_;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length, daFree = free;
-import fp.string : findSlices, splitSlices, strFree = free;
+import fp.dynarray : daLength = size, daFree = free;
+import fp.string : findSlices = find, splitSlices = split, strFree = free;
 import std.typecons : Nullable;
 
-import diagnose.source_location : Detailed, SourceLocation;
-import ecrs.relation : Relation, dynamicExtent;
-import ecrs.storage : EntityId, EntityComponentIndices, invalidEntity;
+static import diagnose.source_location;
+import diagnose.source_location : Detailed = LineColumnRange, SourceLocation = ByteRange;
+import ecrs.relation : Relation, dynamicExtent = dynamicArity;
+import ecrs.storage : EntityId, invalidEntity;
 
 import doir.diagnostics : invalidFileName, panic;
 import doir.module_;
@@ -52,17 +53,13 @@ mixin template RelationBody(size_t N = dynamicExtent) {
 	RelationType relation;
 	alias relation this;
 
-	static void swapEntities(ref typeof(this) self, ref EntityComponentIndices indices, EntityId a, EntityId b) @nogc nothrow {
-		RelationType.swapEntities(self.relation, indices, a, b);
-	}
-
-	static void remapEntities(ref typeof(this) self, ref EntityComponentIndices indices, const(EntityId)[] remap) @nogc nothrow {
-		RelationType.remapEntities(self.relation, indices, remap);
+	static void remapEntities(ref typeof(this) self, const(EntityId)[] remap) @nogc nothrow {
+		RelationType.remapEntities(self.relation, remap);
 	}
 
 	static if (N == dynamicExtent)
-	static void finalize(ref typeof(this) self) @nogc nothrow {
-		RelationType.finalize(self.relation);
+	void finalize() @nogc nothrow {
+		this.relation.finalize();
 	}
 }
 
@@ -173,21 +170,19 @@ struct FunctionInputs {
 
 /// The parameter names of a function type, as an fp dynarray.
 struct FunctionParameterNames {
-	InternedString* names = null;
+	fp.dynarray.DynamicArray!InternedString names;
 
-	/// The `ecrs.storage` teardown hook, which has to be a static member for
-	/// the library to find it by name.
-	static void finalize(ref FunctionParameterNames self) @nogc nothrow {
-		if (self.names !is null) daFree(self.names);
+	void finalize() @nogc nothrow {
+		daFree(this.names);
 	}
 }
 
 size_t length(ref const FunctionParameterNames p) @trusted {
-	return daLength(cast(InternedString*) p.names);
+	return daLength(p.names);
 }
 
 inout(InternedString)[] slice(ref inout FunctionParameterNames p) @trusted {
-	return p.names is null ? null : (cast(inout(InternedString)*) p.names)[0 .. length(p)];
+	return fp.dynarray.slice(p.names);
 }
 
 void push(ref FunctionParameterNames p, InternedString v) @trusted {
@@ -195,7 +190,7 @@ void push(ref FunctionParameterNames p, InternedString v) @trusted {
 }
 
 void assign(ref FunctionParameterNames p, const(InternedString)[] src) @trusted {
-	if (p.names !is null) { daFree(p.names); p.names = null; }
+	daFree(p.names);
 	foreach (v; src) fp.dynarray.pushBack(p.names, cast(InternedString) v);
 }
 
@@ -459,11 +454,7 @@ mixin template LookupBody() {
 	Lookup lookup;
 	alias lookup this;
 
-	static void swapEntities(ref typeof(this) self, ref EntityComponentIndices indices, EntityId a, EntityId b) @nogc nothrow {
-		Lookup.swapEntities(self.lookup, a, b);
-	}
-
-	static void remapEntities(ref typeof(this) self, ref EntityComponentIndices indices, const(EntityId)[] remap) @nogc nothrow {
+	static void remapEntities(ref typeof(this) self, const(EntityId)[] remap) @nogc nothrow {
 		Lookup.remapEntities(self.lookup, remap);
 	}
 }
@@ -497,35 +488,28 @@ struct LookupCall {
 
 /// A list of unresolved arguments/parameter types, as an fp dynarray.
 struct LookupFunctionInputs {
-	Lookup* lookups = null;
+	fp.dynarray.DynamicArray!Lookup lookups;
 
 	@nogc nothrow:
 
-	/// The two `ecrs.storage` hooks, which have to be static members for the
-	/// library to find them by name.
-	static void swapEntities(ref LookupFunctionInputs self, ref EntityComponentIndices indices, EntityId a, EntityId b) @trusted {
-		foreach (i; 0 .. length(self))
-			Lookup.swapEntities(self.lookups[i], a, b);
-	}
-
-	static void remapEntities(ref LookupFunctionInputs self, ref EntityComponentIndices indices, const(EntityId)[] remap) @trusted {
+	static void remapEntities(ref LookupFunctionInputs self, const(EntityId)[] remap) @trusted {
 		foreach (i; 0 .. length(self))
 			Lookup.remapEntities(self.lookups[i], remap);
 	}
 
-	static void finalize(ref LookupFunctionInputs self) {
-		if (self.lookups !is null) daFree(self.lookups);
+	void finalize() {
+		daFree(this.lookups);
 	}
 
-	ref inout(Lookup) opIndex(size_t i) inout @trusted { return (cast(inout(Lookup)*) lookups)[i]; }
+	ref inout(Lookup) opIndex(size_t i) inout @trusted { return lookups[i]; }
 }
 
 size_t length(ref const LookupFunctionInputs l) @trusted {
-	return daLength(cast(Lookup*) l.lookups);
+	return daLength(l.lookups);
 }
 
 inout(Lookup)[] slice(ref inout LookupFunctionInputs l) @trusted {
-	return l.lookups is null ? null : (cast(inout(Lookup)*) l.lookups)[0 .. length(l)];
+	return fp.dynarray.slice(l.lookups);
 }
 
 void push(ref LookupFunctionInputs l, Lookup v) @trusted {
@@ -533,7 +517,7 @@ void push(ref LookupFunctionInputs l, Lookup v) @trusted {
 }
 
 void clear(ref LookupFunctionInputs l) @trusted {
-	if (l.lookups !is null) { daFree(l.lookups); l.lookups = null; }
+	daFree(l.lookups);
 }
 
 
@@ -554,8 +538,8 @@ struct AssignedRegister {
 
 /// Widens a resolved `FunctionInputs` into a list of `Lookup`s
 /// (the C++ `lookup::function_inputs::to_lookup`). The caller frees the result.
-Lookup* toLookupList(ref Module mod, EntityId e) @trusted {
-	Lookup* out_;
+fp.dynarray.DynamicArray!Lookup toLookupList(ref Module mod, EntityId e) @trusted {
+	fp.dynarray.DynamicArray!Lookup out_;
 	auto inputs = &getComponent!FunctionInputs(mod, e);
 	foreach (i; 0 .. daLength(inputs.related))
 		fp.dynarray.pushBack(out_, Lookup(inputs.related[i]));
@@ -565,11 +549,11 @@ Lookup* toLookupList(ref Module mod, EntityId e) @trusted {
 /// The inputs of `e`, whether they are resolved or not - the
 /// `has_component<function_inputs> ? to_lookup(...) : get<lookup::function_inputs>`
 /// idiom that appears all over the C++. The caller frees the result.
-Lookup* inputsOf(ref Module mod, EntityId e) @trusted {
+fp.dynarray.DynamicArray!Lookup inputsOf(ref Module mod, EntityId e) @trusted {
 	if (hasComponent!FunctionInputs(mod, e))
 		return toLookupList(mod, e);
 
-	Lookup* out_;
+	fp.dynarray.DynamicArray!Lookup out_;
 	auto lookups = &getComponent!LookupFunctionInputs(mod, e);
 	foreach (i; 0 .. length(*lookups))
 		fp.dynarray.pushBack(out_, (*lookups)[i]);
@@ -597,8 +581,8 @@ InternedString positionalName(ref Module mod, size_t i) @trusted {
 
 /// Snapshots a call's stored `FunctionInputs` into a caller-owned dynarray,
 /// so the component can be removed or the store rearranged underneath it.
-EntityId* inputEntities(ref Module mod, EntityId e) @trusted {
-	EntityId* out_;
+fp.dynarray.DynamicArray!EntityId inputEntities(ref Module mod, EntityId e) @trusted {
+	fp.dynarray.DynamicArray!EntityId out_;
 	auto stored = &getComponent!FunctionInputs(mod, e);
 	foreach (i; 0 .. daLength(stored.related))
 		fp.dynarray.pushBack(out_, stored.related[i]);
@@ -607,7 +591,7 @@ EntityId* inputEntities(ref Module mod, EntityId e) @trusted {
 
 /// `inputEntities` with every alias followed - the C++
 /// `inputs = doir::alias::resolve(mod, inputs)`.
-EntityId* resolvedInputs(ref Module mod, EntityId e) @trusted {
+fp.dynarray.DynamicArray!EntityId resolvedInputs(ref Module mod, EntityId e) @trusted {
 	auto out_ = inputEntities(mod, e);
 	resolveAliases(mod, fp.dynarray.slice(out_));
 	return out_;
@@ -734,16 +718,17 @@ bool blockIsFreestanding(ref Module mod, EntityId blockEntity) {
 
 /// Prefixes every name in `blockEntity`'s subtree with `prefix`.
 void prependToNames(ref Module mod, EntityId blockEntity, const(char)[] prefix) @trusted {
-	import fp.string : concatenateSlice, strFree = free, strSlice = slice;
+	static import fp.string;
+	import fp.string : strFree = free, strSlice = slice;
 
 	auto block = &getComponent!Block(mod, blockEntity);
 	foreach (i; 0 .. daLength(block.related)) {
 		immutable e = block.related[i];
 		if (hasComponent!Name(mod, e)) {
 			auto name = &getComponent!Name(mod, e);
-			char* joined = null;
-			concatenateSlice(joined, prefix);
-			concatenateSlice(joined, name.value.view);
+			fp.string.String joined;
+			fp.string.concatenate(joined, prefix);
+			fp.string.concatenate(joined, name.value.view);
 			name.value = internIn(mod, strSlice(joined));
 			strFree(joined);
 		}
@@ -754,8 +739,8 @@ void prependToNames(ref Module mod, EntityId blockEntity, const(char)[] prefix) 
 
 /// For each input index, the entity in `blockEntity` declared as that
 /// parameter. The caller frees the result.
-EntityId* associatedParameters(ref Module mod, size_t inputCount, EntityId blockEntity) @trusted {
-	EntityId* parameters;
+fp.dynarray.DynamicArray!EntityId associatedParameters(ref Module mod, size_t inputCount, EntityId blockEntity) @trusted {
+	fp.dynarray.DynamicArray!EntityId parameters;
 	auto block = &getComponent!Block(mod, blockEntity);
 	foreach (i; 0 .. inputCount)
 		foreach (j; 0 .. daLength(block.related)) {
@@ -1188,8 +1173,8 @@ void pushParameters(ref FunctionBuilder fb, EntityId functionType, const(Interne
 	scope(exit) fp.dynarray.free(inputs);
 
 	InternedString[] names;
-	InternedString* generated = null;
-	scope(exit) if (generated !is null) fp.dynarray.free(generated);
+	fp.dynarray.DynamicArray!InternedString generated;
+	scope(exit) fp.dynarray.free(generated);
 
 	if (parameterNames.length)
 		names = cast(InternedString[]) parameterNames;
@@ -1198,7 +1183,7 @@ void pushParameters(ref FunctionBuilder fb, EntityId functionType, const(Interne
 	else {
 		foreach (i; 0 .. daLength(inputs))
 			fp.dynarray.pushBack(generated, defaultParameterName(*mod, i));
-		names = generated[0 .. daLength(inputs)];
+		names = fp.dynarray.slice(generated);
 	}
 
 	// Walked backwards because each parameter is *prepended*, which leaves
@@ -1287,7 +1272,10 @@ SourceLocation findSourceLocation(ref Module mod, EntityId subtree) @trusted {
 	for (auto e = subtree;;) {
 		if (hasComponent!Detailed(mod, e)) {
 			auto detailed = getComponent!Detailed(mod, e);
-			return detailed.toBytes(sourceOf(mod, detailed));
+			auto src = sourceOf(mod, detailed);
+			return SourceLocation(detailed.file,
+				diagnose.source_location.byteOffset(detailed.start, src),
+				diagnose.source_location.byteOffset(detailed.end, src));
 		}
 
 		if (hasComponent!SourceLocation(mod, e))
@@ -1322,7 +1310,10 @@ Detailed findDetailedSourceLocation(ref Module mod, EntityId subtree) {
 		return getComponent!Detailed(mod, subtree);
 
 	auto location = findSourceLocation(mod, subtree);
-	return location.toDetailed(sourceOf(mod, location));
+	auto src = sourceOf(mod, location);
+	return Detailed(location.file,
+		diagnose.source_location.lineColumn(src, location.startByte),
+		diagnose.source_location.lineColumn(src, location.endByte));
 }
 
 
@@ -1938,8 +1929,8 @@ private void orFlags(ref Module mod, EntityId e, ushort bits) {
 
 /// The parser's stack of open blocks, opened with the builtin block every
 /// entry point starts from. The caller frees it with `fp.dynarray.free`.
-BlockBuilder* createBuilderStack(ref Module mod) @trusted {
-	BlockBuilder* builders;
+fp.dynarray.DynamicArray!BlockBuilder createBuilderStack(ref Module mod) @trusted {
+	fp.dynarray.DynamicArray!BlockBuilder builders;
 	auto builtin = createBlockBuilder(mod);
 	buildBuiltinBlock(builtin);
 	fp.dynarray.pushBack(builders, builtin);
@@ -2204,7 +2195,7 @@ ref BlockBuilder buildBuiltinBlock(return ref BlockBuilder self) @trusted {
 // tests/spec_syntax.test.cpp.
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import tests.pipeline_helper;
 
 	private EntityId resolveName(ref Fixture f, const(char)[] name) {
@@ -2708,7 +2699,7 @@ unittest {
 // --- Source locations -------------------------------------------------------
 
 unittest { // a Detailed location is used directly, in both spellings
-	import diagnose.source_location : Detailed, Pair;
+	import diagnose.source_location : Detailed = LineColumnRange, Pair = LineColumn;
 
 	auto f = makeModuleWithBuiltins();
 	scope(exit) freeModule(f.mod);

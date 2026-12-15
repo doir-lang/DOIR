@@ -7,10 +7,8 @@ change_language <- 'language' !UnicodeIdentifierContinue _ '"' < StringChar* > '
 matching_braces <- '{' enforested_content* '}'
 enforested_content <- matching_braces / [^{}]
 
-# `deduced` is only written on `type`, and the pair names one builtin.
 deducible_type <- (<'deduced'> !UnicodeIdentifierContinue _ <'type'> !UnicodeIdentifierContinue _) / (Type _)
 parameter <- Identifier _ ':'_ deducible_type ('='_ Constant _)?
-# `-> Type` is optional; omitting it means the function returns `void`.
 FunctionType <- '('_ (parameter (','_ parameter)*)? ')' (_ <'->'>_ Type)?
 Type <- FunctionType / Identifier
 
@@ -19,39 +17,16 @@ block_start <- '{'_
 function_call <- (<'flatten' | 'inline' | 'tail'> !UnicodeIdentifierContinue _)? Identifier _ '('_ (Identifier _ (','_ Identifier _)*)? ')'wsc
 
 Terminator <- (';' | '\n' | '\r\n' | '\r') / !. # newline, semicolon, or end of input
-Identifier <- "%" ('"' < StringChar* > '"') / !Keywords < ([%]/UnicodeIdentifierStart)([.]/UnicodeIdentifierContinue)* > 
+Identifier <- "%" ('"' < StringChar* > '"') / !Keywords < ([%]/UnicodeIdentifierStart)([.]/UnicodeIdentifierContinue)* >
 Keywords <- ('deduced' | 'export' | 'flatten' | 'inline' | 'language' | 'tail') !UnicodeIdentifierContinue
 SourceInfo <- ('<"' < (!'"' .)* > '":' / '<' < (!':' .)* > ':') < IntegerConstant > (<'-' IntegerConstant >)? ':' < IntegerConstant > (<'-' IntegerConstant > )? '>'
 
 Constant <- < FloatConstant > / < IntegerConstant > / RawString / ('"' < StringChar* > '"') / ('\'' < StringChar > '\'')
 IntegerConstant <- ('0x' HexDigit+) / ('0b' [01]*) / ('0' [0-7]*) / ([1-9][0-9]*)
-# A FloatConstant must carry a '.' or an exponent marker. Without that
-# requirement its `[0-9]+ '.'?` alternative also matched a bare integer, and
-# being the earlier ordered choice it took the leading digits of every
-# IntegerConstant that is not plain decimal -- so `0b1011` matched as the float
-# `0` and left `b1011` for Terminator to choke on, and nothing ever reached the
-# `'0b' [01]*` alternative above.
-# The exponent's digits are `[0-9]*`, not `[0-9]+`, so a marker with nothing
-# behind it (`1e`, `0x1.8p`) is consumed as part of the number instead of being
-# left behind the same way. Such an exponent contributes nothing to the value.
-FloatConstant <- ('0x' (HexDigit* '.' HexDigit+ / HexDigit+ '.' HexDigit*) HexExponent? / '0x' HexDigit+ HexExponent)
-	/ (([0-9]* '.' [0-9]+ / [0-9]+ '.' [0-9]*) DecExponent? / [0-9]+ DecExponent)
+FloatConstant <- ('0x' (HexDigit* '.' HexDigit+ / HexDigit+ '.' HexDigit*) HexExponent? / '0x' HexDigit+ HexExponent) / (([0-9]* '.' [0-9]+ / [0-9]+ '.' [0-9]*) DecExponent? / [0-9]+ DecExponent)
 HexExponent <- [pP][+\-]? [0-9]*
 DecExponent <- 'e'i[+\-]? [0-9]*
-# A raw string literal: an opening run of 3 or more double quotes, everything
-# up to the next run of at least that many, and no escape processing at all -
-# `\n`, `\\` and `"` inside are the bytes they are spelled with, and the literal
-# may span newlines. `$delim` captures the opening run and back-references it
-# for the close, so `"""""` ends only at another `"""""`.
-# PEG's `*` does not backtrack, so the opening delimiter is the *whole* run of
-# quotes the literal starts with: an empty raw string cannot be spelled
-# (`""""""` is a six-quote opener still looking for its close - write `""`), and
-# the content cannot begin with a quote. It may end with one, because the
-# `!'"'` guard below refuses to close in the middle of a longer run and so
-# leaves the content every quote but the final N.
-# It must come before the `'"' StringChar* '"'` alternative of `Constant`:
-# that one would otherwise match the first two quotes of `"""..."""` as an
-# empty string and leave the rest behind.
+
 RawString <- $delim<'"""' '"'*> < (!($delim !'"') .)* > $delim
 StringChar <- (!['"\n\\] .) / ('\\' ['\"?\\%abfnrtv]) / ('\\' [0-7]+) / ('\\x' HexDigit+) / ('\\u' HexDigit HexDigit HexDigit HexDigit) / ('\\U' HexDigit HexDigit HexDigit HexDigit HexDigit HexDigit HexDigit HexDigit)
 HexDigit <- [a-f0-9]i

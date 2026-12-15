@@ -95,7 +95,7 @@ bool materializeLabels(ref Module mod, EntityId subtree) @trusted {
 
 version (unittest) {
 	static import fp.dynarray;
-	import fp.dynarray : daLength = length;
+	import fp.dynarray : daLength = size;
 
 	import doir.diagnostics;
 	import tests.pipeline_helper : compile, makeModuleWithBuiltins, PipelineResult, withMizu;
@@ -210,10 +210,13 @@ unittest {
 	auto bytes = emitAll(r.mod, newRoot);
 	scope(exit) fp.dynarray.free(bytes);
 
-	// Three `Opcode`s, sixteen bytes each: the label, the search for it, and
-	// the halt. Each starts with its instruction id as a little-endian `u64`.
-	auto slice = fp.dynarray.slice(bytes);
-	assert(slice.length == 3 * 16);
+	// 16-byte `BinaryHeader`, then three `Opcode`s, sixteen bytes each: the
+	// label, the search for it, and the halt. Each starts with its instruction
+	// id as a little-endian `u64`.
+	import mizu.serialize : BinaryHeader;
+	auto all = fp.dynarray.slice(bytes);
+	assert(all.length == BinaryHeader.sizeof + 3 * 16);
+	auto slice = all[BinaryHeader.sizeof .. $];
 	assert(slice[0] == 1);  // `label`
 	assert(slice[16] == 2); // `find_label`
 	assert(slice[32] == 3); // `halt`

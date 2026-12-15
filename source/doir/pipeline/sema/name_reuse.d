@@ -2,11 +2,11 @@
 /// one block. Ported from sema/name_reuse.hpp.
 module doir.pipeline.sema.name_reuse;
 
-import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation;
+import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation = pushAnnotationAtEnd;
 import ecrs.storage : EntityId;
 
-import fp.dynarray : daLength = length;
-import fp.string : findSlices;
+import fp.dynarray : daLength = size;
+import fp.string : findSlices = find;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -25,11 +25,7 @@ private void annotateAt(ref Module mod, ref Diagnostic diag, EntityId entity, co
 	immutable start = findSlices(spanOf(source, location), name, 0);
 	if (start != size_t.max)
 		location.startByte += start;
-	annotation.position = location.start(source);
-	// The two declarations can sit in different files once one of them came in
-	// through an `early_include`; the printer pulls the annotated line out of
-	// `file` when it names one (answering the TODO below).
-	if (location.file != diag.location.file) annotation.file = location.file;
+	annotation.range = startPoint(location, source);
 	pushAnnotation(diag, annotation);
 }
 

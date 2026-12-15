@@ -2,10 +2,10 @@
 /// its function type declares. Ported from sema/function_arity.hpp.
 module doir.pipeline.sema.function_arity;
 
-import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation;
+import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation = pushAnnotationAtEnd;
 import ecrs.storage : EntityId, invalidEntity;
 
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -58,7 +58,7 @@ bool functionArity(ref Module mod, EntityId subtree) @trusted {
 			callCount > 0 ? callCount - 1 : 0);
 		if (!range.isNull)
 			location.startByte += (range.get.start + range.get.end) / 2;
-		annotation.position = location.start(source);
+		annotation.range = startPoint(location, source);
 		pushAnnotation(*diag, annotation);
 		return false;
 	}
@@ -80,7 +80,7 @@ private void notAFunction(ref Module mod, EntityId subtree, EntityId decl) @trus
 	else
 		annotation.message = text("Entity ", DoirAnsi.info, cast(size_t) decl, Ansi.reset,
 			" is not a function and cannot be called");
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 

@@ -38,11 +38,11 @@ import core.stdc.string : memcpy;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import mizu.lookup : Id;
-import mizu.opcode : Instruction, Opcode, Reg, RegistersAndStack,
-	setupEnvironment, startFromEnvironment;
+import mizu.opcode : Instruction, Opcode, Reg = Register, RegistersAndStack,
+	setImmediate, setupEnvironment, startFromEnvironment;
 
 import doir.interface_;
 import doir.mizu.instructions : currentEntityReg, doirLookup;
@@ -117,19 +117,18 @@ Instruction instructionOf(ref Module mod, EntityId callee) @trusted {
 
 /// A program under construction. Owns its opcodes; free with `free`.
 struct ComptimeProgram {
-	Opcode* opcodes;
+	fp.dynarray.DynamicArray!Opcode opcodes;
 	/// The next register nothing has claimed.
 	Reg nextRegister = firstResultReg;
 }
 
 void free(ref ComptimeProgram p) @trusted {
 	fp.dynarray.free(p.opcodes);
-	p.opcodes = null;
 }
 
 private void emit(ref ComptimeProgram p, Instruction op, Reg out_, Reg a, Reg b) @trusted {
 	Opcode o;
-	o.op = op;
+	o.instruction = op;
 	o.out_ = out_;
 	o.a = a;
 	o.b = b;
@@ -138,9 +137,9 @@ private void emit(ref ComptimeProgram p, Instruction op, Reg out_, Reg a, Reg b)
 
 private void emitImmediate(ref ComptimeProgram p, Instruction op, Reg out_, uint value) @trusted {
 	Opcode o;
-	o.op = op;
+	o.instruction = op;
 	o.out_ = out_;
-	o.setImmediate(value);
+	o = o.setImmediate(value);
 	fp.dynarray.pushBack(p.opcodes, o);
 }
 
@@ -234,8 +233,8 @@ bool run(ref ComptimeProgram p) @trusted {
 	if (count == 0) return false;
 
 	RegistersAndStack environment;
-	setupEnvironment(environment, p.opcodes, p.opcodes + count);
-	startFromEnvironment(p.opcodes, environment);
+	setupEnvironment(environment, p.opcodes.ptr, p.opcodes.ptr + count);
+	startFromEnvironment(p.opcodes.ptr, environment);
 	return true;
 }
 
@@ -245,7 +244,7 @@ bool run(ref ComptimeProgram p) @trusted {
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import doir.pipeline.canon.sort : newRoot;
 	import tests.pipeline_helper : find, withMizu;
 }

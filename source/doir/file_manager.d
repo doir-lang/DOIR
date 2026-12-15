@@ -21,9 +21,9 @@ import core.stdc.stdio : FILE, SEEK_END, SEEK_SET, fclose, fopen, fread, fseek, 
 import core.stdc.string : strlen;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
-import fp.pointer : allocFunction;
-import fp.string : makeDynamicSlice, strFree = free, strLength = length, strSlice = slice;
+import fp.dynarray : daLength = size;
+import fp.pointer : allocFunction = allocator;
+import fp.string : String, makeDynamicSlice = clone, strFree = free, strLength = size, strSlice = slice;
 import std.typecons : Nullable;
 
 @nogc nothrow:
@@ -37,17 +37,17 @@ private enum Backing : ubyte {
 }
 
 private struct LoadedFile {
-	char* path;     // owned libfp string
+	String path;     // owned libfp string
 	char* contents; // null for an empty file
 	size_t size;
 	Backing backing;
 }
 
-private __gshared LoadedFile* loadedFiles = null;
+private __gshared fp.dynarray.DynamicArray!LoadedFile loadedFiles;
 
 /// Releases every cached file. Only safe once nothing still holds a slice.
 void freeFileManager() @trusted {
-	if (loadedFiles is null) return;
+	if (loadedFiles.ptr is null) return;
 	foreach (i; 0 .. daLength(loadedFiles)) {
 		strFree(loadedFiles[i].path);
 		final switch (loadedFiles[i].backing) {
@@ -57,7 +57,6 @@ void freeFileManager() @trusted {
 		}
 	}
 	fp.dynarray.free(loadedFiles);
-	loadedFiles = null;
 }
 
 private LoadedFile* findLoaded(const(char)[] path) @trusted {
@@ -78,11 +77,11 @@ Nullable!(const(char)[]) getFileString(const(char)[] path) @trusted {
 	if (auto cached = findLoaded(path))
 		return Result(cached.contents is null ? "" : cached.contents[0 .. cached.size]);
 
-	char* zPath = makeDynamicSlice(path);
+	String zPath = makeDynamicSlice(path).get(String.init);
 
 	LoadedFile loaded = LoadedFile(zPath, null, 0, Backing.none);
-	if (!mapFile(zPath, loaded.contents, loaded.size, loaded.backing)
-		&& !readFile(zPath, loaded.contents, loaded.size, loaded.backing)) {
+	if (!mapFile(zPath.ptr, loaded.contents, loaded.size, loaded.backing)
+		&& !readFile(zPath.ptr, loaded.contents, loaded.size, loaded.backing)) {
 		strFree(zPath);
 		return Result.init;
 	}
@@ -262,22 +261,22 @@ version (Posix) {
 /// Resolves `path` to an absolute, symlink-free path. Returns a libfp string
 /// the caller frees, or null when the path cannot be resolved (which the C++
 /// version surfaced as a thrown `filesystem_error`).
-char* canonicalPath(const(char)[] path) @trusted {
-	char* zPath = makeDynamicSlice(path);
+String canonicalPath(const(char)[] path) @trusted {
+	String zPath = makeDynamicSlice(path).get(String.init);
 	scope(exit) strFree(zPath);
 
 	enum size_t maxPath = 4096;
 	char[maxPath] buffer;
 
 	version (Posix) {
-		if (realpath(zPath, buffer.ptr) is null) return null;
+		if (realpath(zPath.ptr, buffer.ptr) is null) return String.init;
 	} else version (Windows) {
-		if (_fullpath(buffer.ptr, zPath, maxPath) is null) return null;
+		if (_fullpath(buffer.ptr, zPath.ptr, maxPath) is null) return String.init;
 	} else {
-		return makeDynamicSlice(path);
+		return makeDynamicSlice(path).get(String.init);
 	}
 
-	return makeDynamicSlice(buffer[0 .. strlen(buffer.ptr)]);
+	return makeDynamicSlice(buffer[0 .. strlen(buffer.ptr)]).get(String.init);
 }
 
 
@@ -346,13 +345,13 @@ unittest {
 	assert(writeTestFile(path, "hello"));
 	scope(exit) remove(path);
 
-	char* zPath = makeDynamicSlice(path);
+	String zPath = makeDynamicSlice(path).get(String.init);
 	scope(exit) strFree(zPath);
 
 	char* contents;
 	size_t size;
 	Backing backing;
-	assert(readFile(zPath, contents, size, backing));
+	assert(readFile(zPath.ptr, contents, size, backing));
 	assert(backing == Backing.heap);
 	assert(contents[0 .. size] == "hello");
 	allocFunction(contents, 0);
@@ -362,32 +361,32 @@ unittest {
 	assert(writeTestFile(emptyPath, ""));
 	scope(exit) remove(emptyPath);
 
-	char* emptyZ = makeDynamicSlice(emptyPath);
+	String emptyZ = makeDynamicSlice(emptyPath).get(String.init);
 	scope(exit) strFree(emptyZ);
 	char* emptyContents;
 	size_t emptySize;
 	Backing emptyBacking;
-	assert(readFile(emptyZ, emptyContents, emptySize, emptyBacking));
+	assert(readFile(emptyZ.ptr, emptyContents, emptySize, emptyBacking));
 	assert(emptyBacking == Backing.none);
 	assert(emptyContents is null);
 
 	// One that cannot be opened at all.
-	char* missingZ = makeDynamicSlice("/nonexistent/definitely_not_here.doir");
+	String missingZ = makeDynamicSlice("/nonexistent/definitely_not_here.doir").get(String.init);
 	scope(exit) strFree(missingZ);
 	char* missingContents;
 	size_t missingSize;
 	Backing missingBacking;
-	assert(!readFile(missingZ, missingContents, missingSize, missingBacking));
+	assert(!readFile(missingZ.ptr, missingContents, missingSize, missingBacking));
 }
 
 unittest { // canonicalPath resolves a relative path, and rejects a missing one
 	auto resolved = canonicalPath("README.md");
 	scope(exit) strFree(resolved);
-	assert(resolved !is null);
+	assert(resolved.ptr !is null);
 	assert(strLength(resolved) > "README.md".length); // absolute, so longer
 	assert(strSlice(resolved)[0] == '/' || strSlice(resolved)[1] == ':');
 
-	assert(canonicalPath("/nonexistent/definitely_not_here.doir") is null);
+	assert(canonicalPath("/nonexistent/definitely_not_here.doir").ptr is null);
 }
 
 unittest {
@@ -404,12 +403,12 @@ unittest {
 
 	// An entry whose bytes came from the reading fallback, so the `heap` arm
 	// is released too (nothing on a mapping platform produces one otherwise).
-	char* heapPath = makeDynamicSlice("doir_teardown_heap.tmp");
+	String heapPath = makeDynamicSlice("doir_teardown_heap.tmp").get(String.init);
 	LoadedFile heapEntry = LoadedFile(heapPath, cast(char*) allocFunction(null, 4), 4, Backing.heap);
 	fp.dynarray.pushBack(loadedFiles, heapEntry);
 
 	freeFileManager();
-	assert(loadedFiles is null);
+	assert(loadedFiles.ptr is null);
 	freeFileManager(); // idempotent
 
 	// The cache refills from scratch afterwards.

@@ -9,7 +9,7 @@ import diagnose.diagnostics : Ansi;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -569,7 +569,7 @@ bool computeCompilerNamespaceVisitor(bool forceRegisterValues)(ref Module mod, E
 // Ported from tests/spec_syntax.test.cpp.
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import tests.pipeline_helper;
 }
 

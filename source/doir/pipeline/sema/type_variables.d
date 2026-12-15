@@ -90,7 +90,7 @@ bool introduceTypeVariables(ref Module mod, EntityId subtree) @trusted {
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import tests.pipeline_helper;
 }
 

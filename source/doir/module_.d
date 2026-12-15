@@ -22,10 +22,11 @@ static import fp.dynarray;
 
 import ecrs.context : Context;
 import ecrs.storage : EntityId, invalidEntity;
-import fp.dynarray : daLength = length;
-import fp.string : makeDynamicSlice, strFree = free, strSlice = slice;
+import fp.dynarray : daLength = size;
+static import fp.string;
+import fp.string : makeDynamicSlice = clone, strFree = free, strSlice = slice;
 
-import fp.fnv1a : fnv1aHash = hash;
+import fp.algorithms.hash : fnv1aHash = hashBytes;
 import fp.hashtable;
 import fp.dynarray : daFree = free;
 
@@ -57,8 +58,14 @@ private size_t mapHash(inout(ubyte)[] data) @trusted {
 	return fnv1aHash(data[0 .. EntityId.sizeof]);
 }
 
-private bool mapEqual(inout(ubyte)[] a, inout(ubyte)[] b) @trusted {
-	return *cast(const(EntityId)*) a.ptr == *cast(const(EntityId)*) b.ptr;
+private struct ByEntityKey {
+	alias Slot = IndexEntry;
+	alias Key = EntityId;
+
+	@nogc nothrow:
+	ref const(Key) keyOf(return ref const Slot slot) const { return slot.key; }
+	size_t hash(ref const Key key) const { return fnv1aHash((cast(const(ubyte)*) &key)[0 .. EntityId.sizeof]); }
+	bool equal(ref const Key a, ref const Key b) const { return a == b; }
 }
 
 /// One `entity -> entity` row, in insertion order.
@@ -81,32 +88,32 @@ struct EntityPair {
 /// Plain data; the operations below are free functions, so `set(map, k, v)`
 /// and `map.set(k, v)` are the same call.
 struct EntityMap {
-	IndexEntry* table = null;
-	EntityPair* pairs = null;
+	fp.hashtable.HashTable!IndexEntry table;
+	fp.dynarray.DynamicArray!EntityPair pairs;
 }
 
 private void ensure(ref EntityMap m) @trusted {
-	if (m.table is null)
-		m.table = fp.hashtable.create!IndexEntry(Config(&mapHash, &mapEqual));
+	if (m.table.isNull)
+		m.table = fp.hashtable.create!IndexEntry();
 }
 
 void free(ref EntityMap m) @trusted {
-	if (m.table !is null) { fp.hashtable.free(m.table); m.table = null; }
-	if (m.pairs !is null) { daFree(m.pairs); m.pairs = null; }
+	fp.hashtable.free(m.table);
+	daFree(m.pairs);
 }
 
 size_t length(ref const EntityMap m) @trusted {
-	return daLength(cast(EntityPair*) m.pairs);
+	return daLength(m.pairs);
 }
 
 inout(EntityPair)[] rows(ref inout EntityMap m) @trusted {
-	return m.pairs is null ? null : (cast(inout(EntityPair)*) m.pairs)[0 .. length(m)];
+	return fp.dynarray.slice(m.pairs);
 }
 
 /// The index row for `key`, or null when it has none.
 private IndexEntry* findRow(ref EntityMap m, EntityId key) @trusted {
-	if (m.table is null) return null;
-	return fp.hashtable.find(m.table, IndexEntry(key, 0));
+	if (m.table.isNull) return null;
+	return fp.hashtable.find(ByEntityKey(), m.table, key);
 }
 
 bool contains(ref EntityMap m, EntityId key) @trusted {
@@ -134,34 +141,35 @@ void set(ref EntityMap m, EntityId key, EntityId value) @trusted {
 	}
 	immutable index = length(m);
 	fp.dynarray.pushBack(m.pairs, EntityPair(key, value));
-	fp.hashtable.insertAssumeUnique(m.table, IndexEntry(key, index));
+	fp.hashtable.insert(ByEntityKey(), m.table, IndexEntry(key, index));
 }
 
 
 /// A *sorted*, duplicate-free array of entities, standing in for the
 /// `std::set<entity_t>` canonicalize::sort builds and set-differences.
 struct SortedEntitySet {
-	EntityId* data = null; // fp dynarray, kept sorted ascending
+	fp.dynarray.DynamicArray!EntityId data; // fp dynarray, kept sorted ascending
 }
 
 void free(ref SortedEntitySet s) @trusted {
-	if (s.data !is null) { daFree(s.data); s.data = null; }
+	daFree(s.data);
 }
 
 size_t length(ref const SortedEntitySet s) @trusted {
-	return daLength(cast(EntityId*) s.data);
+	return daLength(s.data);
 }
 
 inout(EntityId)[] slice(ref inout SortedEntitySet s) @trusted {
-	return s.data is null ? null : (cast(inout(EntityId)*) s.data)[0 .. length(s)];
+	return fp.dynarray.slice(s.data);
 }
 
 /// Index of the first element >= `e` (a plain binary search).
 private size_t lowerBound(ref const SortedEntitySet s, EntityId e) @trusted {
 	size_t lo = 0, hi = length(s);
+	auto items = fp.dynarray.slice(s.data);
 	while (lo < hi) {
 		immutable mid = lo + (hi - lo) / 2;
-		if ((cast(const(EntityId)*) s.data)[mid] < e) lo = mid + 1;
+		if (items[mid] < e) lo = mid + 1;
 		else hi = mid;
 	}
 	return lo;
@@ -169,7 +177,7 @@ private size_t lowerBound(ref const SortedEntitySet s, EntityId e) @trusted {
 
 bool contains(ref const SortedEntitySet s, EntityId e) @trusted {
 	immutable i = lowerBound(s, e);
-	return i < length(s) && (cast(const(EntityId)*) s.data)[i] == e;
+	return i < length(s) && fp.dynarray.slice(s.data)[i] == e;
 }
 
 /// Inserts `e` if it isn't present; returns true if it was inserted.
@@ -190,7 +198,7 @@ void remove(ref SortedEntitySet s, EntityId e) @trusted {
 
 /// One memoised `path -> entity` resolution. See `resolveCached`.
 private struct ResolveCacheEntry {
-	char* path; // owned libfp string
+	fp.string.String path; // owned libfp string
 	EntityId entity;
 }
 
@@ -219,18 +227,18 @@ struct Module {
 	/// copyable-by-value the way the C++ `shared_ptr` member made it.
 	StringInterner* interner = null;
 
-	private ResolveCacheEntry* resolvedCache = null;
+	private fp.dynarray.DynamicArray!ResolveCacheEntry resolvedCache;
 
 	/// Every file parsed into this module, so a byte offset can be turned
 	/// back into a line and column against the file it was cut from. See
 	/// `sourceOf`.
-	private SourceFileText* sourceFiles = null;
+	private fp.dynarray.DynamicArray!SourceFileText sourceFiles;
 }
 
 /// Builds an empty module with a fresh interner and the reserved invalid
 /// entity already allocated.
 Module createModule() @trusted {
-	import fp.pointer : allocFunction;
+	import fp.pointer : allocFunction = allocator;
 
 	Module m;
 	m.ctx = ecrs.context.create();
@@ -250,11 +258,11 @@ Module createModule() @trusted {
 
 void freeModule(ref Module m) @trusted {
 	import doir.string_helpers : freeInterner = free;
-	import fp.pointer : allocFunction;
+	import fp.pointer : allocFunction = allocator;
 
 	clearResolveCache(m);
-	if (m.resolvedCache !is null) { fp.dynarray.free(m.resolvedCache); m.resolvedCache = null; }
-	if (m.sourceFiles !is null) { fp.dynarray.free(m.sourceFiles); m.sourceFiles = null; } // views; nothing to release
+	fp.dynarray.free(m.resolvedCache);
+	fp.dynarray.free(m.sourceFiles); // views; nothing to release
 	ecrs.context.free(m.ctx);
 	if (m.interner !is null) {
 		freeInterner(*m.interner);
@@ -349,14 +357,14 @@ ref Module moduleOf(return ref Context context) @system {
 // ---------------------------------------------------------------------------
 
 EntityId addEntity(ref Module m) { return ecrs.context.addEntity(m.ctx); }
-void removeEntity(ref Module m, EntityId e) { ecrs.context.removeEntity(m.ctx, e); }
+void removeEntity(ref Module m, EntityId e) { cast(void) ecrs.context.removeEntity(m.ctx, e); }
 size_t entityCount(ref Module m) { return ecrs.context.entityCount(m.ctx); }
 
 bool hasComponent(T)(ref Module m, EntityId e) { return ecrs.context.hasComponent!T(m.ctx, e); }
-ref T getComponent(T)(ref Module m, EntityId e) { return ecrs.context.getComponent!T(m.ctx, e); }
-ref T addComponent(T)(ref Module m, EntityId e) { return ecrs.context.addComponent!T(m.ctx, e); }
-ref T getOrAddComponent(T)(ref Module m, EntityId e) { return ecrs.context.getOrAddComponent!T(m.ctx, e); }
-void removeComponent(T)(ref Module m, EntityId e) { ecrs.context.removeComponent!T(m.ctx, e); }
+ref T getComponent(T)(ref Module m, EntityId e) { return ecrs.context.getForWriting!T(m.ctx, e); }
+ref T addComponent(T)(ref Module m, EntityId e) { return *ecrs.context.addComponent!T(m.ctx, e); }
+ref T getOrAddComponent(T)(ref Module m, EntityId e) { return *ecrs.context.ensureComponent!T(m.ctx, e); }
+void removeComponent(T)(ref Module m, EntityId e) { cast(void) ecrs.context.removeComponent!T(m.ctx, e); }
 
 /// True if `e` has a `Flags` component with every bit of `check` set.
 bool flagsSet(ref Module m, EntityId e, ushort check) {
@@ -367,12 +375,11 @@ bool flagsSet(ref Module m, EntityId e, ushort check) {
 /// True if `e` names a live entity slot: one that has been allocated, and not
 /// since deleted.
 bool entityExists(ref Module m, EntityId e) @trusted {
-	return e < daLength(m.ctx.entityComponentIndices) && !entityIsFree(m, e);
+	return e < daLength(m.ctx.indexTable) && !entityIsFree(m, e);
 }
 
 /// True if `e` is on the context's freelist (i.e. has been deleted).
 bool entityIsFree(ref Module m, EntityId e) @trusted {
-	if (m.ctx.freelist is null) return false;
 	foreach (i; 0 .. daLength(m.ctx.freelist))
 		if (m.ctx.freelist[i] == e) return true;
 	return false;
@@ -408,14 +415,14 @@ EntityId resolveCached(ref Module m, const(char)[] path, EntityId searchStart, b
 			return m.resolvedCache[i].entity;
 
 	immutable result = resolveLookupName(m, internIn(m, path), searchStart, strict);
-	fp.dynarray.pushBack(m.resolvedCache, ResolveCacheEntry(makeDynamicSlice(path), result));
+	fp.dynarray.pushBack(m.resolvedCache, ResolveCacheEntry(makeDynamicSlice(path).get(fp.string.String.init), result));
 	return result;
 }
 
 /// Drops every memoised resolution. Called by `canonicalize.sort`, which
 /// renumbers entities.
 void clearResolveCache(ref Module m) @trusted {
-	if (m.resolvedCache is null) return;
+	if (m.resolvedCache.isNull) return;
 	foreach (i; 0 .. daLength(m.resolvedCache))
 		strFree(m.resolvedCache[i].path);
 	fp.dynarray.clear(m.resolvedCache);

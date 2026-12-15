@@ -6,7 +6,7 @@ module doir.pipeline.opt.allocate_registers;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -81,7 +81,7 @@ bool allocateRegisters(ref Module mod, EntityId subtree) @trusted {
 		if (at != size_t.max)
 			foreach (_; 0 .. 2) {
 				immutable last = (*related)[daLength(*related) - 1];
-				fp.dynarray.popBack(*related);
+				cast(void) fp.dynarray.removeLast(*related);
 				fp.dynarray.insert(*related, at, last);
 			}
 

@@ -58,7 +58,7 @@
 /// `doir.systems`' ownership filter, which is what `compiler.run_schedule`
 /// uses.
 /// `parallel` needs a `ThreadPool` handed to `parseSystem`, degrading to
-/// running its systems in order (all of them; see `ecrs.system.parallel`'s note
+/// running its systems in order (all of them; see `ecrs.schedules.parallel`'s note
 /// on the short circuit) when it has none.
 module doir.dynamic_systems;
 
@@ -66,7 +66,7 @@ import core.stdc.stdio : fprintf, stderr;
 import core.stdc.string : memcmp;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 static import bc.threadpool;
 import bc.threadpool : Job, ThreadPool;
@@ -437,8 +437,8 @@ private struct Node {
 /// Owns heap memory - release it with `freeSystem`. It is a handle, like
 /// `Module`: copies share the nodes, so only one of them may be freed.
 struct DynamicSystem {
-	private Node* nodes;
-	private size_t* children;
+	private fp.dynarray.DynamicArray!Node nodes;
+	private fp.dynarray.DynamicArray!size_t children;
 	private size_t rootNode;
 
 	/// The entity every walk in the schedule is rooted at. Left alone it is
@@ -449,7 +449,7 @@ struct DynamicSystem {
 	EntityId subtree = currentCanonicalizeRoot;
 
 	/// The pool `parallel` nodes dispatch on. Null (or single-worker) runs them
-	/// in order instead, running every one; see `ecrs.system.parallel`.
+	/// in order instead, running every one; see `ecrs.schedules.parallel`.
 	ThreadPool* pool;
 
 	/// What went wrong, or null if the parse succeeded. Points at a string
@@ -477,10 +477,8 @@ struct DynamicSystem {
 /// Releases a parsed schedule. Named the long way for the reason `freeModule`
 /// is: a plain `free` is hidden by any module that declares one of its own.
 void freeSystem(ref DynamicSystem system) @trusted {
-	if (system.nodes !is null) fp.dynarray.free(system.nodes);
-	if (system.children !is null) fp.dynarray.free(system.children);
-	system.nodes = null;
-	system.children = null;
+	fp.dynarray.free(system.nodes);
+	fp.dynarray.free(system.children);
 	system.rootNode = 0;
 }
 
@@ -572,7 +570,7 @@ private void runParallelItem(void* argument) @nogc nothrow @trusted {
 	item.result = runNode(*item.system, item.index, *item.context);
 }
 
-/// `ecrs.system.parallel(Systems...)` over a list whose length is only known at
+/// `ecrs.schedules.parallel(Systems...)` over a list whose length is only known at
 /// runtime. The compile-time combinator lays its jobs out in a fixed-size
 /// array and recovers each system's type through one trampoline per type;
 /// here every branch is already the same type, so the jobs can just be a
@@ -590,9 +588,9 @@ private bool runParallel(ref DynamicSystem system, const Node* node, ref Context
 		return valid;
 	}
 
-	ParallelItem* items = fp.dynarray.create!ParallelItem(count);
+	auto items = fp.dynarray.create!ParallelItem(count);
 	scope(exit) fp.dynarray.free(items);
-	Job* jobs = fp.dynarray.create!Job(count);
+	auto jobs = fp.dynarray.create!Job(count);
 	scope(exit) fp.dynarray.free(jobs);
 
 	foreach (i; 0 .. count) {
@@ -602,7 +600,7 @@ private bool runParallel(ref DynamicSystem system, const Node* node, ref Context
 
 	// `run` blocks until every job has finished, so `items` and the schedule
 	// both outlive the dispatch.
-	bc.threadpool.run(system.pool, jobs[0 .. count]);
+	bc.threadpool.run(system.pool, fp.dynarray.slice(jobs)[0 .. count]);
 
 	bool valid = true;
 	foreach (i; 0 .. count)
@@ -767,7 +765,7 @@ private bool parseBool(ref Parser parser, out bool value) {
 	return parser.fail("expected 'true' or 'false'", start, word.length);
 }
 
-private bool parseChildList(ref Parser parser, ref size_t* indices) @trusted {
+private bool parseChildList(ref Parser parser, ref fp.dynarray.DynamicArray!size_t indices) @trusted {
 	if (!parser.accept('('))
 		return parser.fail("expected '(' after a combinator", parser.position);
 
@@ -872,8 +870,8 @@ private bool parseSystemNode(ref Parser parser, out size_t index) @trusted {
 	}
 
 	if (isCall && (equals(name, "sequential") || equals(name, "parallel"))) {
-		size_t* indices = null;
-		scope(exit) if (indices !is null) fp.dynarray.free(indices);
+		fp.dynarray.DynamicArray!size_t indices;
+		scope(exit) fp.dynarray.free(indices);
 
 		if (!parseChildList(parser, indices)) return false;
 
@@ -937,7 +935,7 @@ DynamicSystem parseSystem(const(char)[] source, ThreadPool* pool = null) @truste
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import doir.interface_ : createBuilderStack;
 	import doir.module_ : createModule, freeModule;
 	import doir.parser : parseFile;
@@ -1034,7 +1032,7 @@ unittest { // a walker parsed from a string walks the way the template does
 }
 
 unittest { // the combinators nest, and a parsed schedule is itself a system
-	static import ecrs.system;
+	static import ecrs.schedules;
 
 	auto t = makeTree();
 	scope(exit) freeModule(t.mod);
@@ -1058,7 +1056,7 @@ unittest { // the combinators nest, and a parsed schedule is itself a system
 	// handing back a system rather than just running the string.
 	auto again = parseSystem("depthFirst(pinRegisters)");
 	scope(exit) freeSystem(again);
-	assert(ecrs.system.sequential(t.mod.ctx, system, again));
+	assert(ecrs.schedules.sequential(t.mod.ctx, system, again));
 }
 
 unittest { // every way of writing it wrong is reported, not run
@@ -1149,7 +1147,7 @@ unittest { // whitespace and empty lists
 	scope(exit) freeSystem(sorting);
 	assert(sorting.valid());
 
-	// Nothing to do succeeds, matching `ecrs.system.sequential()`.
+	// Nothing to do succeeds, matching `ecrs.schedules.sequential()`.
 	auto empty = parseSystem("sequential()");
 	scope(exit) freeSystem(empty);
 	assert(empty.valid());
@@ -1244,7 +1242,7 @@ unittest { // `parallel` dispatches, and agrees with running in order
 	assert(dispatched(t.mod));
 
 	// The same schedule without a pool runs its branches in order instead, and
-	// has to reach the same answer - the property `ecrs.system.parallel`'s
+	// has to reach the same answer - the property `ecrs.schedules.parallel`'s
 	// single-worker fallback is built around.
 	auto serial = parseSystem(schedule);
 	scope(exit) freeSystem(serial);

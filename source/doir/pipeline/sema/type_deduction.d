@@ -43,7 +43,7 @@ module doir.pipeline.sema.type_deduction;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;
@@ -91,15 +91,15 @@ private EntityId declaredType(ref Module mod, EntityId e) {
 /// Three parallel lists rather than one of structs, because that is what a
 /// libfp dynarray is convenient for.
 private struct Solutions {
-	size_t* positions = null;
-	EntityId* variables = null;
-	EntityId* values = null;
+	fp.dynarray.DynamicArray!size_t positions;
+	fp.dynarray.DynamicArray!EntityId variables;
+	fp.dynarray.DynamicArray!EntityId values;
 }
 
 private void free(ref Solutions s) @trusted {
-	if (s.positions !is null) { fp.dynarray.free(s.positions); s.positions = null; }
-	if (s.variables !is null) { fp.dynarray.free(s.variables); s.variables = null; }
-	if (s.values !is null) { fp.dynarray.free(s.values); s.values = null; }
+	fp.dynarray.free(s.positions);
+	fp.dynarray.free(s.variables);
+	fp.dynarray.free(s.values);
 }
 
 private bool solved(ref Solutions s) @trusted {
@@ -312,7 +312,7 @@ bool deduceTypes(ref Module mod, EntityId subtree) @trusted {
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import tests.pipeline_helper;
 }
 

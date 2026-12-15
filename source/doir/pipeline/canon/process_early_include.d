@@ -3,10 +3,11 @@
 /// byte count. Ported from sema/canonicalize/process_early_include.hpp.
 module doir.pipeline.canon.process_early_include;
 
+static import diagnose.diagnostics;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daBack = back, daLength = length;
+import fp.dynarray : daBack = back, daLength = size;
 import fp.string : strFree = free, strSlice = slice;
 
 import doir.diagnostics;
@@ -28,7 +29,7 @@ struct EarlyIncludeContext {
 	/// that cannot, because the walkers fix the visitor signature and this
 	/// context is filled in ahead of the walk - so it holds a pointer to the
 	/// caller's array, which pushing onto it may reallocate.
-	BlockBuilder** builders;
+	fp.dynarray.DynamicArray!BlockBuilder* builders;
 	bool guaranteeSourceLocation = true;
 }
 
@@ -91,8 +92,8 @@ bool processEarlyInclude(ref Module mod, EntityId subtree, ref EarlyIncludeConte
 		return false;
 	}
 
-	char* path = canonicalPath(getComponent!DString(mod, input).value.view);
-	if (path is null) {
+	auto path = canonicalPath(getComponent!DString(mod, input).value.view);
+	if (path.ptr is null) {
 		parameterError(mod, subtree, "early_include", 0, " must evaluate to a string constant");
 		return false;
 	}
@@ -102,8 +103,8 @@ bool processEarlyInclude(ref Module mod, EntityId subtree, ref EarlyIncludeConte
 	fp.dynarray.pushBack(*context.builders, createBlockBuilder(mod));
 	parseFile(mod, *context.builders, internedPath.view, context.guaranteeSourceLocation);
 	immutable blockE = daBack(*context.builders).block;
-	fp.dynarray.popBack(*context.builders);
-	if (diagnostics().hasErrors()) return false;
+	cast(void) fp.dynarray.removeLast(*context.builders);
+	if (diagnose.diagnostics.hasErrors(diagnostics())) return false;
 
 	immutable offset = blockOffsetOf(mod, blockEntity, subtree);
 	inlineInto(mod, blockE, blockEntity, offset + 1);

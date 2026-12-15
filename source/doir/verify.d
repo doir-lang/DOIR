@@ -7,12 +7,14 @@ module doir.verify;
 
 import core.stdc.stdio : printf;
 
-import diagnose.diagnostics : Ansi, Diagnostic, Manager, pushAnnotation;
-import diagnose.source_location : Pair;
+static import diagnose.diagnostics;
+import diagnose.diagnostics : Ansi, Diagnostic, Manager, pushAnnotation = pushAnnotationAtEnd;
+import diagnose.source_location : Detailed = LineColumnRange, Location, Pair = LineColumn;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
+import fp.string : String, strFree = free;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -35,8 +37,8 @@ bool entityStructure(ref Manager diags, ref Module mod, EntityId subtree) @trust
 /// Checks that `ident` is a well-formed identifier, and (unless
 /// `allowBuiltins`) that it isn't one of the reserved builtin names.
 bool identifierStructure(ref Manager diags, ref Module mod, InternedString ident, bool allowBuiltins = true) @trusted {
-	char* invalidMessage = null;
-	scope(exit) { import fp.string : strFree = free; strFree(invalidMessage); }
+	String invalidMessage;
+	scope(exit) strFree(invalidMessage);
 	size_t invalidOffset = 0;
 
 	if (ident.view.length > 0 && ident[0] == '%') {
@@ -47,7 +49,7 @@ bool identifierStructure(ref Manager diags, ref Module mod, InternedString ident
 		}
 		foreach (i; 1 .. ident.view.length)
 			if (!(ident[i] >= '0' && ident[i] <= '9')) {
-				if (invalidMessage !is null) { import fp.string : strFree = free; strFree(invalidMessage); }
+				strFree(invalidMessage);
 				invalidMessage = text("Only numbers can follow a ", DoirAnsi.info, "%",
 					Ansi.reset);
 				invalidOffset = i;
@@ -58,7 +60,7 @@ bool identifierStructure(ref Manager diags, ref Module mod, InternedString ident
 	if (!allowBuiltins) {
 		foreach (builtin; builtinNames)
 			if (ident.view == builtin) {
-				if (invalidMessage !is null) { import fp.string : strFree = free; strFree(invalidMessage); }
+				strFree(invalidMessage);
 				invalidMessage = text("Reserved identifier ", DoirAnsi.type, ident.view,
 					Ansi.reset, " not allowed here");
 				invalidOffset = 0;
@@ -66,14 +68,16 @@ bool identifierStructure(ref Manager diags, ref Module mod, InternedString ident
 			}
 	}
 
-	if (invalidMessage !is null) {
-		auto diag = &diags.push(generateDiagnostic(DiagnosticType.InvalidIdentifier,
+	if (invalidMessage.ptr !is null) {
+		auto diag = diagnose.diagnostics.push(diags, generateDiagnostic(DiagnosticType.InvalidIdentifier,
 			findTextLocation(mod, ident.view), workingSource(mod),
 			workingFileOr(mod, invalidFileName)));
 		Diagnostic.Annotation annotation;
-		annotation.position = Pair(
-			diag.location.start.line, diag.location.start.column + invalidOffset);
-		annotation.message = text(invalidMessage);
+		immutable pos = Pair(
+			diag.location.lineColumn.start.line, diag.location.lineColumn.start.column + invalidOffset);
+		annotation.range = Location(Detailed(diag.location.lineColumn.file, pos, pos));
+		annotation.message = invalidMessage;
+		invalidMessage = String.init;
 		annotation.color = DoirAnsi.info;
 		pushAnnotation(*diag, annotation);
 		return false;

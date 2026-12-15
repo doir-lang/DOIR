@@ -46,7 +46,7 @@ import ecrs.storage : EntityId, invalidEntity;
 import ecrs.context : entities;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.diagnostics;
 import doir.dynamic_systems : freeSystem, parseSystem, reportSystemError;
@@ -54,7 +54,7 @@ import doir.interface_;
 import doir.interface_ : currentCanonicalizeRoot;
 import doir.module_;
 import doir.string_helpers : text;
-static import ecrs.system;
+static import ecrs.schedules;
 
 import doir.systems : beginLoweringBlock, beginLoweringSchedule, endLoweringBlock, endLoweringSchedule, isCurrentSchedule, visitor;
 
@@ -68,7 +68,7 @@ import doir.systems : beginLoweringBlock, beginLoweringSchedule, endLoweringBloc
 /// a run belongs to somebody else by the time it returns. Nothing about an
 /// entity survives a sort; the interned source pointer does, and it is what
 /// `doir.systems.isCurrentSchedule` already identifies a schedule by.
-private const(char)** runningSchedules;
+private fp.dynarray.DynamicArray!(const(char)*) runningSchedules;
 
 /// Ditto - identity, not a comparison of the text, since the source is interned.
 private bool isScheduleRunning(const(char)[] source) @trusted {
@@ -116,7 +116,7 @@ private bool runRegisteredSchedule(ref Module mod, EntityId blockEntity) @truste
 	const(char)[] source = getComponent!ScheduleClaim(mod, blockEntity).source.view;
 	if (isScheduleRunning(source)) return true;
 	fp.dynarray.pushBack(runningSchedules, source.ptr);
-	scope(exit) fp.dynarray.popBack(runningSchedules);
+	scope(exit) cast(void) fp.dynarray.removeLast(runningSchedules);
 
 	// `opt.runSchedule` parsed this string already and refused the claim if it
 	// did not take, so a second parse of the same text cannot fail.
@@ -136,7 +136,7 @@ private bool runRegisteredSchedule(ref Module mod, EntityId blockEntity) @truste
 
 /// Pass two: runs every claimed schedule.
 ///
-/// `ecrs.system.sequential` over the entity store, rather than one of
+/// `ecrs.schedules.sequential` over the entity store, rather than one of
 /// `doir.systems`' tree walkers, because those now filter by ownership and a
 /// claimed block is owned by itself: a walk looking for claims while no block
 /// is being lowered skips every one of them. This combinator visits the store
@@ -149,7 +149,7 @@ bool runRegisteredSchedules(ref Module mod) @trusted {
 	// contract rather than a choice made here: a failed schedule has already
 	// raised a diagnostic, and the stage hook ends the compile before anything
 	// would have read what the remaining claims did or did not lower.
-	return ecrs.system.sequential!(visitor!runRegisteredSchedule)(mod.ctx);
+	return ecrs.schedules.sequential!(visitor!runRegisteredSchedule)(mod.ctx);
 }
 
 /// Pass one: claims the schedule `subtree` names on behalf of the block

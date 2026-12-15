@@ -17,13 +17,17 @@
 module doir.parser;
 
 
-import diagnose.diagnostics : Ansi, Diagnostic, Kind, pushAnnotation, pushAnnotationAtStart;
-import diagnose.source_location : Detailed, Pair, SourceLocation;
+static import diagnose.diagnostics;
+static import diagnose.source_location;
+import diagnose.diagnostics : Ansi, Diagnostic, Kind, pushAnnotation = pushAnnotationAtEnd, pushAnnotationAtStart;
+import diagnose.source_location : Detailed = LineColumnRange, Pair = LineColumn, SourceLocation = ByteRange;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daBack = back, daLength = length;
-import fp.string : isAsciiAlpha, isDigit, isHexDigit, isOctalDigit, strFree = free, strSlice = slice;
+import fp.dynarray : daBack = back, daLength = size;
+static import fp.string;
+import fp.string : strFree = free, strSlice = slice;
+import fp.string.ascii : isAsciiAlpha = isLetter, isDigit, isHexDigit, isOctalDigit;
 
 import doir.diagnostics;
 import doir.file_manager : getFileString;
@@ -52,7 +56,7 @@ enum ValueKind {
 struct CallInfo {
 	bool flatten, inline_, tail;
 	InternedString function_;
-	Lookup* inputs;
+	fp.dynarray.DynamicArray!Lookup inputs;
 }
 
 void free(ref CallInfo c) { fp.dynarray.free(c.inputs); }
@@ -68,7 +72,7 @@ struct FunctionTypeParam {
 
 /// A parsed `(a: T, b: U) -> V`.
 struct FunctionTypeT {
-	FunctionTypeParam* params = null; // fp dynarray
+	fp.dynarray.DynamicArray!FunctionTypeParam params; // fp dynarray
 	bool hasReturnType = false;
 	Lookup returnType;
 	// The span the rule consumed. An anonymous function-type entity is not
@@ -79,11 +83,11 @@ struct FunctionTypeT {
 }
 
 void free(ref FunctionTypeT t) @trusted {
-	if (t.params !is null) { fp.dynarray.free(t.params); t.params = null; }
+	fp.dynarray.free(t.params);
 }
 
 size_t length(ref const FunctionTypeT t) @trusted {
-	return daLength(cast(FunctionTypeParam*) t.params);
+	return daLength(t.params);
 }
 
 /// Either a resolved-by-name type (`lookup::type_of`) or a function type.
@@ -294,11 +298,11 @@ private SourceLocation spanLocation(ref Parser p, size_t start, size_t end) @tru
 private InternedString escapeString(ref Parser p, const(char)[] text_, size_t start, size_t end) @trusted {
 	auto mod = p.mod;
 	StringProcessingError err;
-	char* unescaped = unescapePythonString(text_, err);
+	auto unescaped = unescapePythonString(text_, err);
 	scope(exit) strFree(unescaped);
 
 	if (!err.failed)
-		return internIn(*mod, unescaped is null ? "" : strSlice(unescaped));
+		return internIn(*mod, unescaped.isNull ? "" : strSlice(unescaped));
 
 	auto sourceLocation = spanLocation(p, start, end);
 	auto diag = &pushDiagnostic(DiagnosticType.StringProcessingError, sourceLocation, mod.source, p.path);
@@ -306,7 +310,7 @@ private InternedString escapeString(ref Parser p, const(char)[] text_, size_t st
 	annotation.message = text(err.message);
 	sourceLocation.startByte += err.start;
 	sourceLocation.endByte = sourceLocation.startByte + 1;
-	annotation.position = sourceLocation.toDetailed(mod.source).start;
+	annotation.range = startPoint(sourceLocation, mod.source);
 	pushAnnotation(*diag, annotation);
 	return internIn(*mod, "<error>");
 }
@@ -730,7 +734,7 @@ private bool sourceInfo(ref Parser p, out Detailed result) @trusted {
 			offset = findColon(p.source[save .. p.pos], offset + 1);
 
 		Diagnostic.Annotation annotation;
-		annotation.position = Pair(diag.location.start.line, diag.location.start.column + offset + 1);
+		annotation.range = diagnose.source_location.Location(Detailed(diag.location.lineColumn.file, Pair(diag.location.lineColumn.start.line, diag.location.lineColumn.start.column + offset + 1), Pair(diag.location.lineColumn.start.line, diag.location.lineColumn.start.column + offset + 1)));
 		annotation.message = text("The ", DoirAnsi.info, "start", Ansi.reset,
 			" of a source location must come before its ", DoirAnsi.info, "end", Ansi.reset);
 		annotation.color = DoirAnsi.info;
@@ -749,7 +753,7 @@ private bool sourceInfo(ref Parser p, out Detailed result) @trusted {
 				result.file, "`", Ansi.reset);
 			annotation.color = DoirAnsi.file;
 			pushAnnotationAtStart(*diag, annotation);
-			diag.additionalNote = text(
+			diag.note = text(
 				"Calculating the end of line with column=0 requires loading a file and scanning its lines.");
 		}
 	} else if (result.start.column == 0 || result.start.line == 0) {
@@ -759,7 +763,7 @@ private bool sourceInfo(ref Parser p, out Detailed result) @trusted {
 		if (!line) offset = findColon(p.source[save .. p.pos], offset + 1);
 
 		Diagnostic.Annotation annotation;
-		annotation.position = Pair(diag.location.start.line, diag.location.start.column + offset + 1);
+		annotation.range = diagnose.source_location.Location(Detailed(diag.location.lineColumn.file, Pair(diag.location.lineColumn.start.line, diag.location.lineColumn.start.column + offset + 1), Pair(diag.location.lineColumn.start.line, diag.location.lineColumn.start.column + offset + 1)));
 		annotation.message = text("Source location ", DoirAnsi.info, line ? "lines" : "columns",
 			Ansi.reset, " start at 0, not 1");
 		annotation.color = DoirAnsi.info;
@@ -793,7 +797,7 @@ private size_t lineLength(const(char)[] contents, size_t index) {
 // ---------------------------------------------------------------------------
 
 /// `Type <- FunctionType / Identifier`
-private bool type(ref Parser p, ref BlockBuilder* blocks, ref ParsedType result) {
+private bool type(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref ParsedType result) {
 	if (functionType(p, blocks, result.functionType)) {
 		result.isFunctionType = true;
 		return true;
@@ -814,7 +818,7 @@ private bool type(ref Parser p, ref BlockBuilder* blocks, ref ParsedType result)
 /// nothing a value could be deduced *from* can be written in parameter
 /// position - so it is diagnosed rather than parsed into something the rest of
 /// the compiler would have to have an opinion about.
-private bool deducibleType(ref Parser p, ref BlockBuilder* blocks, ref ParsedType result) @trusted {
+private bool deducibleType(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref ParsedType result) @trusted {
 	immutable save = p.pos;
 
 	if (!lookingAtKeyword(p, "deduced")) {
@@ -848,12 +852,12 @@ private void deducedNotOnType(ref Parser p, size_t save) @trusted {
 	Diagnostic.Annotation annotation;
 	annotation.message = text(DoirAnsi.type, "deduced", Ansi.reset,
 		" is only written on ", DoirAnsi.type, "type", Ansi.reset);
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 
 /// `parameter <- Identifier _ ':'_ deducible_type ('='_ Constant _)?`
-private bool parameter(ref Parser p, ref BlockBuilder* blocks, ref FunctionTypeParam result) @trusted {
+private bool parameter(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref FunctionTypeParam result) @trusted {
 	immutable save = p.pos;
 
 	if (!identifier(p, result.name)) return false;
@@ -890,7 +894,7 @@ private bool parameter(ref Parser p, ref BlockBuilder* blocks, ref FunctionTypeP
 }
 
 /// `FunctionType <- '('_ (parameter (','_ parameter)*)? ')' _ <'->'>_ Type`
-private bool functionType(ref Parser p, ref BlockBuilder* blocks, ref FunctionTypeT result) @trusted {
+private bool functionType(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref FunctionTypeT result) @trusted {
 	immutable save = p.pos;
 
 	if (peek(p) != '(') return false;
@@ -958,19 +962,19 @@ private bool functionType(ref Parser p, ref BlockBuilder* blocks, ref FunctionTy
 }
 
 /// The C++ `function_type_t::push_function_type`.
-private EntityId pushFunctionTypeEntity(ref Parser p, ref BlockBuilder* blocks, ref FunctionTypeT ft, InternedString ident) @trusted {
-	Lookup* inputs = null;
-	scope(exit) if (inputs !is null) fp.dynarray.free(inputs);
-	InternedString* names = null;
-	scope(exit) if (names !is null) fp.dynarray.free(names);
+private EntityId pushFunctionTypeEntity(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref FunctionTypeT ft, InternedString ident) @trusted {
+	fp.dynarray.DynamicArray!Lookup inputs;
+	scope(exit) fp.dynarray.free(inputs);
+	fp.dynarray.DynamicArray!InternedString names;
+	scope(exit) fp.dynarray.free(names);
 
 	foreach (i; 0 .. ft.length) {
 		fp.dynarray.pushBack(inputs, ft.params[i].type);
 		fp.dynarray.pushBack(names, ft.params[i].name);
 	}
 
-	auto inputSlice = inputs is null ? null : inputs[0 .. ft.length];
-	auto nameSlice = names is null ? null : names[0 .. ft.length];
+	auto inputSlice = fp.dynarray.slice(inputs);
+	auto nameSlice = fp.dynarray.slice(names);
 	immutable out_ = pushFunctionType(*daBack(blocks), ident, inputSlice, ft.returnType, ft.hasReturnType, nameSlice);
 
 	// An anonymous function type gets no `Name` out of `pushCommon` and is not
@@ -985,7 +989,7 @@ private EntityId pushFunctionTypeEntity(ref Parser p, ref BlockBuilder* blocks, 
 }
 
 /// The C++ `function_type_t::push_function`.
-private FunctionBuilder pushFunctionFromType(ref Parser p, ref BlockBuilder* blocks, ref FunctionTypeT ft, InternedString name) @trusted {
+private FunctionBuilder pushFunctionFromType(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref FunctionTypeT ft, InternedString name) @trusted {
 	immutable ftEntity = pushFunctionTypeEntity(p, blocks, ft, InternedString("_"));
 	auto out_ = pushFunction(*daBack(blocks), name, ftEntity);
 
@@ -1012,7 +1016,7 @@ private FunctionBuilder pushFunctionFromType(ref Parser p, ref BlockBuilder* blo
 }
 
 /// The C++ `function_type_t::push_valueless_function`.
-private EntityId pushValuelessFunctionFromType(ref Parser p, ref BlockBuilder* blocks, ref FunctionTypeT ft, InternedString name) {
+private EntityId pushValuelessFunctionFromType(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref FunctionTypeT ft, InternedString name) {
 	return pushValuelessFunction(*daBack(blocks), name, pushFunctionTypeEntity(p, blocks, ft, InternedString("_")));
 }
 
@@ -1062,7 +1066,7 @@ private bool functionCall(ref Parser p, ref CallInfo result) @trusted {
 
 /// `Block <- block_start assignment* '}'`, with `block_start <- '{'_` pushing
 /// a fresh builder onto the shared stack.
-private bool block(ref Parser p, ref BlockBuilder* blocks, out EntityId result) @trusted {
+private bool block(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, out EntityId result) @trusted {
 	immutable save = p.pos;
 	auto mod = p.mod;
 
@@ -1084,19 +1088,19 @@ private bool block(ref Parser p, ref BlockBuilder* blocks, out EntityId result) 
 	}
 
 	if (peek(p) != '}') {
-		fp.dynarray.popBack(blocks);
+		cast(void) fp.dynarray.removeLast(blocks);
 		p.pos = save;
 		return false;
 	}
 	advance(p);
 
 	result = end(*daBack(blocks));
-	fp.dynarray.popBack(blocks);
+	cast(void) fp.dynarray.removeLast(blocks);
 	return true;
 }
 
 /// `assignment_value <- Constant wsc / Block wsc / function_call / Identifier wsc / Type wsc`
-private bool assignmentValue(ref Parser p, ref BlockBuilder* blocks, ref ParsedValue result) @trusted {
+private bool assignmentValue(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, ref ParsedValue result) @trusted {
 	auto mod = p.mod;
 
 	if (constant(p, result)) { skipWsc(p); return true; }
@@ -1214,7 +1218,7 @@ private bool terminator(ref Parser p) {
 /// `assignment <- change_language
 ///              / (<'export'>_)? Identifier _ ':'_ Type wsc (_ '='_ assignment_value)?
 ///                (SourceInfo wsc)? Terminator _`
-private bool assignment(ref Parser p, ref BlockBuilder* blocks, out EntityId result) @trusted {
+private bool assignment(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, out EntityId result) @trusted {
 	auto mod = p.mod;
 	immutable start = p.pos;
 	result = invalidEntity;
@@ -1276,7 +1280,7 @@ private bool assignment(ref Parser p, ref BlockBuilder* blocks, out EntityId res
 	return true;
 }
 
-private EntityId buildAssignment(ref Parser p, ref BlockBuilder* blocks, size_t start, InternedString ident,
+private EntityId buildAssignment(ref Parser p, ref fp.dynarray.DynamicArray!BlockBuilder blocks, size_t start, InternedString ident,
 	ref ParsedType declaredType, ref ParsedValue value, bool hasValue,
 	ref Detailed location, bool hasLocation, bool export_) @trusted
 {
@@ -1332,7 +1336,7 @@ private EntityId buildAssignment(ref Parser p, ref BlockBuilder* blocks, size_t 
 						annotation.message = text(DoirAnsi.func, "alias", Ansi.reset,
 							" takes exactly one argument, but was given ",
 							daLength((*call).inputs));
-						annotation.position = diag.location.start;
+						annotation.range = startPoint(diag.location);
 						pushAnnotation(*diag, annotation);
 						return invalidEntity;
 					}
@@ -1343,7 +1347,7 @@ private EntityId buildAssignment(ref Parser p, ref BlockBuilder* blocks, size_t 
 					Diagnostic.Annotation annotation;
 					annotation.message = text("Instead call ", DoirAnsi.func, "copy", Ansi.reset,
 						" or ", DoirAnsi.func, "move", Ansi.reset);
-					annotation.position = diag.location.start;
+					annotation.range = startPoint(diag.location);
 					pushAnnotation(*diag, annotation);
 				} else
 					e = pushCall(*daBack(blocks), ident, declaredType.name, call.function_,
@@ -1385,7 +1389,7 @@ private EntityId buildAssignment(ref Parser p, ref BlockBuilder* blocks, size_t 
 				} else if (typeName == aliasInterned) {
 					auto diag = &pushDiagnostic(DiagnosticType.AliasNotAllowed,
 						spanLocation(p, start, p.pos), mod.source, p.path);
-					diag.additionalNote = text("Aliases aren't allowed to reference blocks");
+					diag.note = text("Aliases aren't allowed to reference blocks");
 					// NOTE: the C++ carries on here with a default-constructed
 					// builder (null module) and dereferences it a few lines
 					// later. Bailing out instead keeps the diagnostic and drops
@@ -1417,7 +1421,7 @@ private EntityId buildAssignment(ref Parser p, ref BlockBuilder* blocks, size_t 
 				Diagnostic.Annotation annotation;
 				annotation.message = text("Function types can only be assigned to registers of type ",
 					DoirAnsi.type, "type", Ansi.reset);
-				annotation.position = diag.location.start;
+				annotation.range = startPoint(diag.location);
 				pushAnnotation(*diag, annotation);
 			}
 
@@ -1455,7 +1459,7 @@ private EntityId buildAssignment(ref Parser p, ref BlockBuilder* blocks, size_t 
 
 private void reportSyntaxError(ref Parser p) @trusted {
 	auto mod = p.mod;
-	diagnostics().registerSource(p.path, p.source);
+	cast(void) diagnose.diagnostics.addSource(diagnostics(), p.path, p.source);
 
 	auto location = SourceLocation(p.path, p.furthest,
 		p.furthest < p.source.length ? p.furthest + 1 : p.furthest);
@@ -1468,13 +1472,13 @@ private void reportSyntaxError(ref Parser p) @trusted {
 	diag.message = p.depthExceeded
 		? text("Nesting too deep (the limit is ", maxNestingDepth, " levels)")
 		: text("Syntax error");
-	diag.location = location.toDetailed(p.source);
-	diagnostics().push(diag);
+	diag.location = diagnose.source_location.Location(location.toDetailed(p.source));
+	cast(void) diagnose.diagnostics.push(diagnostics(), diag);
 }
 
 /// `program <- _ assignment* !.` - parses `source` into the block on top of
 /// `blocks`.
-bool parseSource(ref Module mod, ref BlockBuilder* blocks, const(char)[] source,
+bool parseSource(ref Module mod, ref fp.dynarray.DynamicArray!BlockBuilder blocks, const(char)[] source,
 	const(char)[] path = "generated.doir", bool guaranteeSourceLocation = true) @trusted
 {
 	const backupWorkingFile = mod.workingFile;
@@ -1519,7 +1523,7 @@ bool parseSource(ref Module mod, ref BlockBuilder* blocks, const(char)[] source,
 /// returning false: every caller reports through `diagnostics()` and treats an
 /// empty diagnostic set as success, so a silent false made the driver compile
 /// an empty module and exit 0 for a path that does not exist.
-bool parseFile(ref Module mod, ref BlockBuilder* blocks, const(char)[] path,
+bool parseFile(ref Module mod, ref fp.dynarray.DynamicArray!BlockBuilder blocks, const(char)[] path,
 	bool guaranteeSourceLocation = true) @trusted
 {
 	auto source = getFileString(path);
@@ -1529,11 +1533,11 @@ bool parseFile(ref Module mod, ref BlockBuilder* blocks, const(char)[] path,
 		Diagnostic.Annotation annotation;
 		annotation.message = text("Could not open ", DoirAnsi.file, "`", path, "`", Ansi.reset);
 		annotation.color = DoirAnsi.file;
-		annotation.position = diag.location.start;
+		annotation.range = startPoint(diag.location);
 		pushAnnotation(*diag, annotation);
 		return false;
 	}
-	diagnostics().registerSource(path, source.get);
+	cast(void) diagnose.diagnostics.addSource(diagnostics(), path, source.get);
 	return parseSource(mod, blocks, source.get, path, guaranteeSourceLocation);
 }
 

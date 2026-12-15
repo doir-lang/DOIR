@@ -7,12 +7,14 @@ module doir.print;
 
 import core.stdc.stdio : FILE, fwrite, stdout;
 
-import diagnose.source_location : Detailed, SourceLocation;
+static import diagnose.source_location;
+import diagnose.source_location : Detailed = LineColumnRange, SourceLocation = ByteRange;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
-import fp.string : strFree = free, strLength = length, strSlice = slice;
+import fp.dynarray : daLength = size;
+static import fp.string;
+import fp.string : strFree = free, strLength = size, strSlice = slice;
 
 import doir.string_helpers : appendText, escapePythonString, text;
 import doir.interface_;
@@ -21,34 +23,34 @@ import doir.module_;
 @nogc nothrow:
 
 
-private void appendIndent(ref char* out_, bool pretty, size_t indent) {
+private void appendIndent(ref fp.string.String out_, bool pretty, size_t indent) {
 	if (!pretty) return;
 	foreach (_; 0 .. indent) appendText(out_, "\t");
 }
 
 /// The `<indent>export name : type` every assignment form opens with, and the
 /// ` = ` separating it from a value when there is one.
-private void appendHead(T)(ref char* out_, ref const CommonElements c, bool pretty, size_t indent,
+private void appendHead(T)(ref fp.string.String out_, ref const CommonElements c, bool pretty, size_t indent,
 		T type, bool withValue = true) {
 	appendIndent(out_, pretty, indent);
 	appendText(out_, c.export_, c.ident, pretty ? ": " : ":", type);
 	if (withValue) appendText(out_, pretty ? " = " : "=");
 }
 
-private void appendLocation(ref char* out_, ref const Detailed location) @trusted {
-	char* rendered = (cast(Detailed) location).toDisplayString();
+private void appendLocation(ref fp.string.String out_, ref const Detailed location) @trusted {
+	fp.string.String rendered = diagnose.source_location.display(diagnose.source_location.Location(cast(Detailed) location)).get(fp.string.String.init);
 	scope(exit) strFree(rendered);
 	appendText(out_, rendered);
 }
 
 /// Renders a function type as `(a:T,b:U)->V`. Returns a libfp string.
-char* printFunctionType(ref Module mod, EntityId type, bool debug_) @trusted {
+fp.string.String printFunctionType(ref Module mod, EntityId type, bool debug_) @trusted {
 	auto inputs = inputsOf(mod, type);
 	scope(exit) fp.dynarray.free(inputs);
 
 	auto returnType = returnTypeOf(mod, type);
 
-	char* out_ = null;
+	fp.string.String out_;
 	appendText(out_, "(");
 	foreach (i; 0 .. daLength(inputs)) {
 		if (i > 0) appendText(out_, ",");
@@ -65,7 +67,7 @@ char* printFunctionType(ref Module mod, EntityId type, bool debug_) @trusted {
 			appendText(out_, "deduced type");
 			continue;
 		}
-		char* name = printLookupName(mod, inputs[i], debug_);
+		fp.string.String name = printLookupName(mod, inputs[i], debug_);
 		appendText(out_, name);
 		strFree(name);
 	}
@@ -73,7 +75,7 @@ char* printFunctionType(ref Module mod, EntityId type, bool debug_) @trusted {
 
 	if (!returnType.isNull) {
 		appendText(out_, "->");
-		char* name = printLookupName(mod, returnType.get, debug_);
+		fp.string.String name = printLookupName(mod, returnType.get, debug_);
 		appendText(out_, name);
 		strFree(name);
 	}
@@ -85,8 +87,8 @@ char* printFunctionType(ref Module mod, EntityId type, bool debug_) @trusted {
 
 /// Renders whatever `lookup` names: a dotted path for a named entity, the
 /// function type for an anonymous function type, or `%id` otherwise.
-char* printLookupName(ref Module mod, Lookup lookup, bool debug_) @trusted {
-	char* out_ = null;
+fp.string.String printLookupName(ref Module mod, Lookup lookup, bool debug_) @trusted {
+	fp.string.String out_;
 
 	if (!lookup.resolved()) {
 		if (debug_) appendText(out_, "lookup(", lookup.name().view, ")");
@@ -100,7 +102,7 @@ char* printLookupName(ref Module mod, Lookup lookup, bool debug_) @trusted {
 		// Namespace-qualify by walking up the parent chain, prefixing as we go.
 		auto parent = findParent(mod, lookup.entity());
 		while (flagsSet(mod, parent, Flags.Namespace) && hasComponent!Name(mod, parent)) {
-			char* prefixed = text(getComponent!Name(mod, parent).value.view, ".", out_);
+			fp.string.String prefixed = text(getComponent!Name(mod, parent).value.view, ".", out_);
 			strFree(out_);
 			out_ = prefixed;
 			parent = findParent(mod, parent);
@@ -122,8 +124,8 @@ char* printLookupName(ref Module mod, Lookup lookup, bool debug_) @trusted {
 }
 
 private struct CommonElements {
-	char* ident;
-	char* type;
+	fp.string.String ident;
+	fp.string.String type;
 	Detailed location;
 	bool hasLocation;
 	const(char)[] export_;
@@ -155,7 +157,10 @@ private CommonElements commonAssignmentElements(ref Module mod, EntityId subtree
 		out_.hasLocation = true;
 	} else if (hasComponent!SourceLocation(mod, subtree)) {
 		auto location = getComponent!SourceLocation(mod, subtree);
-		out_.location = location.toDetailed(sourceOf(mod, location));
+		auto src = sourceOf(mod, location);
+		out_.location = Detailed(location.file,
+			diagnose.source_location.lineColumn(src, location.startByte),
+			diagnose.source_location.lineColumn(src, location.endByte));
 		out_.hasLocation = true;
 	}
 
@@ -163,7 +168,7 @@ private CommonElements commonAssignmentElements(ref Module mod, EntityId subtree
 	return out_;
 }
 
-private void printDebugExtras(ref char* out_, ref Module mod, EntityId subtree, bool debug_) @trusted {
+private void printDebugExtras(ref fp.string.String out_, ref Module mod, EntityId subtree, bool debug_) @trusted {
 	if (!debug_) return;
 
 	if (hasComponent!ComptimeNumber(mod, subtree))
@@ -181,7 +186,7 @@ private void printDebugExtras(ref char* out_, ref Module mod, EntityId subtree, 
 		appendText(out_, " [virt: ", getComponent!Temporary(mod, subtree).id, "]");
 }
 
-private void printBlock(ref char* out_, ref Module mod, EntityId blockEntity, bool pretty, bool debug_, bool skipParameters, size_t indent) @trusted {
+private void printBlock(ref fp.string.String out_, ref Module mod, EntityId blockEntity, bool pretty, bool debug_, bool skipParameters, size_t indent) @trusted {
 	appendText(out_, pretty ? "{\n" : "{");
 
 	for (size_t i = 0; i < daLength(getComponent!Block(mod, blockEntity).related); ++i) {
@@ -196,7 +201,7 @@ private void printBlock(ref char* out_, ref Module mod, EntityId blockEntity, bo
 	appendText(out_, "}");
 }
 
-private void printTypeOf(ref char* out_, ref Module mod, EntityId subtree, bool pretty, bool debug_, size_t indent) @trusted {
+private void printTypeOf(ref fp.string.String out_, ref Module mod, EntityId subtree, bool pretty, bool debug_, size_t indent) @trusted {
 	if (flagsSet(mod, subtree, Flags.Valueless)) {
 		auto c = commonAssignmentElements(mod, subtree, debug_);
 		scope(exit) c.free();
@@ -218,7 +223,7 @@ private void printTypeOf(ref char* out_, ref Module mod, EntityId subtree, bool 
 		auto inputs = inputsOf(mod, subtree);
 		scope(exit) fp.dynarray.free(inputs);
 
-		char* flags = null;
+		fp.string.String flags;
 		scope(exit) strFree(flags);
 		if (hasComponent!Flags(mod, subtree)) {
 			if (flagsSet(mod, subtree, Flags.Inline)) appendText(flags, "inline ");
@@ -230,14 +235,14 @@ private void printTypeOf(ref char* out_, ref Module mod, EntityId subtree, bool 
 		appendHead(out_, c, pretty, indent, c.type);
 		appendText(out_, flags);
 		{
-			char* name = printLookupName(mod, call, debug_);
+			fp.string.String name = printLookupName(mod, call, debug_);
 			scope(exit) strFree(name);
 			appendText(out_, name);
 		}
 		appendText(out_, "(");
 		foreach (i; 0 .. daLength(inputs)) {
 			if (i > 0) appendText(out_, pretty ? ", " : ",");
-			char* name = printLookupName(mod, inputs[i], debug_);
+			fp.string.String name = printLookupName(mod, inputs[i], debug_);
 			scope(exit) strFree(name);
 			appendText(out_, name);
 		}
@@ -253,7 +258,7 @@ private void printTypeOf(ref char* out_, ref Module mod, EntityId subtree, bool 
 	} else if (hasComponent!DString(mod, subtree)) {
 		auto c = commonAssignmentElements(mod, subtree, debug_);
 		scope(exit) c.free();
-		char* escaped = escapePythonString(getComponent!DString(mod, subtree).value.view);
+		fp.string.String escaped = escapePythonString(getComponent!DString(mod, subtree).value.view);
 		scope(exit) strFree(escaped);
 		appendHead(out_, c, pretty, indent, c.type);
 		appendText(out_, "\"", escaped, "\"");
@@ -297,7 +302,7 @@ private void printTypeOf(ref char* out_, ref Module mod, EntityId subtree, bool 
 
 					if (!returnType.isNull) {
 						appendText(out_, pretty ? " -> " : "->");
-						char* name = printLookupName(mod, returnType.get, debug_);
+						fp.string.String name = printLookupName(mod, returnType.get, debug_);
 						scope(exit) strFree(name);
 						appendText(out_, name);
 					}
@@ -309,7 +314,7 @@ private void printTypeOf(ref char* out_, ref Module mod, EntityId subtree, bool 
 			} else { // Valueless function
 				if (ftIsModification) appendText(out_, c.type);
 				else {
-					char* ftText = printFunctionType(mod, ft, debug_);
+					fp.string.String ftText = printFunctionType(mod, ft, debug_);
 					scope(exit) strFree(ftText);
 					appendText(out_, ftText);
 				}
@@ -325,7 +330,7 @@ private void printTypeOf(ref char* out_, ref Module mod, EntityId subtree, bool 
 	} else appendText(out_, "<type_of error>");
 }
 
-private void printImpl(ref char* out_, ref Module mod, EntityId subtree, bool pretty, bool debug_, size_t indent = 0) @trusted {
+private void printImpl(ref fp.string.String out_, ref Module mod, EntityId subtree, bool pretty, bool debug_, size_t indent = 0) @trusted {
 	if (hasComponent!TypeOf(mod, subtree) || hasComponent!LookupTypeOf(mod, subtree)
 		|| (hasComponent!PrintAsCall(mod, subtree) && !debug_))
 	{
@@ -340,14 +345,14 @@ private void printImpl(ref char* out_, ref Module mod, EntityId subtree, bool pr
 			printBlock(out_, mod, subtree, pretty, debug_, false, indent);
 		else if (hasComponent!Pointer(mod, subtree)) {
 			auto p = &getComponent!Pointer(mod, subtree);
-			char* base = printLookupName(mod, Lookup(p.related[0]), debug_);
+			fp.string.String base = printLookupName(mod, Lookup(p.related[0]), debug_);
 			scope(exit) strFree(base);
 			if (p.size == 0)
 				appendText(out_, "type.pointer(", base, ")");
 			else
 				appendText(out_, "type.array(", base, ", ", p.size, ")");
 		} else {
-			char* ftText = printFunctionType(mod, subtree, debug_);
+			fp.string.String ftText = printFunctionType(mod, subtree, debug_);
 			scope(exit) strFree(ftText);
 			appendText(out_, ftText);
 		}
@@ -377,7 +382,7 @@ private void printImpl(ref char* out_, ref Module mod, EntityId subtree, bool pr
 			aliasHasFile = a.hasFile;
 		}
 
-		char* name = printLookupName(mod, aliasLookup, debug_);
+		fp.string.String name = printLookupName(mod, aliasLookup, debug_);
 		scope(exit) strFree(name);
 		appendHead(out_, c, pretty, indent, "alias");
 		appendText(out_, name);
@@ -389,8 +394,8 @@ private void printImpl(ref char* out_, ref Module mod, EntityId subtree, bool pr
 
 /// Renders `root` (or, when it is a block, its contents) as DOIR source.
 /// Returns a libfp string the caller frees.
-char* print(ref Module mod, EntityId root, bool pretty = true, bool debug_ = false) @trusted {
-	char* out_ = null;
+fp.string.String print(ref Module mod, EntityId root, bool pretty = true, bool debug_ = false) @trusted {
+	fp.string.String out_;
 
 	if (hasComponent!Block(mod, root)) {
 		for (size_t i = 0; i < daLength(getComponent!Block(mod, root).related); ++i) {
@@ -409,10 +414,10 @@ char* print(ref Module mod, EntityId root, bool pretty = true, bool debug_ = fal
 
 /// Renders `root` straight to `out`.
 void printModule(FILE* out_, ref Module mod, EntityId root, bool pretty = true, bool debug_ = false) @trusted {
-	char* rendered = print(mod, root, pretty, debug_);
+	fp.string.String rendered = print(mod, root, pretty, debug_);
 	scope(exit) strFree(rendered);
-	if (rendered !is null)
-		fwrite(rendered, 1, strLength(rendered), out_);
+	if (!rendered.isNull)
+		fwrite(strSlice(rendered).ptr, 1, strLength(rendered), out_);
 }
 
 /// `print` packaged as a system.
@@ -437,7 +442,7 @@ bool printSystem(ref Module mod, EntityId root = currentCanonicalizeRoot, bool p
 version (unittest) {
 	import core.stdc.stdio : fclose, tmpfile;
 
-	import doir.diagnostics : diagnostics;
+	import doir.diagnostics : clear, diagnostics, hasErrors;
 	import doir.parser : parseSource;
 	import doir.string_helpers : InternedString;
 	import tests.pipeline_helper;
@@ -454,9 +459,9 @@ version (unittest) {
 	private void rendered(ref Module mod, EntityId root, bool pretty, bool debug_,
 		scope void delegate(const(char)[]) @nogc nothrow check)
 	{
-		char* out_ = print(mod, root, pretty, debug_);
+		fp.string.String out_ = print(mod, root, pretty, debug_);
 		scope(exit) strFree(out_);
-		check(out_ is null ? "" : strSlice(out_));
+		check(strSlice(out_));
 	}
 }
 
@@ -709,29 +714,29 @@ unittest { // `printLookupName` renders a named entity, a path and a raw id
 
 	// A namespaced name is qualified by walking up the parent chain.
 	immutable byte_ = resolveLookupName(f.mod, internIn(f.mod, "compiler.byte"), root);
-	char* qualified = printLookupName(f.mod, Lookup(byte_), false);
+	fp.string.String qualified = printLookupName(f.mod, Lookup(byte_), false);
 	scope(exit) strFree(qualified);
 	assert(strSlice(qualified) == "compiler.byte");
 
 	// In debug mode the entity id comes with it.
-	char* withId = printLookupName(f.mod, Lookup(byte_), true);
+	fp.string.String withId = printLookupName(f.mod, Lookup(byte_), true);
 	scope(exit) strFree(withId);
 	assert(has(strSlice(withId), "compiler.byte["));
 
 	// An unresolved lookup is its name, or `lookup(name)` in debug mode.
-	char* plainName = printLookupName(f.mod, Lookup(internIn(f.mod, "unresolved")), false);
+	fp.string.String plainName = printLookupName(f.mod, Lookup(internIn(f.mod, "unresolved")), false);
 	scope(exit) strFree(plainName);
 	assert(strSlice(plainName) == "unresolved");
 
-	char* debugName = printLookupName(f.mod, Lookup(internIn(f.mod, "unresolved")), true);
+	fp.string.String debugName = printLookupName(f.mod, Lookup(internIn(f.mod, "unresolved")), true);
 	scope(exit) strFree(debugName);
 	assert(strSlice(debugName) == "lookup(unresolved)");
 
 	// An anonymous non-function entity is just `%id`.
 	immutable anonymous = pushNumber(f.builder, InternedString("_"), byte_, 1);
-	char* asId = printLookupName(f.mod, Lookup(anonymous), false);
+	fp.string.String asId = printLookupName(f.mod, Lookup(anonymous), false);
 	scope(exit) strFree(asId);
-	assert(asId !is null && strSlice(asId)[0] == '%');
+	assert(asId.ptr !is null && strSlice(asId)[0] == '%');
 }
 
 unittest { // an anonymous function type renders as its signature
@@ -745,25 +750,25 @@ unittest { // an anonymous function type renders as its signature
 
 	// With parameter names...
 	immutable named = pushFunctionType(f.builder, InternedString("_"), inputs[], Lookup(byte_), true, names[]);
-	char* withNames = printLookupName(f.mod, Lookup(named), false);
+	fp.string.String withNames = printLookupName(f.mod, Lookup(named), false);
 	scope(exit) strFree(withNames);
 	assert(strSlice(withNames) == "(lhs:compiler.byte,rhs:compiler.byte)->compiler.byte");
 
 	// ...and without, where they are numbered instead.
 	immutable unnamed = pushFunctionType(f.builder, InternedString("_"), inputs[], Lookup(byte_), true);
-	char* generated = printLookupName(f.mod, Lookup(unnamed), false);
+	fp.string.String generated = printLookupName(f.mod, Lookup(unnamed), false);
 	scope(exit) strFree(generated);
 	assert(strSlice(generated) == "(a0:compiler.byte,a1:compiler.byte)->compiler.byte");
 
 	// A function type with no return type at all stops after the parameters.
 	Lookup[0] noInputs;
 	immutable noReturn = pushFunctionType(f.builder, InternedString("_"), noInputs[], Lookup(byte_), false);
-	char* nothing = printFunctionType(f.mod, noReturn, false);
+	fp.string.String nothing = printFunctionType(f.mod, noReturn, false);
 	scope(exit) strFree(nothing);
 	assert(strSlice(nothing) == "()");
 
 	// In debug mode the type's own entity id is appended.
-	char* debugged = printFunctionType(f.mod, named, true);
+	fp.string.String debugged = printFunctionType(f.mod, named, true);
 	scope(exit) strFree(debugged);
 	assert(has(strSlice(debugged), "]"));
 }

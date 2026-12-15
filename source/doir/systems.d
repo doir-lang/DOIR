@@ -3,11 +3,11 @@
 ///
 /// These are extensions to `ecrs.system`, not a second scheduling universe
 /// beside it. A visitor is a compile-time alias, exactly as
-/// `ecrs.system.sequential!fn`'s is, and every walker hands back something
+/// `ecrs.schedules.sequential!fn`'s is, and every walker hands back something
 /// libECRS already calls a system: a savable callable in the shape of
-/// `ecrs.system.parallel!fn`'s `Bound`, or - through `moduleSystem` - a plain
+/// `ecrs.schedules.parallel!fn`'s `Bound`, or - through `moduleSystem` - a plain
 /// `bool function(ref Context) @nogc nothrow`. So a DOIR pass drops straight
-/// into `ecrs.system.sequential(Systems...)` / `parallel(Systems...)`, and
+/// into `ecrs.schedules.sequential(Systems...)` / `parallel(Systems...)`, and
 /// `fixedPoint` below accepts anything those accept, DOIR walker or not. The
 /// same holds in reverse: libECRS's bound `sequential(a, b)` accepts a
 /// `Module`, so a schedule need not reach for `.ctx`.
@@ -27,13 +27,13 @@
 module doir.systems;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import ecrs.context : Context, getStorage;
 import ecrs.storage : EntityId, empty, invalidEntity;
 
 /// libECRS's own combinators, so a schedule only has to import this module.
-public import ecrs.system : sequential, parallel;
+public import ecrs.schedules : sequential, parallel;
 
 import doir.interface_ : Block, Call, ScheduleClaim, currentCanonicalizeRoot, findParent, resolveAlias;
 import doir.module_;
@@ -66,7 +66,7 @@ template moduleSystem(alias fn) {
 /// `(ref Context, EntityId)` shape `ecrs.system`'s own per-entity walkers
 /// expect, so a pass that does not care about tree order can be scheduled by
 /// them instead - including in parallel:
-/// `ecrs.system.parallel!(visitor!pinRegisters)(mod.ctx, pool)`.
+/// `ecrs.schedules.parallel!(visitor!pinRegisters)(mod.ctx, pool)`.
 template visitor(alias fn) {
 	bool visitor(ref Context context, EntityId e) @trusted {
 		return fn(moduleOf(context), e);
@@ -92,7 +92,7 @@ private EntityId resolveRoot(EntityId subtree) {
 // latter two.)
 //
 // The savable form is `Bound`, copyable and callable with either a `Module` or
-// the `Context` libECRS passes - the same trick `ecrs.system.parallel!fn(pool)`
+// the `Context` libECRS passes - the same trick `ecrs.schedules.parallel!fn(pool)`
 // uses to bind its pool up front, since capturing state in a delegate would
 // need a GC allocation `-betterC` does not have.
 
@@ -106,8 +106,8 @@ private struct Frame {
 /// Visits every entity under `subtree`, children before parents.
 template depthFirst(alias fn) {
 	private bool walk(ref Module mod, EntityId subtree) @trusted {
-		Frame* stack = null;
-		scope(exit) if (stack !is null) fp.dynarray.free(stack);
+		fp.dynarray.DynamicArray!Frame stack;
+		scope(exit) fp.dynarray.free(stack);
 		fp.dynarray.pushBack(stack, Frame(resolveRoot(subtree), 0, 0));
 
 		while (daLength(stack) > 0) {
@@ -116,7 +116,7 @@ template depthFirst(alias fn) {
 			if (!hasComponent!Block(mod, frame.entity)) {
 				if (ownedByCurrentLowering(mod, frame.entity) && !fn(mod, frame.entity))
 					return false;
-				fp.dynarray.popBack(stack);
+				cast(void) fp.dynarray.removeLast(stack);
 				continue;
 			}
 
@@ -148,7 +148,7 @@ template depthFirst(alias fn) {
 			} else {
 				immutable entity = frame.entity;
 				if (ownedByCurrentLowering(mod, entity) && !fn(mod, entity)) return false;
-				fp.dynarray.popBack(stack);
+				cast(void) fp.dynarray.removeLast(stack);
 			}
 		}
 
@@ -178,8 +178,8 @@ template depthFirst(alias fn) {
 /// Visits every entity under `subtree`, level by level.
 template breadthFirst(alias fn) {
 	private bool walk(ref Module mod, EntityId subtree) @trusted {
-		EntityId* queue = null;
-		scope(exit) if (queue !is null) fp.dynarray.free(queue);
+		fp.dynarray.DynamicArray!EntityId queue;
+		scope(exit) fp.dynarray.free(queue);
 		fp.dynarray.pushBack(queue, resolveRoot(subtree));
 
 		size_t head = 0;
@@ -338,7 +338,8 @@ private EntityId lexicalOwnerOf(ref Module mod, EntityId e) {
 /// block, "has anyone claimed" is one look at whether that component's storage
 /// is empty.
 EntityId ownerOf(ref Module mod, EntityId e) @trusted {
-	if (empty(getStorage!ScheduleClaim(mod.ctx))) return invalidEntity;
+	auto s = getStorage!ScheduleClaim(mod.ctx);
+	if (s is null || empty(*s)) return invalidEntity;
 	return lexicalOwnerOf(mod, e);
 }
 
@@ -504,7 +505,7 @@ bool ownedByCurrentLowering(ref Module mod, EntityId e) {
 
 /// Set by any pass that changed something, to ask `fixedPoint` for another
 /// round. Thread-local, matching the C++ `bool&` accessor's storage.
-private bool* fixedPointChangedStack = null;
+private fp.dynarray.DynamicArray!bool fixedPointChangedStack;
 
 /// Where the flag goes for a pass run outside any `fixedPoint` - which is how
 /// the per-pass tests call them, and how a schedule may run a pass that only
@@ -523,12 +524,12 @@ ref bool fixedPointChanged() {
 ///
 /// `System` is whatever libECRS calls a system - a `SystemFunction`, one of
 /// the walkers' `Bound`s, or another combinator's result - so this nests
-/// inside (and around) `ecrs.system.sequential` / `parallel` freely.
+/// inside (and around) `ecrs.schedules.sequential` / `parallel` freely.
 bool fixedPoint(System)(ref Context context, System system) {
 	fp.dynarray.pushBack(fixedPointChangedStack, fixedPointChangedDetached);
 	scope(exit) 
-		if(fp.dynarray.length(fixedPointChangedStack) > 1)
-			fp.dynarray.popBack(fixedPointChangedStack);
+		if(fp.dynarray.size(fixedPointChangedStack) > 1)
+			cast(void) fp.dynarray.removeLast(fixedPointChangedStack);
 		else {
 			fixedPointChangedDetached = fixedPointChangedStack[0];
 			fp.dynarray.free(fixedPointChangedStack);
@@ -567,7 +568,7 @@ FixedPoint!System fixedPoint(System)(System system) {
 // ---------------------------------------------------------------------------
 
 version (unittest) {
-	static import ecrs.system;
+	static import ecrs.schedules;
 	import bc.threadpool : ThreadPool;
 
 	import tests.pipeline_helper : makeTree, Tree;
@@ -640,9 +641,9 @@ unittest { // the bound form is a system: libECRS's own combinator can run it
 	auto t = loggedTree();
 	scope(exit) freeModule(t.mod);
 
-	// `ecrs.system.sequential(Systems...)` only knows how to call something
+	// `ecrs.schedules.sequential(Systems...)` only knows how to call something
 	// with the context, which is exactly what `Bound` accepts.
-	assert(ecrs.system.sequential(t.mod.ctx,
+	assert(ecrs.schedules.sequential(t.mod.ctx,
 		depthFirst!record(t.root),
 		breadthFirst!record(t.root)));
 	assert(visitCount == 10);
@@ -650,10 +651,10 @@ unittest { // the bound form is a system: libECRS's own combinator can run it
 	// ... `parallel` takes the walkers as readily, mixed with anything else
 	// that is a system ...
 	ThreadPool* pool = null;
-	static assert(__traits(compiles, ecrs.system.parallel(t.mod.ctx, pool,
+	static assert(__traits(compiles, ecrs.schedules.parallel(t.mod.ctx, pool,
 		depthFirst!record(t.root),
 		&moduleSystem!(depthFirst!record))));
-	static assert(__traits(compiles, ecrs.system.parallel!(visitor!record)(t.mod.ctx, pool)));
+	static assert(__traits(compiles, ecrs.schedules.parallel!(visitor!record)(t.mod.ctx, pool)));
 
 	// ... and `moduleSystem` still turns one into a plain function pointer,
 	// for where a `SystemFunction` is what is actually wanted.
@@ -674,7 +675,7 @@ unittest { // `visitor` lets libECRS's per-entity walkers drive a DOIR pass
 	scope(exit) freeModule(t.mod);
 
 	// Every *live* entity, tree or not - including the reserved invalid one.
-	assert(ecrs.system.sequential!(visitor!record)(t.mod.ctx));
+	assert(ecrs.schedules.sequential!(visitor!record)(t.mod.ctx));
 	EntityId[6] all = [invalidEntity, t.leafA, t.leafB, t.inner, t.leafC, t.root];
 	assert(logIs(all[]));
 }
@@ -685,17 +686,17 @@ unittest { // sequential stops at the first failing system
 
 	// The second walk never runs, so the log stops at the three entities the
 	// first one got through.
-	assert(!ecrs.system.sequential(t.mod.ctx,
+	assert(!ecrs.schedules.sequential(t.mod.ctx,
 		depthFirst!recordThenFail(t.root),
 		depthFirst!record(t.root)));
 	assert(visitCount == 3);
 
 	// Ditto through the bound form, which takes the module directly.
 	resetLog();
-	assert(!ecrs.system.sequential(
+	assert(!ecrs.schedules.sequential(
 		depthFirst!recordThenFail(t.root),
 		depthFirst!record(t.root),
-	)(t.mod));
+	)(t.mod.ctx));
 	assert(visitCount == 3);
 }
 
@@ -708,10 +709,10 @@ unittest { // fixedPoint re-runs a system while it reports changes, and is one
 
 	// The savable form nests inside another combinator like any other system.
 	resetLog();
-	assert(ecrs.system.sequential(
+	assert(ecrs.schedules.sequential(
 		fixedPoint(&moduleSystem!bumpUntilFour),
 		depthFirst!record(t.root),
-	)(t.mod));
+	)(t.mod.ctx));
 	assert(visitCount == 4 + 5);
 }
 

@@ -18,11 +18,11 @@
 /// are consumed *during* comptime and are checked there.
 module doir.pipeline.sema.type_check;
 
-import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation;
+import diagnose.diagnostics : Ansi, Diagnostic, pushAnnotation = pushAnnotationAtEnd;
 import ecrs.storage : EntityId, invalidEntity;
 
 static import fp.dynarray;
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.diagnostics;
 import doir.interface_;
@@ -103,7 +103,7 @@ private void unsolvedVariable(ref Module mod, EntityId e) @trusted {
 		? text("Could not deduce the type of ", DoirAnsi.info,
 			getComponent!Name(mod, e).value.view, Ansi.reset)
 		: text("Could not deduce the type of entity ", DoirAnsi.info, cast(size_t) e, Ansi.reset);
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 
@@ -127,7 +127,7 @@ private void undeducedParameters(ref Module mod, EntityId call, EntityId ft) @tr
 				" from this call")
 			: text("Could not deduce parameter ", DoirAnsi.info, position, Ansi.reset,
 				" from this call");
-		annotation.position = diag.location.start;
+		annotation.range = startPoint(diag.location);
 		pushAnnotation(*diag, annotation);
 	}
 }
@@ -150,7 +150,7 @@ private void argumentMismatch(ref Module mod, EntityId call, size_t index,
 	else
 		annotation.message = text("Argument ", DoirAnsi.info, index, Ansi.reset,
 			" has the wrong type");
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 
@@ -172,7 +172,7 @@ private void returnMismatch(ref Module mod, EntityId call, EntityId declared,
 	else
 		annotation.message = text("This call does not return the type the register it is "
 			~ "assigned to is declared");
-	annotation.position = diag.location.start;
+	annotation.range = startPoint(diag.location);
 	pushAnnotation(*diag, annotation);
 }
 

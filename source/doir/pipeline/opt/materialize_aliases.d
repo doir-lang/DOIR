@@ -4,7 +4,7 @@ module doir.pipeline.opt.materialize_aliases;
 
 import ecrs.storage : EntityId, invalidEntity;
 
-import fp.dynarray : daLength = length;
+import fp.dynarray : daLength = size;
 
 import doir.interface_;
 import doir.module_;

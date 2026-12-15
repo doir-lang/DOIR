@@ -6,6 +6,8 @@ module main;
 
 import core.stdc.stdio : FILE, fclose, fopen, fwrite, printf, stdout;
 
+static import diagnose.diagnostics;
+static import diagnose.render;
 import ecrs.storage : invalidEntity;
 
 static import fp.dynarray;
@@ -25,9 +27,9 @@ import doir.pipeline.canon.sort : newRoot;
 /// The driver's stage hook: print whatever the stage raised, and stop if any
 /// of it was an error.
 private bool reportDiagnostics() {
-	if (diagnostics().count() > 0) {
-		diagnostics().printAll();
-		if (diagnostics().hasErrors()) return false;
+	if (fp.dynarray.size(diagnostics().diagnostics) > 0) {
+		diagnose.render.printAll(diagnostics());
+		if (diagnose.diagnostics.hasErrors(diagnostics())) return false;
 	}
 	return true;
 }
@@ -63,7 +65,8 @@ extern(C) int main(int argc, char** argv) @trusted {
 
 		FILE* fout = fopen("res.bin", "wb");
 		if (fout !is null) {
-			if (fp.dynarray.length(bytes)) fwrite(bytes, 1, fp.dynarray.length(bytes), fout);
+			immutable len = fp.dynarray.size(bytes);
+			if (len) fwrite(bytes.ptr, 1, len, fout);
 			fclose(fout);
 		}
 	}

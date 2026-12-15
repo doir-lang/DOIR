@@ -11,16 +11,22 @@ module doir.string_helpers;
 import core.stdc.string : memcpy;
 
 static import fp.dynarray;
-import fp.dynarray : daFree = free, daLength = length;
-import fp.fnv1a : fnv1aHash = hash;
+import fp.dynarray : daFree = free, daLength = size;
+import fp.algorithms.hash : fnv1aHash = hashBytes;
 import fp.hashtable;
-import fp.pointer : allocFunction;
-import fp.string : append, appendCodepoint, decodeUtf8, isHexDigit, isOctal = isOctalDigit, strFree = free, strLength = length, strSlice = slice, Utf8Error;
+import fp.pointer : allocFunction = allocator;
+static import fp.string;
+import fp.string : append, strFree = free, strLength = size, strSlice = slice;
+import fp.string.ascii : isHexDigit, isOctal = isOctalDigit;
+import fp.string.utf : appendCodepoint = append, decodeUtf8 = decode, Utf8Error = EncodeError;
 
 /// libfp's concatenation, under the names the rest of the compiler spells it
 /// with. Both take slices, fp strings and numbers alike; `text` allocates,
 /// `appendText` extends what it is given.
-public import fp.string : appendText = concatenateMultiple, text = createFromConcatenation;
+public import fp.string : appendText = append;
+fp.string.String text(Args...)(Args args) {
+	return fp.string.joined(args).get(fp.string.String.init);
+}
 import std.typecons : Nullable;
 
 @nogc nothrow:
@@ -87,18 +93,14 @@ private struct InternEntry {
 	const(char)[] text;
 }
 
-private size_t internHash(inout(ubyte)[] data) @trusted {
-	auto e = cast(const(InternEntry)*) data.ptr;
-	return fnv1aHash(cast(inout(ubyte)[]) e.text);
-}
+private struct ByInternText {
+	alias Slot = InternEntry;
+	alias Key = const(char)[];
 
-private bool internEqual(inout(ubyte)[] a, inout(ubyte)[] b) @trusted {
-	import core.stdc.string : memcmp;
-	auto ea = cast(const(InternEntry)*) a.ptr;
-	auto eb = cast(const(InternEntry)*) b.ptr;
-	if (ea.text.length != eb.text.length) return false;
-	if (ea.text.length == 0) return true;
-	return memcmp(ea.text.ptr, eb.text.ptr, ea.text.length) == 0;
+	@nogc nothrow:
+	ref const(Key) keyOf(return ref const Slot slot) const { return slot.text; }
+	size_t hash(ref const Key key) const { return fnv1aHash(cast(const(ubyte)[]) key); }
+	bool equal(ref const Key a, ref const Key b) const { return a == b; }
 }
 
 /// A bump allocator handing out never-moving, NUL-terminated copies of every
@@ -109,26 +111,24 @@ private bool internEqual(inout(ubyte)[] a, inout(ubyte)[] b) @trusted {
 struct StringInterner {
 	size_t blockSize = 4096;
 	size_t offset = 0;
-	char** blocks = null; // fp dynarray of owned blocks
-	InternEntry* table = null;
+	fp.dynarray.DynamicArray!(char*) blocks; // fp dynarray of owned blocks
+	fp.hashtable.HashTable!InternEntry table;
 }
 
 StringInterner createInterner(size_t blockSize = 4096) @trusted {
 	assert(blockSize > 0, "block_size must be positive");
 	StringInterner self;
 	self.blockSize = blockSize;
-	self.table = fp.hashtable.create!InternEntry(Config(&internHash, &internEqual));
+	self.table = fp.hashtable.create!InternEntry();
 	addBlock(self, 0);
 	return self;
 }
 
 void free(ref StringInterner self) @trusted {
-	if (self.blocks !is null) {
-		foreach (i; 0 .. daLength(self.blocks))
-			allocFunction(self.blocks[i], 0);
-		daFree(self.blocks);
-	}
-	if (self.table !is null) fp.hashtable.free(self.table);
+	foreach (i; 0 .. daLength(self.blocks))
+		allocFunction(self.blocks[i], 0);
+	daFree(self.blocks);
+	fp.hashtable.free(self.table);
 }
 
 private void addBlock(ref StringInterner self, size_t size) @trusted {
@@ -154,13 +154,12 @@ private const(char)* allocateText(ref StringInterner self, const(char)[] s) @tru
 
 /// Returns the canonical copy of `s`, allocating one the first time it is seen.
 InternedString intern(ref StringInterner self, const(char)[] s) @trusted {
-	auto probe = InternEntry(s);
-	if (auto found = fp.hashtable.find(self.table, probe))
+	if (auto found = fp.hashtable.find(ByInternText(), self.table, s))
 		return InternedString(found.text);
 
 	auto p = allocateText(self, s);
 	auto interned = InternedString(p[0 .. s.length]);
-	fp.hashtable.insertAssumeUnique(self.table, InternEntry(interned.view));
+	fp.hashtable.insert(ByInternText(), self.table, InternEntry(interned.view));
 	return interned;
 }
 
@@ -168,8 +167,7 @@ InternedString intern(ref StringInterner self, const(char)[] s) @trusted {
 /// result and an interned empty string are different answers, which is why
 /// this is a `Nullable` rather than an `InternedString(null)` sentinel.
 Nullable!InternedString findInterned(ref StringInterner self, const(char)[] s) @trusted {
-	auto probe = InternEntry(s);
-	if (auto hit = fp.hashtable.find(self.table, probe))
+	if (auto hit = fp.hashtable.find(ByInternText(), self.table, s))
 		return Nullable!InternedString(InternedString(hit.text));
 	return Nullable!InternedString.init;
 }
@@ -195,7 +193,7 @@ private void fail(ref StringProcessingError err, const(char)[] message, size_t s
 
 /// `fp.string.appendCodepoint`, with the refusal turned into a diagnostic.
 /// Only the wording is ours; the encoding lives in libfp.
-private void appendUtf8(ref char* outStr, uint cp, ref StringProcessingError err) @trusted {
+private void appendUtf8(ref fp.string.String outStr, uint cp, ref StringProcessingError err) @trusted {
 	immutable why = appendCodepoint(outStr, cp);
 	if (why == Utf8Error.none) return;
 	fail(err, why == Utf8Error.surrogate
@@ -213,14 +211,14 @@ private uint hexDigit(char c, ref StringProcessingError err) {
 
 private immutable string hexChars = "0123456789abcdef";
 
-private void appendHexEscape(ref char* outStr, ubyte c) @trusted {
+private void appendHexEscape(ref fp.string.String outStr, ubyte c) @trusted {
 	append(outStr, '\\');
 	append(outStr, 'x');
 	append(outStr, hexChars[(c >> 4) & 0xF]);
 	append(outStr, hexChars[c & 0xF]);
 }
 
-private void appendUnicodeEscape(ref char* outStr, uint cp) @trusted {
+private void appendUnicodeEscape(ref fp.string.String outStr, uint cp) @trusted {
 	append(outStr, '\\');
 	if (cp <= 0xFFFF) {
 		append(outStr, 'u');
@@ -239,7 +237,7 @@ private void appendUnicodeEscape(ref char* outStr, uint cp) @trusted {
 /// the parser reports the error and substitutes `<error>`.
 /// `\0` - `\777`: up to three octal digits, low eight bits kept. Leaves `i` on
 /// the last digit consumed.
-private void appendOctalEscape(ref char* outStr, const(char)[] literal, ref size_t i,
+private void appendOctalEscape(ref fp.string.String outStr, const(char)[] literal, ref size_t i,
 		char esc) @trusted {
 	uint v = cast(uint)(esc - '0');
 	foreach (_; 0 .. 2) {
@@ -257,7 +255,7 @@ private void appendOctalEscape(ref char* outStr, const(char)[] literal, ref size
 /// The range check is `\U`'s - four digits cannot exceed 0xFFFF - and is kept
 /// here so it reports at `i`, the escape, rather than at the output length the
 /// encoder would name.
-private bool appendHexCodepoint(ref char* outStr, const(char)[] literal, ref size_t i,
+private bool appendHexCodepoint(ref fp.string.String outStr, const(char)[] literal, ref size_t i,
 		size_t digits, const(char)[] truncated, ref StringProcessingError err) @trusted {
 	if (i + digits >= literal.length) {
 		fail(err, truncated, i);
@@ -275,8 +273,8 @@ private bool appendHexCodepoint(ref char* outStr, const(char)[] literal, ref siz
 	return !err.failed;
 }
 
-char* unescapePythonString(const(char)[] literal, out StringProcessingError err) @trusted {
-	char* outStr = null;
+fp.string.String unescapePythonString(const(char)[] literal, out StringProcessingError err) @trusted {
+	fp.string.String outStr;
 
 	for (size_t i = 0; i < literal.length; ++i) {
 		immutable c = literal[i];
@@ -339,8 +337,8 @@ char* unescapePythonString(const(char)[] literal, out StringProcessingError err)
 }
 
 /// Re-encodes `input` with Python-style escapes. Returns a libfp string.
-char* escapePythonString(const(char)[] input) @trusted {
-	char* outStr = null;
+fp.string.String escapePythonString(const(char)[] input) @trusted {
+	fp.string.String outStr;
 
 	for (size_t i = 0; i < input.length;) {
 		immutable c = cast(ubyte) input[i];
@@ -364,7 +362,7 @@ char* escapePythonString(const(char)[] input) @trusted {
 					else appendHexEscape(outStr, c);
 			}
 		} else {
-			appendUnicodeEscape(outStr, decodeUtf8(input, i));
+			appendUnicodeEscape(outStr, decodeUtf8(input, i).codepoint);
 		}
 	}
 
@@ -372,8 +370,8 @@ char* escapePythonString(const(char)[] input) @trusted {
 }
 
 /// Decodes C++-style escapes. Returns a libfp string.
-char* unescapeCppString(const(char)[] literal, out StringProcessingError err) @trusted {
-	char* outStr = null;
+fp.string.String unescapeCppString(const(char)[] literal, out StringProcessingError err) @trusted {
+	fp.string.String outStr;
 
 	for (size_t i = 0; i < literal.length; ++i) {
 		immutable c = literal[i];
@@ -437,8 +435,8 @@ char* unescapeCppString(const(char)[] literal, out StringProcessingError err) @t
 }
 
 /// Re-encodes `input` with C++-style escapes. Returns a libfp string.
-char* escapeCppString(const(char)[] input) @trusted {
-	char* outStr = null;
+fp.string.String escapeCppString(const(char)[] input) @trusted {
+	fp.string.String outStr;
 	bool needsSplice = false; // set when the last emission was \xhh
 
 	foreach (i; 0 .. input.length) {
@@ -493,10 +491,9 @@ char* escapeCppString(const(char)[] input) @trusted {
 /// Replaces every occurrence of `needle` in the libfp string `haystack`.
 /// Empty needles are ignored, as in the C++ original (which would otherwise
 /// loop forever).
-void replaceAll(ref char* haystack, const(char)[] needle, const(char)[] replacement) @trusted {
-	import fp.string : replaceSlices;
+void replaceAll(ref fp.string.String haystack, const(char)[] needle, const(char)[] replacement) @trusted {
 	if (needle.length == 0) return;
-	replaceSlices(haystack, needle, replacement, 0);
+	fp.string.replaceAll(haystack, needle, replacement);
 }
 
 
@@ -506,7 +503,7 @@ void replaceAll(ref char* haystack, const(char)[] needle, const(char)[] replacem
 // Ported from tests/interned_string.test.cpp.
 
 version (unittest) {
-	private alias Unescaper = char* function(const(char)[], out StringProcessingError) @nogc nothrow;
+	private alias Unescaper = fp.string.String function(const(char)[], out StringProcessingError) @nogc nothrow;
 
 	/// Each (literal, expected) pair must decode cleanly to `expected`.
 	private void decodesTo(Unescaper decode, const(char)[][] pairs...) {
@@ -516,7 +513,7 @@ version (unittest) {
 			auto decoded = decode(pairs[i], err);
 			scope(exit) strFree(decoded);
 			assert(!err.failed, pairs[i]);
-			assert((decoded is null ? "" : strSlice(decoded)) == pairs[i + 1], pairs[i]);
+			assert(strSlice(decoded) == pairs[i + 1], pairs[i]);
 		}
 	}
 
@@ -532,7 +529,7 @@ version (unittest) {
 	}
 
 	/// Each (input, expected) pair must escape to `expected`.
-	private void escapesTo(char* function(const(char)[]) @nogc nothrow escape,
+	private void escapesTo(fp.string.String function(const(char)[]) @nogc nothrow escape,
 			const(char)[][] pairs...) {
 		assert(pairs.length % 2 == 0);
 		for (size_t i = 0; i < pairs.length; i += 2) {
@@ -652,7 +649,7 @@ unittest {
 	static immutable char[1] truncated = [cast(char) 0xE2];
 	auto escaped = escapePythonString(truncated[0 .. 1]);
 	scope(exit) strFree(escaped);
-	assert(escaped !is null);
+	assert(escaped.ptr !is null);
 	assert(strSlice(escaped) == "\\u00e2");
 }
 
