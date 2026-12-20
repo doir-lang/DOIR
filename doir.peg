@@ -1,0 +1,71 @@
+# DOIR (surface, `.doir`): the ergonomic syntax that lowers to DOIR IR's eight forms.
+# No operators: every operation is a function call (regular, `infix`, or `|>` pipe).
+#
+# This is a libparse overlay: load `doir_ir.peg` first, then this file, into the same grammar,
+# and start at `plus_program`. It only adds rules; it inherits `@word(IdentContinue)` and
+# `@default_skip(wsc)` and reuses Identifier, Path, Visibility, Deduced, ComptimeQualifier,
+# Constant, language_block, end_of_declaration, decl_sync and the trivia from `doir_ir.peg`.
+# The pe original is kept in `peg-legacy/doir.peg`.
+
+plus_program <- _ (statement~decl(decl_sync) _)* !.
+
+# Statements: embedded language blocks, declarations (`:=` deduced or `:` typed), or bare expressions.
+@top
+@symbol
+statement <- language_block / plus_declaration / expression_statement
+
+# There are no operators, so `name =` can only be a declaration missing its type (fix-it `F-Type`).
+plus_declaration <- visibility:Visibility? name:Identifier (inferred / declared / &'=' ^decl("a declaration needs a type: `name := value` or `name : Type = value`")) statement_end
+inferred <- ':=' ^decl _ value:expr
+declared <- ':' ^decl _ type:plus_type (_ '=' ^decl _ value:expr)?
+expression_statement <- expr statement_end
+statement_end <- location:SourceLocation? end_of_declaration
+
+# `<"file":line:column>` (or `<file:line:column>`) after a statement is sugar for
+# `compiler.meta.set_location(file, line, column)` on the line before it (`[S-Location]`). DOIR IR
+# has no such syntax: there a location is only the call (`[X-Location]`).
+@token
+@semantic(comment)
+SourceLocation <- '<' file:('"' StringChar* '"' / (![:>"\n] .)+) ':' ^ line:IntegerConstant ':' column:IntegerConstant '>'
+
+# Expressions: an optional type annotation over pipes (`x |> f(y)`), over infix (a `op` b),
+# over calls (`[modifier] f(x)`).
+@expect("an expression")
+expr <- pipe_expr (':' _ type:plus_type)?
+pipe_expr <- infix_expr pipe*
+pipe <- '|>' ^ _ modifier:plus_modifier? callee:Path call_suffix?
+infix_expr <- call_expr infix*
+infix <- '`' ^ operator:Path '`' _ call_expr
+call_expr <- modifier:plus_modifier? primary call_suffix*
+
+# `inline f(x)`, `flatten f(x)` and `tail f(x)` are sugar for `compiler.calls.inline(f, x)`,
+# `compiler.calls.flatten(f, x)` (`[C-Inline]`) and `compiler.calls.tail(f, x)` (`[B-Tail]`). They
+# are words only before a callee, so `compiler.calls.inline` stays a path.
+@skip(none)
+@semantic(keyword)
+plus_modifier <- ('flatten' / 'inline' / 'tail') !IdentContinue _ &Path
+
+@parens
+call_suffix <- '(' ^ _ (expr _ (',' _ expr _)*)? ')'
+
+# Primaries: inline functions, function types, parenthesized expressions, blocks, constants, or paths.
+primary <- function_literal / function_type / paren_expr / plus_block / Constant / Path
+function_literal <- function_type ('=>' ^ _ body:expr / '=' _ body:plus_block)
+@parens
+paren_expr <- '(' _ expr _ ')'
+
+@braces
+@fold
+plus_block <- '{' _ (statement~decl(decl_sync) _)* '}'
+
+# Types: function types, constructed type calls (`compiler.types.pointer(T)`), or paths.
+plus_type <- function_type / type_call / Path
+type_call <- Path call_suffix
+
+@skip(none)
+@semantic(keyword)
+plus_comptime <- 'comptime' !IdentContinue _ &plus_type
+
+@parens
+function_type <- '(' _ (plus_parameter _ (',' _ plus_parameter _)*)? ')' (_ '->' ^ _ result:plus_type)?
+plus_parameter <- name:Identifier _ ':' _ (Deduced / qualifier:plus_comptime? _ type:plus_type ('=' _ default:(Constant / Path))?)

@@ -1,0 +1,187 @@
+# DOIR IR: the eight declaration forms (constant, block, call, alias, namespace, type, valueless, function).
+# Every line is one declaration `name : Type = value`. Nothing nests inside a call (`[WF-Arg]`),
+# and a declaration ends at a newline, `;`, a closing `}`, or the end of the file.
+#
+# This is the libparse dialect (`libparse/docs/grammar-tutorial.md`).
+# `doir.peg` (DOIR+) is an overlay loaded into the same grammar; it may only add rules.
+# The pe original is kept in `peg-legacy/doir_ir.peg`.
+
+@word(IdentContinue)
+@default_skip(wsc)
+
+# ---------------------------------------------------------------- program and declarations
+
+program <- _ (declaration~decl(decl_sync) _)* !.
+
+# Once a name starts the line it is a declaration (only declarations start with a name): later failures report here
+# and recover by skipping to the end of the line (whole `{ ... }` bodies included).
+@top
+@symbol
+declaration <- language_block
+             / visibility:Visibility? name:Identifier ^decl ':' _ type:Type (_ '=' ^decl _ value:Value)? end_of_declaration
+             / Visibility? <reserved> ^decl("a keyword cannot be a name; quote it: `%\"export\"`")
+
+@keyword
+@semantic(keyword)
+Visibility <- 'export' / 'internal'
+
+# The value, by form: a constant, a block, a call, a function type, or a path (an alias,
+# a namespace member or a type).
+@expect("a value")
+Value <- Constant / Block / Call / FunctionType / Path
+
+@braces
+@fold
+Block <- '{' _ (declaration~decl(decl_sync) _)* '}'
+
+# A tail call is a call too: `compiler.calls.tail(f, x)` (`[B-Tail]`).
+Call <- callee:Path _ arguments:Arguments
+
+@parens
+Arguments <- '(' ^ _ (argument _ (',' _ argument _)*)? ')'
+
+# [WF-Arg] An argument is a name. A constant, block or call is bound on its own line first.
+argument <- &(Constant / '{' / Path _ '(') ^decl("[WF-Arg] an argument is a name: bind the constant, block or call to a name on its own line and pass that")
+          / Path
+
+# ---------------------------------------------------------------- types
+
+Type <- FunctionType / Path
+
+@parens
+FunctionType <- '(' _ (Parameter _ (',' _ Parameter _)*)? ')' (_ '->' ^ _ result:Type)?
+
+# A deduced parameter is never written at a call site, so it takes no default.
+Parameter <- name:Identifier _ ':' ^ _ (Deduced / qualifier:ComptimeQualifier? _ type:Type (_ '=' ^ _ default:(Constant / Path))?)
+
+# A `comptime` parameter is bound at compile time and keys the instance (`[C-Comptime]`).
+# The word qualifies only a type that follows it, so `comptime` stays a name elsewhere.
+@skip(none)
+@semantic(keyword)
+ComptimeQualifier <- 'comptime' !IdentContinue _ &Type
+
+Deduced <- `deduced` ^ _ 'type' !IdentContinue
+
+# ---------------------------------------------------------------- language blocks
+
+# Hands the enclosed text to another frontend (`I-Language`). The braces must balance;
+# a raw string carries guest code that does not.
+language_block <- `language` ^decl _ language:StringLiteral _ body:(GuestCode / RawString) end_of_declaration
+
+@braces
+@fold
+GuestCode <- '{' guest_text* '}'
+@skip(none)
+guest_text <- GuestCode / RawString / [^{}"]+ / StringLiteral / '"'
+
+# ---------------------------------------------------------------- names
+
+@skip(none)
+@semantic(variable)
+Path <- Identifier ('.' Identifier)*
+
+@token
+@semantic(identifier)
+@expect("an identifier")
+Identifier <- '%"' StringChar* '"' / !<reserved> [\p{XID_Start}_%] IdentContinue*
+
+@token
+IdentContinue <- [\p{XID_Continue}]
+
+end_of_declaration <- !Terminator ^decl("expected the end of the declaration: a newline, `;` or `}` (one declaration per line)") / Terminator
+
+Terminator <- [;\n] / '\r\n' / '\r' / !(!'}' .)
+
+# ---------------------------------------------------------------- constants
+
+Constant <- Number / RawString / StringLiteral / CharLiteral
+
+@token
+@semantic(number)
+@expect("a number")
+Number <- '-'? (FloatConstant / IntegerConstant) !IdentContinue
+
+@skip(none)
+FloatConstant <- '0x' (HexDigits? '.' HexDigits / HexDigits '.' HexDigits?) HexExponent?
+               / '0x' HexDigits HexExponent
+               / (DecDigits? '.' DecDigits / DecDigits '.' DecDigits?) DecExponent?
+               / DecDigits DecExponent
+# C-style leading-0 octal (`010`) is rejected: `0` stands alone.
+@skip(none)
+IntegerConstant <- '0x' HexDigits / '0b' BinDigits / '0o' OctDigits / '0' ![0-9_] / [1-9] ('_'? [0-9])*
+                 / '0' &[0-9_] ^decl("a leading 0 does not mean octal; write `0o`")
+
+@skip(none)
+DecDigits <- [0-9] ('_'? [0-9])*
+@skip(none)
+HexDigits <- HexDigit ('_'? HexDigit)*
+@skip(none)
+OctDigits <- [0-7] ('_'? [0-7])*
+@skip(none)
+BinDigits <- [01] ('_'? [01])*
+@skip(none)
+HexExponent <- [pP] [-+]? DecDigits
+@skip(none)
+DecExponent <- [eE] [-+]? DecDigits
+@skip(none)
+HexDigit <- [0-9a-fA-F]
+
+# Three or more quotes, closed by exactly the same run (a longer run inside is body text).
+@token
+@semantic(string)
+RawString <- $q=('"""' '"'*) (!($q !'"') .)* $q
+
+@token
+@semantic(string)
+@expect("a string")
+StringLiteral <- '"' StringChar* '"'
+
+@token
+@semantic(string)
+CharLiteral <- '\'' StringChar '\''
+
+@skip(none)
+StringChar <- '\\x' HexDigit+
+            / '\\u' HexDigit{4}
+            / '\\U' HexDigit{8}
+            / '\\' [0-7]+
+            / '\\' ['"?\\%abfnrtv]
+            / !["\n\r\\] .
+
+# ---------------------------------------------------------------- trivia
+
+# `_` crosses lines; `wsc` (the default between terms) stays on the line, because a newline
+# ends a declaration.
+@skipped
+_ <- (\p{White_Space} / LongComment / LineComment)*
+
+@skipped
+wsc <- ([\p{White_Space} -- [\n\r]] / LongComment / LineComment)*
+
+@skipped
+@semantic(comment)
+LongComment <- '/*' (LongComment / !'*/' .)* '*/'
+
+@skipped
+@semantic(comment)
+LineComment <- ('//' / '#') (![\n\r] .)*
+
+# ---------------------------------------------------------------- recovery
+
+# Skip the rest of a broken line, stepping over balanced `{ ... }` and strings, and stop
+# before a `}` that closes the enclosing block.
+@skip(none)
+decl_sync <- (sync_braces / RawString / StringLiteral / ![\n;}] .)* [\n;]?
+@skip(none)
+sync_braces <- '{' (sync_braces / RawString / StringLiteral / !'}' .)* '}'?
+
+# ---------------------------------------------------------------- fix-its
+
+# A declaration always states its type; `_` asks for it to be deduced.
+@fixit("F-Type") {
+	bad:     "$name:Identifier = $value:Value"
+	good:    "$name : _ = $value"
+	message: "a declaration needs a type: `name : Type = value` (use `_` to deduce it)"
+	title:   "Insert `: _`"
+	sample:  name = "count", value = "42"
+}

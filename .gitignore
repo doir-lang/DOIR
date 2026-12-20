@@ -1,0 +1,6 @@
+# Build output
+specification/.lake/
+tools/pegcheck/bin/
+tools/pegcheck/.dub/
+dub.selections.json
+*.o
