@@ -1,0 +1,3 @@
+first : std.u32 = 5
+second = 7
+third : std.u32 = 9

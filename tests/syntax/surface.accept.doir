@@ -1,0 +1,15 @@
+// DOIR surface: deduced declarations, infix, pipes, inline functions, type calls.
+u32 : alias = std.u32
+u32_pointer : type = compiler.types.pointer(u32)
+math : namespace = {
+	export twice := (value: u32) -> u32 => value `std.integer.add` value
+	export sum := (left: u32, right: u32 = 1) -> u32 = {
+		total := left `std.integer.add` right |> twice() |> inline twice
+		std.if(std.integer.is_equal(total, (0 : u32)), { compiler.return(total) })
+		total
+	}
+	identity := (T: deduced type, value: T) -> T => value
+	scale := (value: u32, factor: comptime u32 = 3) -> u32 => value `std.integer.multiply` factor
+	flat := (value: u32) -> u32 => flatten twice(value)
+}
+main := () -> u32 => math.sum((2 : u32))

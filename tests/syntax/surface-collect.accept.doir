@@ -1,0 +1,21 @@
+// DOIR surface: blocks as arguments, a heap-collecting loop, pipes and implicit stage crossing.
+u64 : alias = std.u64
+u64_pointer : type = compiler.types.pointer(u64)
+doir : namespace = {
+    trace : (value: u64) -> void
+}
+main := () -> u64 = {
+    counter : u64_pointer = std.stack.allocate(u64)
+    std.pointers.store(counter, (0 : u64))
+    items : u64_pointer = std.collect_while(
+        { std.pointers.load(counter) `std.integer.is_less` (4 : u64) },
+        {
+            current := std.pointers.load(counter)
+            std.pointers.store(counter, current `std.integer.add` (1 : u64))
+            current `std.integer.multiply` current
+        })
+    last := std.pointers.offset(items, (24 : std.i64)) |> std.pointers.load
+    doir.trace(std.fat_pointers.size(items))
+    std.fat_pointers.free(items)
+    last
+}

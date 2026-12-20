@@ -1,0 +1,2 @@
+// DOIR surface: a location is a line and a column; v1's ranges (`12-14`) are not read.
+main := () -> std.u32 => (1 : std.u32) <"main.c":12-14:5>

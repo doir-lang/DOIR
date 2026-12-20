@@ -1,0 +1,3 @@
+triple : (value: std.u32) -> std.u32 = {
+	tripled : std.u32 = std.integer.add(value, std.integer.add(value, value))
+}

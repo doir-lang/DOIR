@@ -1,0 +1,29 @@
+// One declaration of each of the eight forms, plus the lexical corners.
+answer : std.u32 = 0x2A                    # constant
+half : std.f64 = 0.5e-1
+negative : std.i32 = -1_000
+character : std.u8 = '\n'
+text : std.byte_pointer = "a\tb\x41é"
+%"odd name" : std.u32 = 1
+body : block = { _ : _ = compiler.block_result(nothing) }   /* block */
+u32 : alias = std.u32                      // alias
+math : namespace = {                       // namespace
+	export add : (left: u32, right: u32 = 1) -> u32 = {
+		result : u32 = std.integer.add(left, right)
+		_ : _ = compiler.calls.tail(add, left, right); next : u32 = 2
+	}
+	internal generic : (T: deduced type, value: T) -> T
+	scaled : (value: u32, factor: comptime u32 = 3) -> u32
+}
+pair : type = { first : u32; second : u32 } // type
+external : (number: u32) -> u32            // valueless
+identity : (value: u32) -> u32 = {         /* function /* nested */ comment */
+	_ : void = compiler.meta.set_location(file, line, column)
+	same : u32 = compiler.calls.inline(identity, value)
+	_ : _ = compiler.return(same)
+}
+also_identity : (value: u32) -> u32 = identity
+value : T
+= 5
+copy : T = original
+(left)

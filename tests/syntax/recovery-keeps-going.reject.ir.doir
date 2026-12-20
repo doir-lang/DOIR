@@ -1,0 +1,8 @@
+broken : () -> T = {
+  first : T = 1 2
+  second : T = call(
+  third : T = 3
+}
+fourth : T = 4
+fifth T = 5
+sixth : T = 6

@@ -1,0 +1,2 @@
+// A source location is the call `compiler.meta.set_location(file, line, column)`, not an annotation.
+result : u32 = double(value) <"main.doir":3:4>

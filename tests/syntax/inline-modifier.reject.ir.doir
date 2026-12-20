@@ -1,0 +1,2 @@
+// `inline` is not an `.ir.doir` modifier: the call is `compiler.calls.inline(double, value)`.
+result : u32 = inline double(value)

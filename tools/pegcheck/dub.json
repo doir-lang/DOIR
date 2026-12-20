@@ -1,0 +1,8 @@
+{
+	"name": "pegcheck",
+	"description": "Checks DOIR2's libparse grammars: loads .peg files, prints grammar warnings, verifies @fixit blocks, and parses sample documents.",
+	"targetType": "executable",
+	"targetPath": "bin",
+	"dependencies": { "libparse": { "path": "/home/j/Dev/DOIRprototype/libparse" } },
+	"dflags-ldc": ["-betterC", "-checkaction=C"]
+}

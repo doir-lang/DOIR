@@ -1,0 +1,5 @@
+quoted : T = """has "" inside"""
+quoted_quotes : T = """"q """ q""""
+language "c" """ int f() { """
+language "c" { int g() { return "}"; } }
+after : T = 1
