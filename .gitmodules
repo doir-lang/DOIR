@@ -1,0 +1,4 @@
+[submodule "mizu"]
+	path = mizu
+	url = https://github.com/doir-lang/mizu
+	branch = verified

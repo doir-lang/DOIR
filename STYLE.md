@@ -222,8 +222,10 @@ Everything not listed here is plain C23: `bool`, `nullptr`, `constexpr`, `typeof
 
 ### Tools
 
-- Tools are written in Lean or Creek, nothing else: no Python, no shell scripts (`.sh`, PowerShell `.ps1`), no other scripting language.
+- Tools kept in the repository are written in Lean or Creek: no permanent Python or shell (`.sh`, PowerShell `.ps1`) files, and no other scripting language.
   Every tool (linters, renderers, generators, checkers) is a Creek `constexpr` function run by `creek` at compile time, so the stack has one language and its tools obey the same rules as the compiler.
   A tool's entry is a `constexpr unittest` or a `constexpr` call in a `tools/*.ck` module, and it reports failures as diagnostics.
-- Even a tool that only runs other commands in order is a Lean or Creek program (`lake exe specification-gate`, `lake exe grammar-check`), not a script.
+- Two exceptions:
+  - A shell script that is only a straight run of commands may be kept: no branches, loops, functions or text processing, just the commands one after another.
+  - A throwaway Python or shell script used for one job and never committed is fine.
 - The Lean specification's own executables (`lake exe doir-reference`, `emit-schema`, `borrow-reference`, `render-specification`, `specification-gate`, `grammar-check`) are Lean, since they are the specification compiled.

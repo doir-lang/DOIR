@@ -1,0 +1,2532 @@
+import Std.Data.HashMap
+import DoirSpecification.«08_Typing»
+import DoirSpecification.«02_Parse»
+import DoirSpecification.«04_Std»
+import DoirSpecification.«09_Semantics»
+
+/-!
+# From the Eight Forms to the Graph
+
+This module gives a `std`-level DOIR program its meaning.
+It resolves every name (`[R-Unqual]`, `[R-Qual]`, `[A-Res]`), decides what is known at compile time and what runs (`[C-Call]`, `[WF-ToRuntime]`), deduces and specializes (`[D-Deduce]`, `[C-Specialize]`), and translates what runs into the graph form of `07_Schema`, whose execution `09_Semantics` defines.
+The meaning of a program is the meaning of its graph (`[X-Lower]`).
+
+The translation is β-reduction.
+Control flow is a call whose arguments are blocks (`std.if(c, then, else)`), and a block is not a closure: it names the bindings around the line that wrote it, so every call that passes a block is spliced in place (`[B-Inline]`).
+Splicing `std.if` gives a γ node whose branches are the two blocks, `std.while` a θ node, `compiler.run_block` the block's own lines, an inlined function its body.
+Every other `std` primitive becomes the node `[STD-Prim]` names, and a call to a function of the program becomes a call node — or, when everything it is given is known at compile time, the value running it gives, computed by the reference interpreter itself (`[C-Call]`).
+
+Two things are outside this module.
+Labels, jumps and registers are the machine tier (`10_Machine`), which code above the backends does not use (`[T-Tier]`).
+`language` blocks hand their text to another frontend (`[I-Language]`), which this specification does not define.
+-/
+
+namespace Doir.Lower
+open _root_.Mizu
+open Doir Doir.Syntax
+
+/-- How a call is made: an ordinary call, or a tail call that ends its function (`[B-Tail]`).
+DOIR IR writes a tail call as a call, `compiler.calls.tail(f, x)`, as it writes the other call requests, `compiler.calls.inline(f, x)` and `compiler.calls.flatten(f, x)` (`[C-Inline]`); surface `.doir` keeps `tail f(x)` as sugar for it (`[S-Desugar]`). -/
+inductive CallModifier where
+  | none | tail
+  deriving DecidableEq, Repr, Inhabited
+
+/-- A call of `compiler.calls.tail` is a tail call of its first argument on the rest. -/
+def splitTail (f : Path) (arguments : List Path) : CallModifier × Path × List Path :=
+  match f.segs, arguments with
+  | ["compiler", "calls", "tail"], g :: rest => (.tail, g, rest)
+  | _, _ => (.none, f, arguments)
+
+abbrev FullPath := List Name
+
+/-- A declaration at namespace level, or a local type or function, with its full path and the scope its own names resolve in. -/
+structure Entry where
+  path : FullPath
+  declaration : Decl
+  scope : FullPath
+  deriving Inhabited
+
+structure Table where
+  entries : Array Entry := #[]
+  /-- `_ : type = …` lines: the type modifiers, `compiler.types.packed(T)` and the like. -/
+  modifiers : Array Entry := #[]
+  /-- Other `_` lines at namespace level, run at compile time for what they check. -/
+  effects : Array Entry := #[]
+  deriving Inhabited
+
+/-- A diagnostic from a message that starts with its rule tag, `[WF-Val] …`. -/
+def tagged (s : String) : Diag :=
+  if s.startsWith "[" then
+    match s.splitOn "] " with
+    | tag :: rest => { rule := String.ofList (tag.toList.drop 1), message := "] ".intercalate rest }
+    | [] => { rule := "X-Lower", message := s }
+  else { rule := "X-Lower", message := s }
+
+def ofTagged {α : Type} : Except String α → Check α
+  | .ok a => .ok a
+  | .error s => .error (tagged s)
+
+/-! ## Names -/
+
+def Table.find? (t : Table) (p : FullPath) : Option Entry := t.entries.find? (·.path == p)
+
+/-- **[R-Unqual] Unqualified lookup** walks outward from the innermost scope to the file's root; **[R-Qual]** a path's later segments are sought inside what its first segment names.
+Both are this one search over the scope's prefixes.
+Names a level below supplies, such as `std`, are found after the file's own. -/
+def Table.resolve? (t : Table) (scope : FullPath) (p : Path) : Option Entry :=
+  (List.range (scope.length + 1)).reverse.findSome? fun k => t.find? (scope.take k ++ p.segs)
+
+/-- **[A-Res] An alias is followed to what it names**, where it is used.
+A chain that returns to itself is a cycle (`[Q-Cycle]`). -/
+partial def Table.follow (t : Table) (e : Entry) (fuel : Nat) : Check Entry := do
+  if fuel == 0 then fail "Q-Cycle" s!"the alias chain through `{".".intercalate e.path}` is a cycle"
+  match e.declaration.value with
+  | some (.path q) =>
+    match t.resolve? e.scope q with
+    | some e' => t.follow e' (fuel - 1)
+    | none => pure e
+  | _ => pure e
+
+def Table.resolveFollow? (t : Table) (scope : FullPath) (p : Path) : Check (Option Entry) := do
+  match t.resolve? scope p with
+  | some e => some <$> t.follow e (t.entries.size + 1)
+  | none => pure none
+
+/-- The parameters and result of a function type, and the scope they resolve in. -/
+partial def Table.fnType? (t : Table) (scope : FullPath) (ty : TypeExpr) (fuel : Nat := 64) :
+    Option (List Param × Option TypeExpr × FullPath) :=
+  if fuel == 0 then none else
+  match ty with
+  | .function ps r => some (ps, r, scope)
+  | .path p =>
+    match t.resolve? scope p with
+    | some e => match e.declaration.value with
+      | some (.type (.function ps r)) => some (ps, r, e.scope)
+      | some (.path q) => t.fnType? e.scope (.path q) (fuel - 1)
+      | _ => none
+    | none => none
+  | .deduce => none
+
+def Table.isFunction (t : Table) (e : Entry) : Bool :=
+  (t.fnType? e.scope e.declaration.ty).isSome &&
+    (e.declaration.value.isNone || e.declaration.value matches some (.block _))
+
+def Table.isAggregate (e : Entry) : Bool :=
+  e.declaration.ty.isMarker "type" && e.declaration.value matches some (.block _)
+
+/-- The functions of the machine tier: labels, jumps and register sharing (`[B-Label]`, `[REG-Share]`). -/
+def machineTierFunctions : List String :=
+  ["compiler.assembler.place_label", "compiler.assembler.jump_to", "compiler.assembler.jump_to_if", "compiler.assembler.share_register"]
+
+/-- **[T-Tier] A body is in the machine tier** when one of its lines calls a machine-tier function.
+Such a body is a straight list of instructions: it is translated by `10_Machine`, not here, and it may not also use the structured forms. -/
+def usesMachineTier (body : List Decl) : Bool :=
+  body.any fun d => match d.value with
+    | some (.call f _) => machineTierFunctions.contains (toString f)
+    | _ => false
+
+/-- The scope of the block written on a line: the enclosing scope and the line's distance from the end of its block, a segment no identifier can spell. -/
+def blockScope (scope : FullPath) (rest : List Decl) : FullPath := scope ++ [s!" {rest.length}"]
+
+/-- Gather the namespace-level declarations of a block, merging reopened namespaces (`[R-Merge]`).
+In a script's root (`[L-Entry]`), calls and blocks are the entry's code. -/
+partial def collect (scope : FullPath) (ds : List Decl) (t : Table) (script : Bool := false) :
+    Check Table := do
+  ofTagged (checkUnique ds)
+  let mut t := t
+  for d in ds do
+    let isCode := match d.value with
+      | some (.call ..) => !d.ty.isMarker "type"
+      | some (.block _) => !(d.ty.isMarker "namespace" || d.ty.isMarker "type" ||
+          (t.fnType? scope d.ty).isSome)
+      | _ => false
+    if script && isCode then continue
+    if d.name == "_" then
+      if d.ty.isMarker "type" then t := { t with modifiers := t.modifiers.push ⟨scope ++ ["_"], d, scope⟩ }
+      else t := { t with effects := t.effects.push ⟨scope ++ [s!"_ {t.effects.size}"], d, scope⟩ }
+      continue
+    let path := scope ++ [d.name]
+    if d.ty.isMarker "namespace" then
+      let some (.block body) := d.value
+        | fail "WF-Val" s!"namespace `{d.name}` needs a block"
+      if !(t.entries.any (·.path == path)) then
+        t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+      t ← collect path body t
+    else
+      match t.entries.findIdx? (·.path == path) with
+      | none => t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+      | some i => t ← bindPrototype t i ⟨path, d, scope⟩
+  return t
+where
+  /-- **[I-Extern] A prototype binds to the program's own definition** of the same path, written in another opening of its namespace (`[R-Merge]`); only a prototype nothing in the program defines is left for the build to bind.
+  The two must have the same signature.
+  Any other name declared in two openings is declared twice (`[WF-Unique]`). -/
+  bindPrototype (t : Table) (i : Nat) (e : Entry) : Check Table := do
+    let old := t.entries[i]!
+    let name := ".".intercalate e.path
+    let isFn (x : Entry) := (t.fnType? x.scope x.declaration.ty).isSome
+    unless isFn old && isFn e do
+      fail "WF-Unique" s!"`{name}` is declared in two openings of its namespace"
+    unless sameSignature old.declaration.ty e.declaration.ty do
+      fail "I-Extern" s!"`{name}` is declared with two different signatures"
+    match old.declaration.value, e.declaration.value with
+    | none, none => pure t
+    | none, some _ => pure { t with entries := t.entries.set! i e }
+    | some _, none => pure t
+    | some _, some _ => fail "I-Extern" s!"`{name}` is defined twice"
+  sameSignature : TypeExpr → TypeExpr → Bool
+    | .function ps r, .function qs s =>
+      let key : Param → Option (TypeExpr × Bool) := fun
+        | .typed _ ty _ c => some (ty, c)
+        | .deduced _ => none
+      ps.map key == qs.map key && r == s
+    | a, b => a == b
+
+/-- **[X-Local] Local types and functions.**
+A type, function, prototype or namespace declared inside a function body is a declaration of the scope it is written in: it is found from there by `[R-Unqual]`, it sees only names (never the values or deduced types of the function around it, which it does not capture), and it is lowered as any other.
+Blocks nest scopes, so two branches may each declare their own `helper`. -/
+partial def collectLocals (t : Table) (scope : FullPath) (ds : List Decl) (addDecls : Bool := true)
+    (atNamespace : Bool := false) : Check Table := do
+  let mut t := t
+  let mut rest := ds
+  for d in ds do
+    rest := rest.drop 1
+    let path := scope ++ [d.name]
+    let isFn := (t.fnType? scope d.ty).isSome
+    match d.value with
+    | some (.block body) =>
+      if d.ty.isMarker "namespace" then
+        if addDecls then
+          t ← collect scope [d] t
+          t ← collectLocals t path body false
+      else if d.ty.isMarker "type" then
+        if addDecls then t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+      else if isFn then
+        -- A function of the namespace is a table entry already; `buildTable` visits it.
+        if addDecls then
+          t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+          t ← collectLocals t path body
+      else
+        -- A namespace-level value block is computed on its own (`foldEntry`).
+        let inner := if atNamespace then path ++ [" value"] else blockScope scope rest
+        t ← collectLocals t inner body
+    | some (.type _) =>
+      if addDecls && d.ty.isMarker "type" then t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+    | some (.call ..) =>
+      if addDecls && d.ty.isMarker "type" then
+        if d.name == "_" then t := { t with modifiers := t.modifiers.push ⟨scope ++ ["_"], d, scope⟩ }
+        else t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+    | none =>
+      if addDecls && isFn then t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+    | _ => pure ()
+  return t
+
+/-- `[WF-Unique]` in every block of a program, function bodies included. -/
+partial def checkBlocks (ds : List Decl) : Check Unit := do
+  ofTagged (checkUnique ds)
+  ofTagged (checkMarkers ds)
+  for d in ds do
+    if let some (.block body) := d.value then checkBlocks body
+
+/-- **[L-Entry] A program is a script** when its root ends with `compiler.halt()`: its root lines run in order as the program's entry, `%root`.
+Any other file contributes names only, and its root lines are evaluated at compile time like a namespace's. -/
+def isScript (p : Program) : Bool :=
+  match p.getLast? with
+  | some (.mk _ _ _ (some (.call f _))) => f.segs == ["compiler", "halt"]
+  | _ => false
+
+/-- The table of a whole program: its namespace-level names and every local one. -/
+partial def buildTable (p : Program) : Check Table := do
+  let script := isScript p
+  let mut t ← collect [] p {} script
+  for e in t.entries do
+    if let some (.block body) := e.declaration.value then
+      if (t.fnType? e.scope e.declaration.ty).isSome then t ← collectLocals t e.path body
+      else if e.declaration.ty.isMarker "namespace" then
+        t ← collectLocals t e.path body false true
+  t ← if script then collectLocals t ["%root"] p false else collectLocals t [] p false true
+  return t
+
+/-! ## Checker types
+
+The graph erases what the machine does not need (`[IR-Type]`): a pointer is a pointer, and a function type is not a value type.
+The checker keeps it, so that a load from a `pointer(u32)` is a `u32` and a deduced `T` can be read off the type of a pointer (`[D-Assert]`). -/
+
+/-- **[S-Type] The types the checker compares.**
+Pointers, arrays and function types are structural; a declared aggregate is its own type (`[S-Nominal]`).
+`type`, `block`, `pack` and function types are always known at compile time (`[C-Type]`): they have no runtime form. -/
+inductive STy where
+  | int (width : Nat) (signed : Bool)
+  | float (fmt : FloatFormat)
+  | void
+  | pointer (to : STy)
+  | fnptr (params : List STy) (result : STy)
+  | agg (index : Nat)
+  | array (elem : STy) (count : Nat)
+  | function (params : List STy) (result : STy)
+  | type
+  | block
+  | pack
+  | label
+  deriving Repr, Inhabited, BEq
+
+def STy.u1 : STy := .int 1 false
+def STy.u8 : STy := .int 8 false
+def STy.u32 : STy := .int 32 false
+def STy.u64 : STy := .int 64 false
+def STy.i64 : STy := .int 64 true
+
+def STy.ofTy : Ty → STy
+  | .int w s => .int w s
+  | .float f => .float f
+  | .ptr => .pointer .u8
+  | _ => .void
+
+/-- A checker type as `.ir.doir` writes it. -/
+partial def STy.render : STy → String
+  | .int w s => s!"std.{if s then "i" else "u"}{w}"
+  | .float .f32 => "std.f32"
+  | .float .f64 => "std.f64"
+  | .void => "void"
+  | .pointer t => s!"compiler.types.pointer({t.render})"
+  | .fnptr ps r => s!"compiler.types.function_pointer(({", ".intercalate (ps.map STy.render)}) -> {r.render})"
+  | .agg i => s!"aggregate #{i}"
+  | .array t n => s!"compiler.types.array({t.render}, {n})"
+  | .function ps r => s!"({", ".intercalate (ps.map STy.render)}) -> {r.render}"
+  | .type => "type"
+  | .block => "block"
+  | .pack => "pack"
+  | .label => "compiler.assembler.label"
+
+instance : ToString STy := ⟨STy.render⟩
+
+/-- Values of these types exist only in the compiler (`[C-Type]`). -/
+def STy.alwaysComptime : STy → Bool
+  | .type | .block | .pack | .function .. | .label => true
+  | _ => false
+
+def STy.isInt : STy → Bool | .int .. => true | _ => false
+def STy.isFloat : STy → Bool | .float _ => true | _ => false
+def STy.isPointer : STy → Bool | .pointer _ | .fnptr .. => true | _ => false
+
+/-- **[STD-Types]** as checker types, with the builtin markers `type`, `block`, `pack` and `compiler.assembler.label`.
+`std.byte_pointer` is `compiler.types.pointer(std.byte)`. -/
+def stdType (s : String) : Option STy :=
+  match s with
+  | "type" => some .type | "block" => some .block | "pack" => some .pack
+  | "compiler.assembler.label" => some .label
+  | "std.byte_pointer" => some (.pointer .u8)
+  | _ => (Std.types.lookup s).map STy.ofTy
+
+/-- **[C-Value] A value known at compile time.**
+Integers and floats are their bits; a pointer known at compile time is null, a function's address or an address inside a static, which is what a program can hold in its constants.
+A pointer into memory the compile-time evaluation allocated cannot leave it (`[C-ToRuntime]`). -/
+inductive CVal where
+  | int (width : Nat) (bits : Nat)
+  | float (fmt : FloatFormat) (bits : Nat)
+  | null
+  | func (index : Nat)
+  | global (index : Nat) (offset : Nat)
+  | agg (fields : List CVal)
+  deriving Repr, Inhabited, BEq
+
+partial def CVal.render : CVal → String
+  | .int _ b => toString b
+  | .float _ b => s!"0f{b}"
+  | .null => "null"
+  | .func i => s!"&fn{i}"
+  | .global g o => s!"&static{g}+{o}"
+  | .agg fs => "{" ++ ", ".intercalate (fs.map CVal.render) ++ "}"
+
+/-! ## Bindings, frames and continuations -/
+
+/-- How far a frame is from running: an emitted body (`runtime`), a body the compile-time interpreter runs (`interpreted`, `[C-Interpret]`), or a namespace-level line that must be known without running anything (`comptime`). -/
+inductive Stage where
+  | runtime | interpreted | comptime
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- Where a line was written: the scope its names resolve in, the view of the bindings it sees, the exit its `compiler.return` takes, the type that exit returns, and its stage. -/
+structure Frame where
+  scope : FullPath
+  view : Nat
+  exit : Nat
+  result : STy
+  stage : Stage
+  deriving Inhabited
+
+/-- What a name in a body is bound to. -/
+inductive Binding where
+  /-- A value the program computes when it runs. -/
+  | value (v : VarId) (ty : STy)
+  /-- A value known at compile time (`[C-Constant]`, `[C-Call]`). -/
+  | comptime (c : CVal) (ty : STy)
+  | type (t : STy)
+  /-- A function: a function is always known at compile time (`[C-FnType]`). -/
+  | func (e : Entry)
+  /-- A block, with where it was written: it runs only where a call splices it. -/
+  | quoted (body : List Decl) (frame : Frame)
+  /-- A pack of arguments, each with its own stage (`[F-Pack]`). -/
+  | pack (elems : List Binding)
+  /-- What a line with a deduced type is bound to when its call yields `nothing`. -/
+  | nothing
+  deriving Inhabited
+
+partial def Binding.vars : Binding → List VarId
+  | .value v _ => [v]
+  | .pack es => es.flatMap Binding.vars
+  | _ => []
+
+/-- Replace the values of a binding, in order. -/
+partial def Binding.replace : Binding → List VarId → Binding × List VarId
+  | .value _ t, v :: rest => (.value v t, rest)
+  | .pack es, values =>
+    let (es', vs') := es.foldl (fun (acc, values) e => let (e', vs') := e.replace values; (acc.push e', vs')) (#[], values)
+    (.pack es'.toList, vs')
+  | b, values => (b, values)
+
+/-- One name in scope.
+Each binding has an id, for `[V-Move]`, and the view it belongs to: an inlined function sees its own view, and a block runs in the view it was written in. -/
+structure Item where
+  name : Name
+  view : Nat
+  id : Nat
+  b : Binding
+  deriving Inhabited
+
+/-- The names in scope, innermost first. -/
+abbrev Env := List Item
+
+def Env.vars (environment : Env) : List VarId := environment.flatMap (·.b.vars)
+
+def Env.replaceVars (environment : Env) (values : List VarId) : Env :=
+  (environment.foldl (fun (acc, values) it => let (b, vs') := it.b.replace values; (acc.push { it with b }, vs')) (#[], values)).1.toList
+
+/-- The environment as it was before a block added to it: `[B-Scope]` ends a block's names. -/
+def Env.restore (environment : Env) (outerLen : Nat) : Env := environment.drop (environment.length - outerLen)
+
+/-- A function instance: a function, the stage it is lowered for, and how each parameter is bound (`[C-Specialize]`). -/
+inductive ParameterSpecification where
+  | runtime (ty : STy)
+  | fixed (b : Binding)
+  | pack (elems : List ParameterSpecification)
+  deriving Inhabited
+
+inductive FnBody where
+  | pending | lowering | done (r : Region) | proto
+  /-- A body in the machine tier, which `10_Machine` translates (`[T-Tier]`). -/
+  | machine
+  deriving Inhabited
+
+structure FnInfo where
+  entry : Entry
+  stage : Stage
+  params : List (Name × ParameterSpecification)
+  result : STy
+  name : String
+  header : Function
+  body : FnBody
+  deriving Inhabited
+
+inductive AggKey where
+  | declared (path : FullPath)
+  | array (elem : STy) (count : Nat)
+  deriving Inhabited, BEq
+
+structure AggInfo where
+  key : AggKey
+  name : String
+  fields : Option (List (Name × STy)) := none
+  deriving Inhabited
+
+structure LState where
+  next : VarId := 0
+  nodes : Array Node := #[]
+  state : VarId := 0
+  types : _root_.Std.HashMap VarId Ty := {}
+  moved : List Nat := []
+  /-- String constants become read-only statics (`[MEM-Static]`). -/
+  strings : Array (List UInt8) := #[]
+  aggs : Array AggInfo := #[]
+  functions : Array FnInfo := #[]
+  folded : List (FullPath × Option Binding) := []
+  folding : List FullPath := []
+  nextId : Nat := 1
+  yielded : Option (Option Binding) := none
+  deriving Inhabited
+
+abbrev L := StateT LState Check
+
+instance {α : Type} : Inhabited (L α) := ⟨fun _ => .error default⟩
+
+def lfail {α : Type} (rule message : String) : L α := StateT.lift (fail rule message)
+def lift {α : Type} (k : Check α) : L α := StateT.lift k
+
+def freshId : L Nat := modifyGet fun s => (s.nextId, { s with nextId := s.nextId + 1 })
+
+/-- What a function's translation needs to know. -/
+structure Context where
+  table : Table
+  frame : Frame
+  /-- The functions being inlined around this line, so `flatten` stops at recursion. -/
+  splicing : List FullPath := []
+  flatten : Bool := false
+  /-- `[S-ToRuntime]`: a value known at compile time becomes a runtime value where one is needed, as `compiler.stages.comptime_to_runtime` would make it.
+  Set for surface programs only. -/
+  autoRuntime : Bool := false
+  deriving Inhabited
+
+/-- Where `compiler.return` goes.
+Each function body and each inlined call has its own exit; a block runs with the exit of the code that wrote it (`[B-Return]`). -/
+structure Exit where
+  id : Nat
+  result : STy
+  /-- Whether the value must be a runtime value: an emitted function's return (`[C-Term]`). -/
+  runtime : Bool
+  splice : Bool
+  k : Env → Option Binding → L (List VarId)
+
+/-- What happens when a block ends: by `compiler.block_result` (`fall`), or by leaving through an exit, and what the region it is in yields.
+`tailOk` says whether the region's results are the function's own, so a tail call may end it (`[B-Tail]`). -/
+structure Cont where
+  resultTys : List Ty
+  fall : Env → Option Binding → L (List VarId)
+  exits : List Exit
+  tailOk : Bool
+
+/-! ## Emitting nodes -/
+
+def freshTy (t : Ty) : L VarId := modifyGet fun s =>
+  (s.next, { s with next := s.next + 1, types := s.types.insert s.next t })
+
+def tyOf (v : VarId) : L Ty := do
+  match (← get).types[v]? with
+  | some t => pure t
+  | none => lfail "RV-Scope" s!"%{v} has no type"
+
+def emit (n : Node) : L Unit := modify fun s => { s with nodes := s.nodes.push n }
+
+/-- Emit a simple node with at most one value output of type `out`, threading the state through it when its opcode takes one. -/
+def emitNode (operation : Opcode) (ty : Ty) (arguments : List VarId) (immediates : List Int := [])
+    (out : Option Ty := none) : L (Option VarId) := do
+  let v ← match out with
+    | some t => some <$> freshTy t
+    | none => pure none
+  if operation.takesState then
+    let state := (← get).state
+    let st' ← freshTy .state
+    emit (.simple operation ty (arguments ++ [state]) immediates (v.toList ++ [st']))
+    modify fun s => { s with state := st' }
+  else
+    emit (.simple operation ty arguments immediates v.toList)
+  pure v
+
+def emitValue (operation : Opcode) (ty : Ty) (arguments : List VarId) (immediates : List Int) (out : Ty) : L VarId := do
+  match ← emitNode operation ty arguments immediates (some out) with
+  | some v => pure v
+  | none => lfail "WF-Result" s!"`{operation.mnemonic}` yields no value"
+
+def u1const (b : Nat) : L VarId := emitValue .iconst .u1 [] [b] .u1
+
+/-- Finish a region: its results are `values` and the current state. -/
+def finish (values : List VarId) : L (List VarId) := return values ++ [(← get).state]
+
+/-- The prototype of a function of the operating system layer, declared in the module the first time a line needs it (`[OS-Heap]`). -/
+def osFunction (name : String) (params : List Ty) (result : Ty) : L Nat := do
+  match (← get).functions.findIdx? (·.name == name) with
+  | some i => pure i
+  | none =>
+    let info : FnInfo :=
+      { entry := default, stage := .runtime, params := [], result := .void, name,
+        header := { name, params, result }, body := .proto }
+    modify fun s => { s with functions := s.functions.push info }
+    pure ((← get).functions.size - 1)
+
+/-- Call a function of the operating system layer (`[OS-Heap]`). -/
+def callOs (name : String) (params : List Ty) (result : Ty) (arguments : List VarId) : L (Option VarId) := do
+  let functionIndex ← osFunction name params result
+  emitNode .call .void arguments [functionIndex] (if result == .void then none else some result)
+
+def heapReallocate (p bits align : VarId) : L VarId := do
+  let some v ← callOs "std.os.heap.reallocate" [.ptr, .u64, .u64] .ptr [p, bits, align]
+    | lfail "OS-Heap" "std.os.heap.reallocate gives a pointer"
+  pure v
+
+def heapFree (p : VarId) : L Unit := discard <| callOs "std.os.heap.free" [.ptr] .void [p]
+
+/-- **[B-Defer] A deferred block runs whenever its block is left.**
+
+`_ : void = std.defer(cleanup)` makes `cleanup` run when the block the line is in ends, by its `compiler.block_result` or by leaving through any exit after the line (`compiler.return`, a loop's exit); several run in the reverse of the order they were deferred.
+`release e next` translates the cleanup where the block is left and continues with `next`.
+A tail call would skip the cleanup, so none may follow a deferred block in its block. -/
+def deferCont (k : Cont) (release : Env → (Env → L (List VarId)) → L (List VarId)) : Cont :=
+  { k with
+    tailOk := false,
+    fall := fun e v => release e fun e' => k.fall e' v,
+    exits := k.exits.map fun ex => { ex with k := fun e v => release e fun e' => ex.k e' v } }
+
+/-- A heap collection in progress (`[B-Collect]`): the element type, its layout in bits, the header before element 0 in bytes, and the environment ids of the three stack cells — the tagged buffer pointer, the capacity and the count. -/
+structure HeapCollect where
+  et : STy
+  ety : Ty
+  strideBits : Nat
+  alignBits : Nat
+  headerBytes : Nat
+  cell : Nat
+  cap : Nat
+  cnt : Nat
+
+/-- The IEEE 754 bits of a decimal constant, rounded to nearest-even by the host (`[N-Float]`). -/
+def floatBits (f : FloatFormat) (neg : Bool) (m : Nat) (e : Int) : Nat :=
+  match f with
+  | .f64 =>
+    let b := (Float.ofScientific m (e < 0) e.natAbs).toBits.toNat
+    if neg then b ^^^ 2 ^ 63 else b
+  | .f32 =>
+    let b := (Float32.ofScientific m (e < 0) e.natAbs).toBits.toNat
+    if neg then b ^^^ 2 ^ 31 else b
+
+/-! ## Types and aggregates -/
+
+def aggIndex (key : AggKey) (name : String) : L Nat := do
+  let s ← get
+  match s.aggs.findIdx? (·.key == key) with
+  | some i => pure i
+  | none =>
+    set { s with aggs := s.aggs.push { key, name } }
+    pure s.aggs.size
+
+/-- **[STD-Prim] erasure.**
+The graph type of a checker type. -/
+partial def erase (t : STy) : L Ty := do
+  match t with
+  | .int w s => pure (.int w s)
+  | .float f => pure (.float f)
+  | .void => pure .void
+  | .pointer _ | .fnptr .. => pure .ptr
+  | .agg i => pure (.agg i)
+  | .array e n =>
+    let i ← aggIndex (.array e n) s!"array"
+    let s ← get
+    if (s.aggs[i]!).fields.isNone then
+      let fields := (List.range n).map fun k => (s!"{k}", e)
+      set { s with aggs := s.aggs.modify i fun a => { a with fields := some fields } }
+    pure (.agg i)
+  | t => lfail "C-Type" s!"a {t} exists only at compile time and has no runtime form"
+
+/-- The value of a compile-time constant as the interpreter sees it. -/
+partial def CVal.toValue (m : Module) : CVal → Value
+  | .int w b => .int w (BitVec.ofNat w b)
+  | .float f b => .float f (BitVec.ofNat f.width b)
+  | .null => .ptr ⟨0, 0⟩
+  | .func i => .ptr ⟨codeBlock i, 0⟩
+  | .global g o => .ptr ⟨globalBlock m g, o⟩
+  | .agg fs => .agg (fs.map (CVal.toValue m))
+
+/-- A value the interpreter computed, as a constant; `none` for a pointer into memory the evaluation allocated. -/
+partial def CVal.ofValue (m : Module) : Value → Option CVal
+  | .int w b => some (.int w b.toNat)
+  | .float f b => some (.float f b.toNat)
+  | .ptr p =>
+    if p.block == 0 then some .null
+    else if p.block ≤ m.functions.length && p.offset == 0 then some (.func (p.block - 1))
+    else if p.block > m.functions.length && p.block ≤ m.functions.length + m.globals.length && p.offset ≥ 0 then
+      some (.global (p.block - 1 - m.functions.length) p.offset.toNat)
+    else none
+  | .agg values => (values.mapM (CVal.ofValue m)).map .agg
+  | .state => none
+
+/-- A string constant's static (`[MEM-Static]`). -/
+def internString (bs : List UInt8) : L Nat := do
+  let s ← get
+  match s.strings.findIdx? (· == bs ++ [0]) with
+  | some i => pure i
+  | none =>
+    set { s with strings := s.strings.push (bs ++ [0]) }
+    pure s.strings.size
+
+/-- **[V-Constant] A constant takes the type it is declared with.**
+An integer or character must fit that type (`[V-Literal]`); a float constant is rounded to its float type; a string is a pointer to a read-only static holding its bytes and a terminating zero. -/
+def constOf (ty : STy) (l : Literal) : L CVal := do
+  match l, ty with
+  | .int v, .int w s =>
+    unless literalFits (.int w s) v do lfail "V-Literal" s!"{v} does not fit a {w}-bit integer"
+    pure (.int w (BitVec.ofInt w v).toNat)
+  | .char k, .int w s =>
+    unless literalFits (.int w s) k do lfail "V-Literal" s!"the character {k} does not fit a {w}-bit integer"
+    pure (.int w k)
+  | .float neg m e, .float f => pure (.float f (floatBits f neg m e))
+  | .int v, .float f => pure (.float f (floatBits f (v < 0) v.natAbs 0))
+  | .string bs, .pointer (.int 8 _) => pure (.global (← internString bs) 0)
+  | _, _ => lfail "V-Literal" s!"the constant {l.render} cannot have type {ty}"
+
+/-- **[C-ToRuntime]** The nodes that produce a compile-time value at run time. -/
+partial def materialize (v : CVal) (ty : STy) : L VarId := do
+  match v, ty with
+  | .int _ b, _ => emitValue .iconst (← erase ty) [] [b] (← erase ty)
+  | .float _ b, _ => emitValue .fconst (← erase ty) [] [b] (← erase ty)
+  | .null, _ => emitValue .nullptr .ptr [] [] .ptr
+  | .func i, _ => emitValue .funcAddr .ptr [] [i] .ptr
+  | .global g o, _ =>
+    let p ← emitValue .globalAddr .ptr [] [g] .ptr
+    if o == 0 then pure p else
+      let n ← emitValue .iconst .u64 [] [o] .u64
+      emitValue .ptrAdd .ptr [p, n] [] .ptr
+  | .agg fs, t =>
+    let types ← match t with
+      | .array e n => pure (List.replicate n e)
+      | .agg i =>
+        match ((← get).aggs[i]?).bind (·.fields) with
+        | some f => pure (f.map (·.2))
+        | none => lfail "WF-Ty" "an aggregate constant of an unknown type"
+      | _ => lfail "WF-Ty" "an aggregate constant of a non-aggregate type"
+    let values ← (fs.zip types).mapM fun (f, ft) => materialize f ft
+    emitValue .aggMake (← erase t) values [] (← erase t)
+
+/-! ## The translation -/
+
+def Context.envFind (c : Context) (environment : Env) (n : Name) : Option Item :=
+  environment.find? fun it => it.name == n && (it.view == c.frame.view || n.startsWith " ")
+
+def bindIn (view : Nat) (environment : Env) (n : Name) (b : Binding) : L Env := do
+  if n == "_" then return environment
+  return { name := n, view, id := ← freshId, b } :: environment
+
+def Context.bind (c : Context) (environment : Env) (n : Name) (b : Binding) : L Env := bindIn c.frame.view environment n b
+
+def bindingType : Binding → Option STy
+  | .value _ t | .comptime _ t => some t
+  | .type _ => some .type
+  | .quoted .. => some .block
+  | .pack _ => some .pack
+  | .func _ => none
+  | .nothing => some .void
+
+def describe : Binding → String
+  | .value .. => "a runtime value" | .comptime .. => "a value known at compile time"
+  | .type _ => "a type" | .func _ => "a function" | .quoted .. => "a block" | .pack _ => "a pack"
+  | .nothing => "nothing"
+
+/-- **[WF-ToRuntime] Runtime operands are runtime values.**
+An emitted node takes values the program computes; a binding known at compile time must first cross with `compiler.stages.comptime_to_runtime` (`[C-ToRuntime]`).
+In a body the interpreter runs there is nothing to cross, so the constant is used as is (`[C-Interpret]`). -/
+def runtimeOperand (c : Context) (b : Binding) (what : String) : L VarId := do
+  match b with
+  | .value v _ => pure v
+  | .comptime v t =>
+    match c.frame.stage with
+    | .interpreted => materialize v t
+    | .runtime =>
+      -- [S-ToRuntime] Surface code crosses implicitly.
+      if c.autoRuntime then materialize v t
+      else lfail "WF-ToRuntime" s!"{what} is known at compile time; convert it with compiler.stages.comptime_to_runtime first"
+    | .comptime => lfail "C-Call" s!"{what} would run when the program runs, but this line must be known at compile time"
+  | b => lfail "WF-Type" s!"{what} is {describe b}, not a value"
+
+def isFoldable : Binding → Bool
+  | .comptime .. | .type _ | .func _ => true
+  | .pack es => es.all isFoldable
+  | _ => false
+
+/-- The positions of `rest` after a line. -/
+def scopeAfter (c : Context) (rest : List Decl) : Frame := { c.frame with scope := blockScope c.frame.scope rest }
+
+/-- Saved per-function translation state, around the translation of another function. -/
+structure FnState where
+  next : VarId
+  nodes : Array Node
+  state : VarId
+  types : _root_.Std.HashMap VarId Ty
+  moved : List Nat
+
+def saveFn : L FnState := do
+  let s ← get
+  pure { next := s.next, nodes := s.nodes, state := s.state, types := s.types, moved := s.moved }
+
+def restoreFn (f : FnState) : L Unit :=
+  modify fun s => { s with next := f.next, nodes := f.nodes, state := f.state, types := f.types, moved := f.moved }
+
+/-- A region over `environment`: it takes every runtime value in scope as an argument, so it is closed (`[RV-Scope]`), and the names keep their meaning inside it. -/
+def withRegion (environment : Env) (body : Env → L (List VarId)) : L Region := do
+  let saved ← get
+  let vars := (Env.vars environment)
+  let types ← vars.mapM tyOf
+  let fresh ← types.mapM freshTy
+  let stArg ← freshTy .state
+  modify fun s => { s with nodes := #[], state := stArg }
+  let results ← body (Env.replaceVars environment fresh)
+  let inner ← get
+  set { inner with nodes := saved.nodes, state := saved.state }
+  pure (.mk (fresh.zip types ++ [(stArg, .state)]) inner.nodes.toList results)
+
+/-- A γ node over `environment` on `predicate`; returns its value outputs.
+Each branch starts from the moves made before it, and after the γ a binding is moved if any branch moved it (`[V-Move]`). -/
+def emitGamma (environment : Env) (predicate : VarId) (cases : List Int)
+    (branches : List (Env → L (List VarId))) (outTys : List Ty) : L (List VarId) := do
+  let before := (← get).moved
+  let mut registers : Array Region := #[]
+  let mut after : List Nat := before
+  for b in branches do
+    modify fun s => { s with moved := before }
+    registers := registers.push (← withRegion environment b)
+    after := after ++ ((← get).moved.filter (!after.contains ·))
+  modify fun s => { s with moved := after }
+  let outputs ← outTys.mapM freshTy
+  let stOut ← freshTy .state
+  let inputs := (Env.vars environment) ++ [(← get).state]
+  emit (.gamma predicate cases inputs registers.toList (outputs.zip outTys ++ [(stOut, .state)]))
+  modify fun s => { s with state := stOut }
+  pure outputs
+
+/-- A θ node whose loop variables are the runtime values in `environment`; returns their final values. -/
+def emitTheta (environment : Env) (body : Env → L (List VarId)) : L (List VarId) := do
+  let r ← withRegion environment body
+  let vars := (Env.vars environment)
+  let types ← vars.mapM tyOf
+  let outputs ← types.mapM freshTy
+  let stOut ← freshTy .state
+  emit (.theta (vars ++ [(← get).state]) r (outputs.zip types ++ [(stOut, .state)]))
+  modify fun s => { s with state := stOut }
+  pure outputs
+
+def Cont.exit? (k : Cont) (id : Nat) : Option Exit := k.exits.find? (·.id == id)
+
+/-- Pure primitives fold when every operand is known: the reference interpreter's own `[IR-Exec]` computes the result. -/
+def foldable (operation : Opcode) : Bool :=
+  match operation.cls with
+  | .intBinary | .intUnary | .compare | .overflow | .conversion | .floatBinary | .floatUnary
+  | .floatCompare | .select => operation != .ptrToInt
+  | .aggregate => true
+  | _ => false
+
+/-- **[V-Move]** A moved binding may not be read again on any path after the move. -/
+def checkLive (it : Item) : L Unit := do
+  if (← get).moved.contains it.id then
+    lfail "V-Move" s!"`{it.name}` was moved by compiler.move, and is read on a path after the move"
+
+/-- The aggregate definitions, every field elaborated, for a module. -/
+def aggDefsOf (s : LState) (modifiers : List (Nat × String)) : Check (List AggDef) :=
+  s.aggs.toList.zipIdx.mapM fun (a, i) => do
+    let some fields := a.fields | fail "WF-Ty" s!"the fields of `{a.name}` were never elaborated"
+    let types ← fields.mapM fun (_, t) => match (erase t).run s with
+      | .ok (ty, _) => pure ty
+      | .error d => .error d
+    let mods := modifiers.filter (·.1 == i) |>.map (·.2)
+    pure { name := a.name, fields := types, packed := mods.contains "compiler.types.packed",
+           union := mods.contains "compiler.types.union" }
+
+/-- What one parameter of a call receives. -/
+structure ParamArg where
+  name : Name
+  binding : Binding
+  specification : ParameterSpecification
+
+mutual
+
+-- ### Names and types inside a body
+
+/-- **[R-Value] What a path names.**
+A single name is looked up innermost first among the bindings in the frame's view, including the parameters (`[R-Param]`); then among the namespaces and local declarations; then in `std`, whose constants are `[STD-Const]` and whose types are `[STD-Types]`.
+`nothing` is the value of `void`, `none` here. -/
+partial def resolveValue (c : Context) (environment : Env) (p : Path) : L (Option Binding) := do
+  if let [n] := p.segs then
+    if let some it := c.envFind environment n then
+      checkLive it
+      return if it.b matches .nothing then none else some it.b
+  match ← lift (c.table.resolveFollow? c.frame.scope p) with
+  | some e => entryBinding c e
+  | none =>
+    match Std.constants.lookup (toString p) with
+    | some (.bool b) => pure (some (.comptime (.int 1 (if b then 1 else 0)) .u1))
+    | some .nothing => pure none
+    | some .null => pure (some (.comptime .null (.pointer .u8)))
+    | some (.ordering o) => pure (some (.comptime (.int 8 (immediateOfOrdering o).toNat) .u8))
+    | none =>
+      match stdType (toString p) with
+      | some t => pure (some (.type t))
+      | none => lfail "R-Unqual" s!"nothing named `{p}` is bound here; a value is read only after the line that binds it (WF-Order)"
+
+partial def needBinding (c : Context) (environment : Env) (p : Path) : L Binding := do
+  match ← resolveValue c environment p with
+  | some b => pure b
+  | none => lfail "WF-Void" s!"`{p}` is `nothing`, which has no value to pass"
+
+/-- What a declaration of the table is, used by name. -/
+partial def entryBinding (c : Context) (e : Entry) : L (Option Binding) := do
+  let d := e.declaration
+  if c.table.isFunction e then return some (.func e)
+  if d.ty.isMarker "namespace" then
+    lfail "R-Value" s!"`{".".intercalate e.path}` is a namespace, not a value"
+  match d.value with
+  | some (.block _) =>
+    if d.ty.isMarker "type" then return some (.type (.agg (← aggIndex (.declared e.path) (".".intercalate e.path))))
+    foldEntry c e
+  | some (.type t) => return some (.type (← elabType (ctxAt c e.scope) [] t))
+  | some (.constant l) =>
+    let ty ← elabType (ctxAt c e.scope) [] d.ty
+    return some (.comptime (← constOf ty l) ty)
+  | some (.call ..) => foldEntry c e
+  | some (.path _) => foldEntry c e
+  | none => lfail "R-Value" s!"`{".".intercalate e.path}` is a valueless binding: a field or a prototype"
+
+/-- A context for elaborating a declaration of the table, at compile time. -/
+partial def ctxAt (c : Context) (scope : FullPath) : Context :=
+  { table := c.table, frame := { scope, view := 0, exit := 0, result := .void, stage := .comptime } }
+
+/-- **[TF-Resolve] A type position names a type.**
+A name in a type position resolves, by `[R-Value]`, to a type: a `std` type, a declared aggregate, a binding whose value is a type former's result (`u8_pointer : type = compiler.types.pointer(std.u8)`), a deduced type, or another name for one of these.
+A function type written in place is a function type. -/
+partial def elabType (c : Context) (environment : Env) (t : TypeExpr) : L STy := do
+  match t with
+  | .deduce => lfail "D-Deduce" "this position needs its type written"
+  | .function ps r =>
+    let params ← ps.mapM fun
+      | .typed _ ty _ _ => elabType c environment ty
+      | .deduced n => lfail "C-Specialize" s!"a function type with the deduced parameter `{n}` is generic, so it is not one type"
+    let result ← match r with
+      | none => pure .void
+      | some .deduce => lfail "D-Return" "a function type whose result is `_` is generic, so it is not one type"
+      | some rt => elabType c environment rt
+    pure (.function params result)
+  | .path p =>
+    match ← resolveValue c environment p with
+    | some (.type ty) => pure ty
+    | some (.func _) => lfail "TF-Name" s!"`{p}` is a function, not a type; its type is the type it was declared with"
+    | _ => lfail "TF-Resolve" s!"`{p}` is not a type"
+
+/-- The fields of aggregate `i`, elaborated where it is declared. -/
+partial def aggFields (c : Context) (i : Nat) : L (List (Name × STy)) := do
+  let some a := (← get).aggs[i]? | lfail "WF-Ty" s!"no aggregate {i}"
+  if let some fs := a.fields then return fs
+  match a.key with
+  | .array e n => discard <| erase (.array e n); aggFields c i
+  | .declared path =>
+    let some e := c.table.find? path | lfail "WF-Ty" s!"no aggregate `{".".intercalate path}`"
+    let some (.block fields) := e.declaration.value | lfail "WF-Val" "unreachable"
+    -- Reserve the field list first, so a field that is a pointer back to this type elaborates; a field that is this type by value is a cycle the layout reports.
+    let fs ← fields.mapM fun f => do
+      if f.value.isSome then
+        lfail "WF-Val" s!"field `{f.name}` of `{".".intercalate path}` is a valueless binding"
+      pure (f.name, ← elabType (ctxAt c e.scope) [] f.ty)
+    modify fun s => { s with aggs := s.aggs.modify i fun a => { a with fields := some fs } }
+    pure fs
+
+/-- A field path such as `vec2.x`: its aggregate, its position and its type. -/
+partial def fieldOf (c : Context) (environment : Env) (p : Path) : L (Nat × Nat × STy) := do
+  let segs := p.segs
+  let some field := segs.getLast? | lfail "R-Qual" "empty field path"
+  match ← elabType c environment (.path ⟨segs.dropLast⟩) with
+  | .agg i =>
+    let fs ← aggFields c i
+    match fs.findIdx? (·.1 == field) with
+    | some k => pure (i, k, fs[k]!.2)
+    | none => lfail "R-Qual" s!"`{".".intercalate segs.dropLast}` has no field `{field}`"
+  | _ => lfail "TF-Name" s!"`{p}` is not a field of an aggregate"
+
+/-- Every declared aggregate's fields, and every array's, elaborated. -/
+partial def finishTypes (c : Context) : L Unit := do
+  let mut i := 0
+  while i < (← get).aggs.size do
+    discard <| aggFields c i
+    for (_, t) in ← aggFields c i do discard <| erase t
+    i := i + 1
+
+/-- Type modifiers of the table, as `(aggregate, modifier)` pairs (`[M-Flag]`). -/
+partial def aggModifiers (c : Context) : L (List (Nat × String)) := do
+  let mut out := []
+  for m in c.table.modifiers do
+    if let some (.call f [target]) := m.declaration.value then
+      let fname := toString f
+      if Std.typeModifiers.contains fname then
+        match ← elabType (ctxAt c m.scope) [] (.path target) with
+        | .agg i => out := (i, fname) :: out
+        | _ => lfail "M-Flag" s!"`{fname}` modifies an aggregate type"
+  pure out
+
+/-- The flags the modifiers give a function's type: `never_comptime`, and `always_inline` (`[M-Flag]`). -/
+partial def fnFlags (c : Context) (e : Entry) : List String := Id.run do
+  let .path p := e.declaration.ty | return []
+  let some te := c.table.resolve? e.scope p | return []
+  let mut out := []
+  for m in c.table.modifiers do
+    if let some (.call f [target]) := m.declaration.value then
+      if let some te' := c.table.resolve? m.scope target then
+        if te'.path == te.path then out := toString f :: out
+  return out
+
+/-- The module as it stands: every aggregate, every static, every function lowered so far (a function still being lowered has no body yet). -/
+partial def snapshot (c : Context) : L Module := do
+  finishTypes c
+  let mods ← aggModifiers c
+  let s ← get
+  let types ← lift (aggDefsOf s mods)
+  let strTypes := s.strings.toList.map fun bs => ({ name := "string", fields := bs.map fun _ => Ty.u8 } : AggDef)
+  let globals := s.strings.toList.zipIdx.map fun (bs, i) =>
+    ({ name := s!"string.{i}", ty := .agg (types.length + i), init := bs, readOnly := true } : Global)
+  let functions := s.functions.toList.map fun f =>
+    match f.body with
+    | .done r => { f.header with body := some r }
+    | _ => f.header
+  pure { types := types ++ strTypes, globals, functions := functions }
+
+-- ### Instances and compile-time evaluation
+
+/-- The instance of `e` with these parameter bindings, registered if new (`[C-Specialize]`).
+Instances are memoized on the function, the stage and the bindings of every parameter that is not a runtime parameter. -/
+partial def instanceOf (_ : Context) (e : Entry) (stage : Stage) (params : List (Name × ParameterSpecification))
+    (result : STy) : L Nat := do
+  let key := keyText params
+  let suffix := (if key.isEmpty then "" else "<" ++ key ++ ">") ++
+    (if stage == .interpreted then " (comptime)" else "")
+  let name := ".".intercalate (e.path.filter (!·.startsWith " ")) ++ suffix
+  let s ← get
+  match s.functions.findIdx? (·.name == name) with
+  | some i => pure i
+  | none =>
+    let runtimeTys := flatRuntime params
+    let ps ← runtimeTys.mapM erase
+    let r ← if result == .void then pure .void else erase result
+    let isProto := !(e.declaration.value matches some (.block _))
+    let info : FnInfo :=
+      { entry := e, stage := stage, params := params, result := result, name := name,
+        header := { name := name, params := ps, result := r },
+        body := if isProto then .proto else .pending }
+    modify fun s => { s with functions := s.functions.push info }
+    pure (← get).functions.size.pred
+where
+  flatRuntime (ps : List (Name × ParameterSpecification)) : List STy :=
+    ps.flatMap fun (_, s) => specificationRuntime s
+  specificationRuntime : ParameterSpecification → List STy
+    | .runtime t => [t]
+    | .fixed _ => []
+    | .pack es => es.flatMap specificationRuntime
+  keyText (ps : List (Name × ParameterSpecification)) : String :=
+    ", ".intercalate (ps.filterMap fun (n, s) => (specificationKey s).map (n ++ "=" ++ ·))
+  specificationKey : ParameterSpecification → Option String
+    | .runtime _ => none
+    | .fixed b => some (bindingKey b)
+    | .pack es => some ("(" ++ ", ".intercalate (es.map fun s => (specificationKey s).getD "_") ++ ")")
+  bindingKey : Binding → String
+    | .type t => tyKey t
+    | .comptime v _ => v.render
+    | .func e => ".".intercalate e.path
+    | _ => "?"
+  tyKey : STy → String
+    | .int w s => s!"{if s then "i" else "u"}{w}"
+    | .float .f32 => "f32" | .float .f64 => "f64"
+    | .void => "void"
+    | .pointer t => s!"ptr({tyKey t})"
+    | .fnptr ps r => s!"fnptr({", ".intercalate (ps.map tyKey)} -> {tyKey r})"
+    | .agg i => s!"agg{i}"
+    | .array t n => s!"array({tyKey t}, {n})"
+    | .function ps r => s!"({", ".intercalate (ps.map tyKey)}) -> {tyKey r}"
+    | .type => "type" | .block => "block" | .pack => "pack" | .label => "label"
+
+/-- Lower every instance not yet lowered. -/
+partial def drain (c : Context) : L Unit := do
+  let mut i := 0
+  while i < (← get).functions.size do
+    if (← get).functions[i]!.body matches .pending then lowerInstance c i
+    i := i + 1
+
+/-- **[X-Function] A function instance becomes a function of the module.**
+Its region takes its runtime parameters and the state and yields its result and the state; the parameters it is specialized on are bound to their values. -/
+partial def lowerInstance (c0 : Context) (i : Nat) : L Unit := do
+  let info := (← get).functions[i]!
+  let some (.block body) := info.entry.declaration.value | pure ()
+  if usesMachineTier body then
+    modify fun s => { s with functions := s.functions.modify i fun f => { f with body := .machine } }
+    return
+  modify fun s => { s with functions := s.functions.modify i fun f => { f with body := .lowering } }
+  let saved ← saveFn
+  modify fun s => { s with next := 0, nodes := #[], types := {}, moved := [] }
+  let view ← freshId
+  let exitId ← freshId
+  let frame : Frame := { scope := info.entry.path, view, exit := exitId, result := info.result, stage := info.stage }
+  let c : Context := { c0 with frame, splicing := [], flatten := false }
+  let mut environment : Env := []
+  let mut argVars : Array (VarId × Ty) := #[]
+  for (n, specification) in info.params do
+    let (b, values) ← bindSpecification specification
+    argVars := argVars ++ values
+    environment ← c.bind environment n b
+  let state ← freshTy .state
+  modify fun s => { s with state }
+  let resultTys ← if info.result == .void then pure [] else pure [← erase info.result]
+  let exitK : Env → Option Binding → L (List VarId) := fun _ v => do
+      match v with
+      | none =>
+        unless info.result == .void do
+          lfail "D-Return" s!"`{info.name}` returns a {info.result}, but this return gives nothing"
+        finish []
+      | some b =>
+        checkBinding c b info.result "the returned value"
+        finish [← runtimeOperand c b "the returned value"]
+  let exit : Exit :=
+    { id := exitId, result := info.result, runtime := info.stage == .runtime, splice := false,
+      k := exitK }
+  let k : Cont :=
+    { resultTys := resultTys, tailOk := true, exits := [exit],
+      fall := fun _ _ => lfail "WF-Term" "a function body ends with compiler.return, not compiler.block_result" }
+  let results ← translateDecls c environment body k
+  let s ← get
+  let region := Region.mk (argVars.toList ++ [(state, .state)]) s.nodes.toList results
+  restoreFn saved
+  modify fun s => { s with functions := s.functions.modify i fun f => { f with body := .done region } }
+where
+  bindSpecification : ParameterSpecification → L (Binding × Array (VarId × Ty))
+    | .runtime t => do
+      let ty ← erase t
+      let v ← freshTy ty
+      pure (.value v t, #[(v, ty)])
+    | .fixed b => pure (b, #[])
+    | .pack es => do
+      let mut bs : Array Binding := #[]
+      let mut values : Array (VarId × Ty) := #[]
+      for e in es do
+        let (b, v) ← bindSpecification e
+        bs := bs.push b
+        values := values ++ v
+      pure (.pack bs.toList, values)
+
+/-- **[C-Call] A call whose arguments are all known folds.**
+Its value is what running it gives: the instance of the callee for the interpreter is lowered, with everything it reaches, and run by `[IR-Run]` from the initial memory (`[C-Interpret]`).
+A call that would need the outside world — a prototype — cannot fold, and neither can one that traps, does something undefined, or runs out of steps (`[IL-Steps]`); each is a compile-time error. -/
+partial def foldCall (c : Context) (e : Entry) (params : List (Name × ParameterSpecification)) (arguments : List CVal)
+    (result : STy) : L (Option Binding) := do
+  let i ← instanceOf c e .interpreted params result
+  drain c
+  let m ← snapshot c
+  let name := ".".intercalate e.path
+  match (Doir.run m i (arguments.map (CVal.toValue m)) 1000000 (fun _ _ => none)).1 with
+  | .returned none => pure none
+  | .returned (some v) =>
+    match CVal.ofValue m v with
+    | some cv => pure (some (.comptime cv result))
+    | none => lfail "C-ToRuntime" s!"`{name}` returned a pointer into memory its compile-time run allocated"
+  | .trapped t => lfail "C-Call" s!"`{name}` trapped ({t.name}) when run at compile time"
+  | .undefined r => lfail "C-Call" s!"`{name}` did something undefined when run at compile time: {r}"
+  | .outOfFuel => lfail "IL-Steps" s!"`{name}` did not finish within the compile-time step limit"
+  | .deadlocked => lfail "C-Call" s!"`{name}` deadlocked when run at compile time"
+  | .stuck r =>
+    if (← get).functions.any (fun f => f.body matches .lowering && (r.splitOn s!"`{f.name}`").length > 1) then
+      lfail "Q-Cycle" s!"computing `{name}` at compile time needs a function whose own lowering needs it: {r}"
+    else
+      lfail "C-Call" s!"`{name}` cannot run at compile time: {r}; give it a runtime argument or mark its type never_comptime"
+
+/-- A namespace-level line used by name: computed at compile time, once (`[C-Call]`). -/
+partial def foldEntry (c : Context) (e : Entry) : L (Option Binding) := do
+  if let some (_, b) := (← get).folded.find? (·.1 == e.path) then return b
+  if (← get).folding.contains e.path then
+    lfail "Q-Cycle" s!"computing `{".".intercalate e.path}` needs its own value"
+  modify fun s => { s with folding := e.path :: s.folding }
+  let saved ← saveFn
+  modify fun s => { s with nodes := #[], yielded := none }
+  let view ← freshId
+  let exitId ← freshId
+  let c' : Context := { c with frame := { scope := e.scope, view, exit := exitId, result := .void, stage := .comptime } }
+  let d := e.declaration
+  let probe := Decl.mk .default d.name d.ty d.value
+  let yielded : Path := if d.name == "_" then ⟨["nothing"]⟩ else ⟨[d.name]⟩
+  let yieldLine := Decl.mk .default "_" .deduce (some (.call ⟨["compiler", "block_result"]⟩ [yielded]))
+  let record : Env → Option Binding → L (List VarId) := fun _ v => do
+    modify fun s => { s with yielded := some v }
+    pure []
+  let k : Cont := { resultTys := [], tailOk := false, exits := [], fall := record }
+  match d.value with
+  | some (.block body) =>
+    if d.ty.isMarker "block" then discard <| translateDecls c' [] [probe, yieldLine] k
+    else
+      let fr := { c'.frame with scope := e.path ++ [" value"] }
+      discard <| runBlock c' [] probe body fr [yieldLine] k
+  | _ => discard <| translateDecls c' [] [probe, yieldLine] k
+  let emitted := (← get).nodes
+  let some b := (← get).yielded | lfail "C-Call" "unreachable"
+  restoreFn saved
+  unless emitted.isEmpty do
+    lfail "C-Call" s!"`{".".intercalate e.path}` is computed when the program runs, but a namespace-level declaration is known at compile time"
+  modify fun s => { s with folding := s.folding.erase e.path, folded := (e.path, b) :: s.folded }
+  pure b
+
+-- ### Calls
+
+/-- Check a binding against the type a position expects. -/
+partial def checkBinding (_c : Context) (b : Binding) (want : STy) (what : String) : L Unit := do
+  if b matches .quoted .. then
+    unless want == .block do
+      lfail "B-Inline" s!"{what} is a block, which is spliced where a call takes it; it is not a value"
+  match bindingType b with
+  | some t => unless t == want do lfail "WF-Type" s!"{what} has type {t}, where {want} is expected"
+  | none => lfail "WF-Type" s!"{what} is {describe b}, where a {want} is expected"
+
+/-- Bind a call's result to its destination, checking the declared type.
+A destination named `_` with type `_` takes whatever the call yields. -/
+partial def bindResult (c : Context) (environment : Env) (d : Decl) (v : Option Binding) : L Env := do
+  if d.ty == .deduce then
+    match v with
+    | some b => c.bind environment d.name b
+    | none => c.bind environment d.name .nothing
+  else
+    let want ← elabType c environment d.ty
+    match v with
+    | none =>
+      unless want == .void do lfail "D-Return" s!"`{d.name}` is a {want}, but its value is nothing"
+      pure environment
+    | some b =>
+      if want == .void then
+        lfail "WF-Type" s!"`{d.name}` is void, but it is given {describe b}"
+      checkBinding c b want s!"the value of `{d.name}`"
+      c.bind environment d.name b
+
+/-- **[D-Deduce] Bidirectional deduction**, **[F-Default]**, **[F-Pack]**.
+
+A call writes its arguments for the parameters that are not deduced, in order.
+A deduced parameter `T` is solved from the type of an argument whose parameter is declared `T`, or else from the destination's declared type when the result is `T` (`[D-Return]`: a `-> _` result is a hidden deduced parameter).
+A parameter still unsolved is read off the leading assertions of the body (`[D-Assert]`).
+A trailing `pack` parameter takes the remaining arguments, and a pack passed last spreads into them (`[F-Forward]`); omitted trailing arguments take their defaults.
+
+A parameter is a runtime parameter when its type is a value type and it is not marked `comptime` (`[C-RuntimeParam]`); every other parameter is bound at compile time and keys the instance (`[C-Specialize]`). -/
+partial def prepareCall (c : Context) (environment : Env) (e : Entry) (arguments : List Path) (dest : Option STy) :
+    L (List ParamArg × STy) := do
+  let fname := ".".intercalate e.path
+  let some (ps, r, sc) := c.table.fnType? e.scope e.declaration.ty | lfail "IR-Call" s!"`{fname}` is not a function"
+  let deduced := ps.filterMap fun | .deduced n => some n | _ => none
+  let deduced := if r matches some .deduce then deduced ++ [" result"] else deduced
+  let written := ps.filter fun | .deduced _ => false | _ => true
+  let isPack : Param → Bool := fun | .typed _ (.path ⟨["pack"]⟩) _ _ => true | _ => false
+  let hasPack := written.getLast?.any isPack
+  let mut argBs : Array Binding := #[]
+  for a in arguments do argBs := argBs.push (← needBinding c environment a)
+  -- [F-Forward] a pack passed last to a pack parameter spreads.
+  if hasPack then
+    if let some (.pack es) := argBs.back? then
+      if argBs.size ≥ written.length then argBs := argBs.pop ++ es.toArray
+  let fixed := if hasPack then written.dropLast else written
+  if argBs.size > fixed.length && !hasPack then
+    lfail "F-Default" s!"`{fname}` takes {fixed.length} arguments, but this call passes {argBs.size}"
+  let mut solved : List (Name × STy) := []
+  -- Forward: from the arguments of parameters declared with a bare deduced name.
+  for (p, b) in fixed.zip argBs.toList do
+    if let .typed _ (.path ⟨[tn]⟩) _ _ := p then
+      if deduced.contains tn then
+        let some t := bindingType b | lfail "D-Deduce" s!"the argument for `{p.name}` has no type"
+        match solved.lookup tn with
+        | some t' => unless t == t' do lfail "D-Deduce" s!"`{tn}` is deduced as both {t'} and {t}"
+        | none => solved := (tn, t) :: solved
+  -- Backward: from the destination's type.
+  let resultName? : Option Name := match r with
+    | some .deduce => some " result"
+    | some (.path ⟨[tn]⟩) => if deduced.contains tn then some tn else none
+    | _ => none
+  if let some rn := resultName? then
+    if (solved.lookup rn).isNone then
+      if let some t := dest then solved := (rn, t) :: solved
+  -- [D-Assert] the leading assertions of the body.
+  if deduced.any (fun n => (solved.lookup n).isNone) then
+    if let some (.block body) := e.declaration.value then
+      solved ← deduceFromAssertions c e body solved
+  for n in deduced do
+    if (solved.lookup n).isNone && n != " result" then
+      lfail "D-Deduce" s!"nothing at this call solves `{n}`, a deduced parameter of `{fname}`"
+  let some _ := (if r matches some .deduce then solved.lookup " result" else some .void)
+    | lfail "D-Deduce" s!"`{fname}` deduces its result from the destination, so the destination names its type"
+  let tyEnv ← solved.foldlM (fun environment (n, t) => bindIn 0 environment n (.type t)) []
+  let cAt : Context := { ctxAt c sc with frame := { (ctxAt c sc).frame with view := 0 } }
+  let mut out : Array ParamArg := #[]
+  for n in ps.filterMap (fun | .deduced n => some n | _ => none) do
+    out := out.push { name := n, binding := .type (solved.lookup n).get!, specification := .fixed (.type (solved.lookup n).get!) }
+  let mut index := 0
+  for p in fixed do
+    let .typed pn pty dflt isCt := p | continue
+    let b ← match argBs[index]? with
+      | some b => pure b
+      | none =>
+        match dflt with
+        | some l =>
+          let t ← elabType cAt tyEnv pty
+          pure (.comptime (← constOf t l) t)
+        | none => lfail "F-Default" s!"`{fname}` needs an argument for `{pn}`"
+    index := index + 1
+    out := out.push (← paramArg cAt tyEnv pn pty isCt b)
+  if hasPack then
+    let some (.typed pn _ _ _) := written.getLast? | lfail "F-Pack" "unreachable"
+    let rest := argBs.toList.drop fixed.length
+    let specifications := rest.map fun b => match b with
+      | .value _ t => ParameterSpecification.runtime t
+      | b => .fixed b
+    out := out.push { name := pn, binding := .pack rest, specification := .pack specifications }
+  let result ← match r with
+    | none => pure .void
+    | some .deduce => pure (solved.lookup " result").get!
+    | some rt => elabType cAt tyEnv rt
+  return (out.toList, result)
+
+/-- Check one argument against its parameter and say how the parameter is bound. -/
+partial def paramArg (cAt : Context) (tyEnv : Env) (pn : Name) (pty : TypeExpr) (isCt : Bool) (b : Binding) :
+    L ParamArg := do
+  match pty with
+  | .function .. =>
+    let .func _ := b | lfail "WF-Type" s!"`{pn}` takes a function, but it is given {describe b}"
+    pure { name := pn, binding := b, specification := .fixed b }
+  | _ =>
+    let want ← elabType cAt tyEnv pty
+    match want with
+    | .block =>
+      let .quoted .. := b | lfail "WF-Type" s!"`{pn}` takes a block, but it is given {describe b}"
+      pure { name := pn, binding := b, specification := .fixed b }
+    | .type =>
+      let .type _ := b | lfail "WF-Type" s!"`{pn}` takes a type, but it is given {describe b}"
+      pure { name := pn, binding := b, specification := .fixed b }
+    | .function .. =>
+      let .func _ := b | lfail "WF-Type" s!"`{pn}` takes a function, but it is given {describe b}"
+      pure { name := pn, binding := b, specification := .fixed b }
+    | want =>
+      checkBinding cAt b want s!"the argument for `{pn}`"
+      if isCt then
+        let .comptime .. := b
+          | lfail "C-Comptime" s!"`{pn}` is a comptime parameter, so its argument is known at compile time"
+        pure { name := pn, binding := b, specification := .fixed b }
+      else pure { name := pn, binding := b, specification := .runtime want }
+
+/-- **[D-Assert] A leading assertion solves a constructed parameter type.**
+The body's opening run of `compiler.diagnostics.assert(compiler.types.is_same_type(P, X), message)` lines, with the type bindings, conditions and messages they name, is read as a set of equations: when `P` is solved and `X` is `compiler.types.pointer(T)` or `compiler.types.array(T, n)` of an unsolved `T`, `T` is what `P` was built from. -/
+partial def deduceFromAssertions (_c : Context) (e : Entry) (body : List Decl) (solved : List (Name × STy)) :
+    L (List (Name × STy)) := do
+  let mut formers : List (Name × String × Path) := []
+  let mut conds : List (Name × Path × Path) := []
+  let mut solved := solved
+  for d in body do
+    match d.value with
+    | some (.call f arguments) =>
+      match toString f, arguments with
+      | "compiler.types.pointer", [t] => formers := (d.name, "pointer", t) :: formers
+      | "compiler.types.array", [t, _] => formers := (d.name, "array", t) :: formers
+      | "compiler.types.is_same_type", [a, b] => conds := (d.name, a, b) :: conds
+      | "compiler.diagnostics.assert", [cp, _] =>
+        if let some (_, a, b) := conds.find? (·.1 == toString cp) then
+          solved := solveEq formers solved a b
+          solved := solveEq formers solved b a
+      | _, _ => break
+    | some (.constant _) => pure ()
+    | _ => break
+  let _ := e
+  pure solved
+where
+  solveEq (formers : List (Name × String × Path)) (solved : List (Name × STy)) (p x : Path) :
+      List (Name × STy) := Id.run do
+    let some pt := lookupTy solved formers p | return solved
+    let some (_, kind, inner) := formers.find? (·.1 == toString x) | return solved
+    let elem := match kind, pt with
+      | "pointer", .pointer t => some t
+      | "array", .array t _ => some t
+      | _, _ => none
+    let some t := elem | return solved
+    let n := toString inner
+    if (solved.lookup n).isNone && !(formers.any (·.1 == n)) then return (n, t) :: solved
+    -- A constructor applied to a constructor solves recursively.
+    if let some (_, kind2, inner2) := formers.find? (·.1 == n) then
+      let elem2 := match kind2, t with
+        | "pointer", .pointer t2 => some t2
+        | "array", .array t2 _ => some t2
+        | _, _ => none
+      if let some t2 := elem2 then
+        if (solved.lookup (toString inner2)).isNone then return (toString inner2, t2) :: solved
+    return solved
+  lookupTy (solved : List (Name × STy)) (_formers : List (Name × String × Path)) (p : Path) : Option STy :=
+    match p.segs with
+    | [n] => solved.lookup n
+    | _ => none
+
+/-- **[X-Call] A call becomes a node, a fold, or a splice.**
+
+A call to a function of the program is inlined when it passes a block (`[B-Inline]`), when it returns something that exists only at compile time, when the function's type is marked `always_inline`, or when written `compiler.calls.inline(f, …)` (`[C-Inline]`).
+Otherwise it folds when everything it is given is known (`[C-Call]`), unless the function's type is marked `never_comptime`; otherwise it is emitted as a call to the instance its compile-time parameters select (`[C-Specialize]`), its runtime arguments runtime values (`[WF-ToRuntime]`), or, written `compiler.calls.tail(f, …)`, a tail call that ends the function (`[B-Tail]`).
+A call to a prototype is always emitted (`[I-Extern]`). -/
+partial def callFunction (c : Context) (environment : Env) (d : Decl) (m : CallModifier) (e : Entry)
+    (arguments : List Path) (rest : List Decl) (k : Cont) (forceInline : Bool := false)
+    (flatten : Bool := false) : L (List VarId) := do
+  let fname := ".".intercalate e.path
+  let dest ← if d.ty == .deduce then pure none else some <$> elabType c environment d.ty
+  let (pas, result) ← prepareCall c environment e arguments dest
+  let flags := fnFlags c e
+  let hasBody := e.declaration.value matches some (.block _)
+  let compileTimeOnly := result.alwaysComptime || pas.any fun pa => pa.binding matches .quoted ..
+  let inl := forceInline || compileTimeOnly || flags.contains "compiler.calls.always_inline" ||
+    (c.flatten && hasBody && !c.splicing.contains e.path)
+  if inl then
+    unless hasBody do lfail "C-Inline" s!"`{fname}` is a prototype, so it has no body to splice"
+    return ← inlineCall c environment d e pas result rest k (flatten || c.flatten)
+  let specifications := pas.map fun pa => (pa.name, pa.specification)
+  if hasBody && c.frame.stage != .interpreted && m != .tail &&
+      !flags.contains "compiler.stages.never_comptime" && pas.all (fun pa => isFoldable pa.binding) then
+    let argVals := pas.flatMap fun pa => cvals pa.specification pa.binding
+    let v ← foldCall c e specifications argVals result
+    return ← translateDecls c (← bindResult c environment d v) rest k
+  if c.frame.stage == .comptime then
+    lfail "C-Call" s!"the call to `{fname}` is computed when the program runs, but this line must be known at compile time"
+  if !hasBody && specifications.any (fun (_, s) => !(s matches .runtime _)) then
+    lfail "I-Extern" s!"`{fname}` is a prototype, so every parameter is a runtime parameter"
+  let stage := if c.frame.stage == .interpreted then Stage.interpreted else .runtime
+  let functionIndex ← instanceOf c e stage specifications result
+  let mut values : Array VarId := #[]
+  for pa in pas do values := values ++ (← operands c pa.specification pa.binding s!"the argument for `{pa.name}` of `{fname}`")
+  let some info := (← get).functions[functionIndex]? | lfail "IR-Call" "no instance"
+  if m == .tail then
+    unless k.tailOk do
+      if let some ex := k.exit? c.frame.exit then
+        if ex.splice then
+          -- In an inlined function a tail call ends the splice with the call's value.
+          let out ← emitNode .call .void values.toList [functionIndex] (if info.header.result == .void then none else some info.header.result)
+          return ← ex.k environment (out.map fun v => .value v result)
+      lfail "B-Tail" "a tail call ends its function, so it cannot be inside a loop or a block whose value is used"
+    unless result == c.frame.result do
+      lfail "B-Tail" s!"a tail call returns the caller's type: `{fname}` returns {result}, the caller {c.frame.result}"
+    let outputs ← (if info.header.result == .void then [] else [info.header.result]).mapM freshTy
+    let stOut ← freshTy .state
+    emit (.simple .tailCall .void (values.toList ++ [(← get).state]) [functionIndex] (outputs ++ [stOut]))
+    return outputs ++ [stOut]
+  let out ← emitNode .call .void values.toList [functionIndex] (if info.header.result == .void then none else some info.header.result)
+  translateDecls c (← bindResult c environment d (out.map fun v => .value v result)) rest k
+where
+  cvals : ParameterSpecification → Binding → List CVal
+    | .runtime _, .comptime v _ => [v]
+    | .pack ss, .pack bs => (ss.zip bs).flatMap fun (s, b) => cvals s b
+    | _, _ => []
+
+/-- The runtime operands a parameter binding passes. -/
+partial def operands (c : Context) (specification : ParameterSpecification) (b : Binding) (what : String) : L (List VarId) := do
+  match specification, b with
+  | .runtime _, b => pure [← runtimeOperand c b what]
+  | .pack ss, .pack bs =>
+    let mut out := []
+    for (s, b) in ss.zip bs do out := out ++ (← operands c s b what)
+    pure out
+  | _, _ => pure []
+
+/-- **[C-Inline] Inlining splices the body.**
+The callee's body runs in the caller's region as a fresh scope with its own view of names, its parameters bound to what the call passes — with their stage unchanged, so a known argument stays known inside — and its own exit: its `compiler.return` ends the splice, whose value is the call's.
+A block passed in keeps the exit of the code that wrote it, so its `compiler.return` leaves the caller (`[B-Return]`). -/
+partial def inlineCall (c : Context) (environment : Env) (d : Decl) (e : Entry) (pas : List ParamArg) (result : STy)
+    (rest : List Decl) (k : Cont) (flatten : Bool) : L (List VarId) := do
+  let some (.block body) := e.declaration.value | lfail "C-Inline" "no body"
+  if usesMachineTier body then
+    lfail "T-Tier" s!"`{".".intercalate e.path}` is machine-tier code, which is called, never spliced into structured code"
+  let view ← freshId
+  let exitId ← freshId
+  let frame : Frame := { scope := e.path, view, exit := exitId, result, stage := c.frame.stage }
+  let c' : Context := { c with frame, splicing := e.path :: c.splicing, flatten }
+  let outerLen := environment.length
+  let mut env' := environment
+  for pa in pas do env' ← bindIn view env' pa.name pa.binding
+  let exitK : Env → Option Binding → L (List VarId) := fun e2 v => do
+    if let some b := v then checkBinding c b result s!"the value `{".".intercalate e.path}` returns"
+    translateDecls c (← bindResult c (Env.restore e2 outerLen) d v) rest k
+  let exit : Exit := { id := exitId, result := result, runtime := false, splice := true, k := exitK }
+  let k' : Cont :=
+    { resultTys := k.resultTys, tailOk := false, exits := exit :: k.exits,
+      fall := fun _ _ => lfail "WF-Term" "a function body ends with compiler.return, not compiler.block_result" }
+  translateDecls c' env' body k'
+
+/-- **[TF-Construct] Calling an aggregate type builds a value of it**, from one value per field in order (one, for its first field, for a union).
+It is known at compile time when every field is. -/
+partial def construct (c : Context) (environment : Env) (d : Decl) (ty : STy) (arguments : List Path) (rest : List Decl)
+    (k : Cont) : L (List VarId) := do
+  let fieldTys ← match ty with
+    | .agg i => pure ((← aggFields c i).map (·.2))
+    | .array t n => pure (List.replicate n t)
+    | _ => lfail "TF-Construct" s!"a {ty} cannot be called"
+  let isUnion ← match ty with
+    | .agg i => pure ((← aggModifiers c).contains (i, "compiler.types.union"))
+    | _ => pure false
+  let want := if isUnion then fieldTys.take 1 else fieldTys
+  unless arguments.length == want.length do
+    lfail "TF-Construct" s!"constructing a {ty} takes {want.length} values, not {arguments.length}"
+  let bs ← arguments.mapM (needBinding c environment)
+  for (b, t) in bs.zip want do checkBinding c b t "a field value"
+  if bs.all (· matches .comptime ..) && c.frame.stage != .interpreted then
+    let values := bs.filterMap fun | .comptime v _ => some v | _ => none
+    return ← translateDecls c (← bindResult c environment d (some (.comptime (.agg values) ty))) rest k
+  let values ← bs.mapM (runtimeOperand c · "a field value")
+  let v ← emitValue .aggMake (← erase ty) values [] (← erase ty)
+  translateDecls c (← bindResult c environment d (some (.value v ty))) rest k
+
+-- ### Lines and blocks
+
+/-- **[X-Lower] A block becomes nodes of the region it is in.**
+
+Lines are translated in order.
+A constant is known at compile time (`[C-Constant]`); a quoted block is remembered, with where it was written, until a call splices it; a block run in place is spliced at once (`[B-Result]`); a path is another name for a binding (`[A-Bind]`); a call becomes what `[X-Call]` says.
+Local types and functions are names of the table (`[X-Local]`).
+A block must end with a terminator (`[WF-Term]`), and the terminator decides what the region yields. -/
+partial def translateDecls (c : Context) (environment : Env) (ds : List Decl) (k : Cont) : L (List VarId) := do
+  match ds with
+  | [] =>
+    lfail "WF-Term" "a block ends with a terminator: compiler.return, compiler.block_result, a tail call or compiler.unreachable"
+  | d :: rest =>
+    let form ← lift (ofTagged (d.form fun t => (c.table.fnType? c.frame.scope t).isSome))
+    match form, d.value with
+    | .constant, some (.constant l) =>
+      if d.ty == .deduce then lfail "V-Constant" s!"the constant `{d.name}` needs its type written"
+      let ty ← elabType c environment d.ty
+      let v ← constOf ty l
+      translateDecls c (← c.bind environment d.name (.comptime v ty)) rest k
+    | .block, some (.block body) =>
+      let fr := scopeAfter c rest
+      if d.ty.isMarker "block" then translateDecls c (← c.bind environment d.name (.quoted body fr)) rest k
+      else runBlock c environment d body fr rest k
+    | .alias, some (.path p) =>
+      let b ← resolveValue c environment p
+      let environment ← if d.ty.isMarker "alias" then
+          match b with
+          | some b => c.bind environment d.name b
+          | none => pure environment
+        else bindResult c environment d b
+      translateDecls c environment rest k
+    | .call, some (.call f arguments) => translateCall c environment d f arguments rest k
+    -- A type computed in a body may name the body's deduced types, so it runs in place.
+    | .type, some (.call f arguments) => translateCall c environment d f arguments rest k
+    | .type, some (.type te) =>
+      translateDecls c (← c.bind environment d.name (.type (← elabType c environment te))) rest k
+    | .namespace, _ | .type, _ | .function, _ => translateDecls c environment rest k
+    | .valueless, none =>
+      if (c.table.fnType? c.frame.scope d.ty).isSome then translateDecls c environment rest k
+      else lfail "WF-Val" s!"`{d.name}` is a valueless binding, which is a field or a prototype, not a line of a body"
+    | form, _ =>
+      lfail "WF-Val" s!"`{d.name}` is a form #{form.number} declaration, which this position does not allow"
+
+/-- **[B-Result] A block run in place** yields the value of its `compiler.block_result` to the declaration it is bound to; its own names end with it (`[B-Scope]`). -/
+partial def runBlock (c : Context) (environment : Env) (d : Decl) (body : List Decl) (fr : Frame) (rest : List Decl)
+    (k : Cont) : L (List VarId) := do
+  let outerLen := environment.length
+  translateDecls { c with frame := fr } environment body { k with
+    fall := fun e v => do
+      translateDecls c (← bindResult c (Env.restore e outerLen) d v) rest k }
+
+/-- Whether running `ds` can leave through an exit: the exits a `compiler.return` or a tail call here, or in a block a call here splices, can take. -/
+partial def escapes (c : Context) (environment : Env) (ds : List Decl) (fr : Frame) (fuel : Nat := 64) : List Nat := Id.run do
+  if fuel == 0 then return [fr.exit]
+  let mut environment := environment
+  let mut out : List Nat := []
+  for d in ds do
+    match d.value with
+    | some (.call written writtenArguments) =>
+      let (m, f, arguments) := splitTail written writtenArguments
+      if m == .tail || toString f == "compiler.return" || toString f == "compiler.halt" then
+        out := fr.exit :: out
+      for a in arguments do
+        if let [n] := a.segs then
+          if let some { b := .quoted body bf, .. } := c.envFind environment n then
+            out := out ++ escapes { c with frame := bf } environment body bf (fuel - 1)
+    | some (.block body) =>
+      if d.ty.isMarker "block" then
+        environment := { name := d.name, view := c.frame.view, id := 0, b := .quoted body fr } :: environment
+      else if !(d.ty.isMarker "namespace" || d.ty.isMarker "type") then
+        out := out ++ escapes c environment body fr (fuel - 1)
+    | _ => pure ()
+  return out.eraseDups
+
+partial def quotedBlock (c : Context) (environment : Env) (p : Path) : L (List Decl × Frame) := do
+  match p.segs with
+  | [n] =>
+    match c.envFind environment n with
+    | some { b := .quoted body fr, .. } => pure (body, fr)
+    | _ => lfail "B-Inline" s!"`{n}` is not a block binding in scope"
+  | _ => lfail "B-Inline" s!"`{p}` is not a block binding in scope"
+
+/-- The type a control-flow call yields to its destination; `_ : _ = std.if(…)` is run for its effects. -/
+partial def yieldType (c : Context) (environment : Env) (d : Decl) (what : String) : L STy := do
+  if d.ty == .deduce then
+    if d.name == "_" then return .void
+    lfail "D-Return" s!"name the type {what} yields: `{d.name} : T = {what}(…)`"
+  elabType c environment d.ty
+
+/-- Hand a block's yield to a region's results: a runtime value (`[C-Term]`). -/
+partial def yieldRuntime (c : Context) (t : STy) (v : Option Binding) : L (List VarId) := do
+  match v with
+  | none =>
+    unless t == .void do lfail "D-Return" s!"a block yields nothing where a {t} is expected"
+    finish []
+  | some b =>
+    if t == .void then lfail "D-Return" s!"a block yields {describe b} where nothing is expected"
+    checkBinding c b t "the value the block yields"
+    finish [← runtimeOperand c b "the value a branch yields"]
+
+/-- **[B-If] Selection is a γ node.**
+
+`r : T = std.if(c, then, else)` runs `then` when `c` is 1 and `else` otherwise, and `r` is the value the branch yields.
+When `c` is known at compile time, only the branch it selects is translated at all (`[C-Splice]`).
+Otherwise it becomes `gamma c [1] [then, else]`, and the branches yield runtime values.
+When neither branch can leave through an exit, the γ's outputs are `r` and the code after the `std.if` follows it.
+
+**[B-Return]** When a branch can leave, the code after the `std.if` is translated into each branch that falls through, so the γ's outputs are what the enclosing region yields: a `compiler.return` in a branch then ends the function, not the branch.
+This is the continuation of the `std.if` substituted into its branches, β-reduction again. -/
+partial def translateIf (c : Context) (environment : Env) (d : Decl) (arguments : List Path) (rest : List Decl)
+    (k : Cont) : L (List VarId) := do
+  let [cp, tp, fp] := arguments | lfail "B-If" "std.if takes a condition and two blocks"
+  let cond ← needBinding c environment cp
+  unless bindingType cond == some .u1 do lfail "B-If" "the condition of std.if is a u1"
+  let (tb, tf) ← quotedBlock c environment tp
+  let (fb, ff) ← quotedBlock c environment fp
+  let t ← yieldType c environment d "std.if"
+  if let .comptime (.int _ b) _ := cond then
+    let (body, fr) := if b == 1 then (tb, tf) else (fb, ff)
+    let outerLen := environment.length
+    return ← translateDecls { c with frame := fr } environment body { k with
+      fall := fun e v => do
+        let e0 := Env.restore e outerLen
+        if d.name == "_" && d.ty == .deduce then translateDecls c e0 rest k
+        else translateDecls c (← bindResult c e0 d v) rest k }
+  let condV ← runtimeOperand c cond "the condition of std.if"
+  let esc := escapes c environment tb tf ++ escapes c environment fb ff
+  if esc.isEmpty then
+    let outTys ← if t == .void then pure [] else pure [← erase t]
+    let branch (body : List Decl) (fr : Frame) : Env → L (List VarId) := fun e =>
+      translateDecls { c with frame := fr } e body
+        { resultTys := outTys, tailOk := false, exits := k.exits,
+          fall := fun _ v => yieldRuntime c t v }
+    let outputs ← emitGamma environment condV [1] [branch tb tf, branch fb ff] outTys
+    let env' ← match outputs.head? with
+      | some o => c.bind environment d.name (.value o t)
+      | none => pure environment
+    translateDecls c env' rest k
+  else
+    let branch (body : List Decl) (fr : Frame) : Env → L (List VarId) := fun e => do
+      let len := e.length
+      translateDecls { c with frame := fr } e body { k with
+        fall := fun e2 v => do
+          let e0 := Env.restore e2 len
+          if t != .void then
+            match v with
+            | some b => checkBinding c b t "the value the branch yields"
+            | none => lfail "D-Return" s!"a branch yields nothing where a {t} is expected"
+          let e1 ← match v with
+            | some b => c.bind e0 d.name b
+            | none => pure e0
+          translateDecls c e1 rest k }
+    let outputs ← emitGamma environment condV [1] [branch tb tf, branch fb ff] k.resultTys
+    finish (outputs.take k.resultTys.length)
+
+/-- The runtime value of the binding with id `id`. -/
+partial def varOf (e : Env) (id : Nat) : L VarId := do
+  match e.find? (·.id == id) with
+  | some { b := .value v _, .. } => pure v
+  | _ => lfail "B-Loop" "a loop's own binding is missing"
+
+/-- A zero of a graph type: what a region yields on a path that never returns (`compiler.unreachable`), and the value an exit's slot holds before the exit is taken. -/
+partial def zeroOf (c : Context) (t : Ty) : L VarId := do
+  match t with
+  | .float f => emitValue .fconst t [] [0] (.float f)
+  | .ptr => emitValue .nullptr .ptr [] [] .ptr
+  | .agg i =>
+    let fs ← aggFields c i
+    let isUnion := (← aggModifiers c).contains (i, "compiler.types.union")
+    let fs := if isUnion then fs.take 1 else fs
+    let values ← fs.mapM fun (_, ft) => do zeroOf c (← erase ft)
+    emitValue .aggMake t values [] t
+  | t => emitValue .iconst t [] [0] t
+
+/-- A loop condition: a known one is made a runtime value, since a θ needs one (`[C-Splice]` does not apply to a loop, whose condition is read every iteration). -/
+partial def predicate (c : Context) (b : Binding) (what : String) : L VarId := do
+  match b with
+  | .comptime v t => materialize v t
+  | b => runtimeOperand c b what
+
+/-- The loop's exits: inside the θ, leaving through exit `id` sets the loop's exit flag to the exit's number and its slot to the value, and stops the loop; after the θ, a γ on the flag takes the exit or runs the code after the loop (`[B-Return]`). -/
+partial def loopExits (c : Context) (k : Cont) (esc : List Nat) (loopLen flagId : Nat)
+    (slots : List (Nat × Nat)) : List Exit :=
+  esc.filterMap fun id => (k.exit? id).map fun ex =>
+    let leave : Env → Option Binding → L (List VarId) := fun e v => do
+      let e0 := Env.restore e loopLen
+      let code ← emitValue .iconst .u32 [] [esc.idxOf id + 1] .u32
+      let mut x : Option Binding := none
+      if ex.result != .void then
+        let some b := v | lfail "D-Return" s!"this exit returns a {ex.result}, but it is given nothing"
+        checkBinding c b ex.result "the returned value"
+        x := some (.value (← runtimeOperand c b "the value returned from inside a loop") ex.result)
+      let slot := slots.lookup id
+      let e1 := e0.map fun it =>
+        if it.id == flagId then { it with b := .value code .u32 }
+        else if some it.id == slot then
+          match x with
+          | some b => { it with b := b }
+          | none => it
+        else it
+      let again ← u1const 0
+      finish (again :: (Env.vars e1))
+    { ex with runtime := true, splice := false, k := leave }
+
+/-- **[B-Loop] Iteration is a θ node.**
+
+`_ : void = std.while(condition, body)` runs `condition`; if it yields 0 the loop is over, otherwise it runs `body` and starts again.
+`std.for(init, condition, step, body)` runs `init` once first and `step` after each `body`.
+A θ node is a do-while loop, so the θ's region runs `condition` and then a γ: the γ runs the body and yields 1 (go round again), or yields 0.
+The loop variables are the runtime values in scope, which a loop cannot rebind: everything that changes from one iteration to the next is in memory.
+
+A loop whose destination is `compiler.types.array(T, n)` collects what its body yields: the body's `compiler.block_result(v)` stores `v` as the next element, and a loop that runs its body other than exactly `n` times traps.
+A loop whose body can leave through an exit carries a flag and the value out of the θ (`[B-Return]`).
+Moving a binding from before the loop in its body is an error, since the next iteration would read it moved (`[V-Move]`). -/
+partial def translateLoop (c : Context) (environment : Env) (d : Decl) (cond body : List Decl × Frame)
+    (step : Option (List Decl × Frame)) (rest : List Decl) (k : Cont)
+    (heap : Option HeapCollect := none) : L (List VarId) := do
+  let (cb, cf) := cond
+  let (bb, bf) := body
+  let t ← yieldType c environment d "the loop"
+  let env0Len := environment.length
+  let mut environment := environment
+  -- The array's buffer and count live in memory, allocated before the loop.
+  let mut collect : Option (STy × Nat × Nat × Nat) := none
+  match t, heap with
+  | _, some _ => pure ()
+  | .void, none => pure ()
+  | .array et n, none =>
+    let arrTy ← erase t
+    let buf ← emitValue .alloca arrTy [] [0] .ptr
+    let cnt ← emitValue .alloca .u64 [] [0] .ptr
+    let z ← emitValue .iconst .u64 [] [0] .u64
+    discard <| emitNode .store .u64 [cnt, z] [0]
+    environment ← bindIn 0 environment " buffer" (.value buf (.pointer t))
+    let bufId := environment.head!.id
+    environment ← bindIn 0 environment " count" (.value cnt (.pointer .u64))
+    collect := some (et, n, bufId, environment.head!.id)
+  | other, none => lfail "B-Loop" s!"a loop yields void or an array, not {other}; std.collect_while and std.collect_for yield a fat pointer"
+  let esc := (escapes c environment cb cf ++ escapes c environment bb bf ++
+    (step.map fun (sb, sf) => escapes c environment sb sf).getD []).eraseDups.filter (k.exit? · |>.isSome)
+  -- The exit flag and the exit slots, under names no identifier can spell.
+  let mut flagId := 0
+  let mut slots : List (Nat × Nat) := []
+  if !esc.isEmpty then
+    let z ← emitValue .iconst .u32 [] [0] .u32
+    environment ← bindIn 0 environment " exit" (.value z .u32)
+    flagId := environment.head!.id
+    for id in esc do
+      if let some ex := k.exit? id then
+        if ex.result != .void then
+          let zv ← zeroOf c (← erase ex.result)
+          environment ← bindIn 0 environment " exit value" (.value zv ex.result)
+          slots := (id, environment.head!.id) :: slots
+  let loopLen := environment.length
+  let exitsIn := loopExits c k esc loopLen flagId slots
+  let inner (rt : List Ty) (fall : Env → Option Binding → L (List VarId)) : Cont :=
+    { resultTys := rt, tailOk := false, fall := fall,
+      exits := exitsIn ++ k.exits.filter (fun ex => !esc.contains ex.id) }
+  let movedBefore := (← get).moved
+  let moveStart := (← get).nextId
+  let outputs ← emitTheta environment fun eB => do
+    let rt := Ty.u1 :: (← (Env.vars eB).mapM tyOf)
+    let again (e : Env) : L (List VarId) := do
+      let one ← u1const 1
+      finish (one :: Env.vars (Env.restore e loopLen))
+    let afterBody : Env → Option Binding → L (List VarId) := fun e v => do
+      let e3 := Env.restore e loopLen
+      match heap with
+      | some h =>
+        let some yv := v | lfail "B-Collect" "the body of a collecting loop yields its next element"
+        checkBinding c yv h.et "the element the body yields"
+        storeHeapElement e3 h (← runtimeOperand c yv "the element the body yields")
+      | none =>
+        match collect with
+        | some (et, n, bufId, cntId) =>
+          let some yv := v | lfail "B-Loop" "the body of a loop that builds an array yields its next element"
+          checkBinding c yv et "the element the body yields"
+          storeElement c e3 et n bufId cntId (← runtimeOperand c yv "the element the body yields")
+        | none =>
+          if v.isSome then lfail "B-Loop" "the body of a loop whose destination is void yields nothing"
+      match step with
+      | none => again e3
+      | some (sb, sf) => translateDecls { c with frame := sf } e3 sb (inner rt fun e _ => again e)
+    let afterCond : Env → Option Binding → L (List VarId) := fun e v => do
+      let some cv := v | lfail "B-Loop" "the condition block yields a u1"
+      unless bindingType cv == some .u1 do lfail "B-Loop" "the condition block yields a u1"
+      let e0 := Env.restore e loopLen
+      let p ← predicate c cv "the loop condition"
+      let stop : Env → L (List VarId) := fun eg => do
+        let stopped ← u1const 0
+        finish (stopped :: (Env.vars eg))
+      let run : Env → L (List VarId) := fun eg =>
+        translateDecls { c with frame := bf } eg bb (inner rt afterBody)
+      finish (← emitGamma e0 p [1] [run, stop] rt)
+    let runCond : Env → L (List VarId) := fun e => translateDecls { c with frame := cf } e cb (inner rt afterCond)
+    match heap with
+    | none => runCond eB
+    | some h =>
+      -- [B-Collect] A refused allocation ends the loop before the condition runs again.
+      let now ← emitValue .load .ptr [← varOf eB h.cell] [0] .ptr
+      let null ← emitValue .nullptr .ptr [] [] .ptr
+      let live ← emitValue .ne .ptr [now, null] [] .u1
+      let stop : Env → L (List VarId) := fun eg => do
+        let ended ← u1const 0
+        finish (ended :: Env.vars eg)
+      finish (← emitGamma eB live [1] [runCond, stop] rt)
+  -- [V-Move] nothing from before the loop may be moved inside it.
+  for id in (← get).moved do
+    if !movedBefore.contains id && id < moveStart then
+      lfail "V-Move" "a binding from before the loop is moved inside it, so the next iteration would read it moved"
+  modify fun s => { s with moved := movedBefore }
+  let envAfter := Env.replaceVars environment outputs
+  let finishLoop : Env → L (List VarId) := fun e => do
+    let e0 := Env.restore e env0Len
+    if let some h := heap then
+      let r ← finishHeap e h
+      return ← translateDecls c (← bindResult c e0 d (some (.value r t))) rest k
+    match collect with
+    | none => translateDecls c (← bindResult c e0 d none) rest k
+    | some (_, n, bufId, cntId) =>
+      let buf ← varOf e bufId
+      let cnt ← varOf e cntId
+      let got ← emitValue .load .u64 [cnt] [0] .u64
+      let want ← emitValue .iconst .u64 [] [n] .u64
+      let ok ← emitValue .eq .u64 [got, want] [] .u1
+      discard <| emitGamma e ok [1] [fun _ => finish [], fun _ => do
+        discard <| emitNode .trap .void []
+        finish []] []
+      let arrTy ← erase t
+      let v ← emitValue .load arrTy [buf] [0] arrTy
+      translateDecls c (← bindResult c e0 d (some (.value v t))) rest k
+  if esc.isEmpty then return ← finishLoop envAfter
+  let flag ← varOf envAfter flagId
+  let leave := esc.map fun id => fun (e : Env) => do
+    let some ex := k.exit? id | lfail "B-Return" "a loop's exit is missing"
+    let v := (slots.lookup id).bind fun sid => (e.find? (·.id == sid)).map (·.b)
+    ex.k (Env.restore e env0Len) v
+  let after ← emitGamma envAfter flag ((List.range esc.length).map fun i => ((i + 1 : Nat) : Int))
+    (leave ++ [finishLoop]) k.resultTys
+  finish (after.take k.resultTys.length)
+
+/-- An element type's stride and alignment in bits, and the bytes of the header a fat pointer keeps before element 0: the count, a `u64`, padded to the element's alignment. -/
+partial def collectLayout (c : Context) (et : STy) : L (Nat × Nat × Nat) := do
+  let m ← snapshot c
+  let l ← lift (m.layout (← erase et))
+  let header := max 8 (l.memAlign / 8)
+  pure (l.stride, max 64 l.memAlign, header)
+
+/-- **[B-Collect] A loop that collects into the heap.**
+
+`r : compiler.types.pointer(T) = std.collect_while(condition, body)`, and `std.collect_for(init, condition, step, body)`, run like `std.while` and `std.for` (`[B-Loop]`), and each value the body yields is appended to a buffer on the heap (`[OS-Heap]`).
+`r` is a fat pointer: it points at element 0, the element count is the `u64` just before it (`std.fat_pointers.size(r)`), and `std.fat_pointers.free(r)` gives the buffer back.
+
+The buffer starts with room for four elements and doubles when full.
+Three stack cells hold its state: the buffer pointer, the capacity, and the count.
+The buffer pointer is *tagged*: its lowest bit, which alignment leaves 0, is the loop's **finished flag**.
+The line defers a release for the rest of its block (`[B-Defer]`) that frees the buffer when the flag is 0.
+So a loop left early — by `compiler.return` from its body, or any exit — frees what it collected, and a loop that ran to the end sets the flag and hands the buffer to `r`, which owns it from then on.
+
+A refused allocation fails fast: the buffer is freed, the cell is set to null, the loop ends before its condition runs again, and `r` is null.
+An empty loop yields a buffer with no elements, not null, so null always means the heap refused. -/
+partial def startCollect (c : Context) (environment : Env) (d : Decl) (fname : String) : L (Env × HeapCollect) := do
+  let t ← yieldType c environment d fname
+  let .pointer et := t
+    | lfail "B-Collect" s!"`{fname}` yields a fat pointer: write its destination as compiler.types.pointer(T)"
+  let ety ← erase et
+  let (stride, align, header) ← collectLayout c et
+  let cell ← emitValue .alloca .ptr [] [0] .ptr
+  let cap ← emitValue .alloca .u64 [] [0] .ptr
+  let cnt ← emitValue .alloca .u64 [] [0] .ptr
+  let null ← emitValue .nullptr .ptr [] [] .ptr
+  let bits ← emitValue .iconst .u64 [] [header * 8 + 4 * stride] .u64
+  let layout ← emitValue .iconst .u64 [] [align] .u64
+  let base ← heapReallocate null bits layout
+  discard <| emitNode .store .ptr [cell, base] [0]
+  let four ← emitValue .iconst .u64 [] [4] .u64
+  discard <| emitNode .store .u64 [cap, four] [0]
+  let none_yet ← emitValue .iconst .u64 [] [0] .u64
+  discard <| emitNode .store .u64 [cnt, none_yet] [0]
+  let environment ← bindIn 0 environment " buffer" (.value cell (.pointer (.pointer et)))
+  let cellId := environment.head!.id
+  let environment ← bindIn 0 environment " capacity" (.value cap (.pointer .u64))
+  let capId := environment.head!.id
+  let environment ← bindIn 0 environment " count" (.value cnt (.pointer .u64))
+  pure (environment, { et, ety, strideBits := stride, alignBits := align, headerBytes := header,
+                       cell := cellId, cap := capId, cnt := environment.head!.id })
+
+/-- The deferred release of `[B-Collect]`: free the buffer unless the finished flag is set. -/
+partial def releaseCollect (h : HeapCollect) (e : Env) (next : Env → L (List VarId)) : L (List VarId) := do
+  let cell ← varOf e h.cell
+  let tagged ← emitValue .load .ptr [cell] [0] .ptr
+  let bits ← emitValue .ptrToInt .u64 [tagged] [] .u64
+  let one ← emitValue .iconst .u64 [] [1] .u64
+  let flag ← emitValue .and .u64 [bits, one] [] .u64
+  let clear ← emitValue .iconst .u64 [] [0] .u64
+  let unfinished ← emitValue .eq .u64 [flag, clear] [] .u1
+  let e1 ← bindIn 0 e " buffer pointer" (.value tagged (.pointer h.et))
+  let pId := e1.head!.id
+  discard <| emitGamma e1 unfinished [1]
+    [fun eb => do heapFree (← varOf eb pId); finish [], fun _ => finish []] []
+  next e
+
+/-- Append an element to a `[B-Collect]` buffer, growing it when full. -/
+partial def storeHeapElement (e : Env) (h : HeapCollect) (x : VarId) : L Unit := do
+  let cell ← varOf e h.cell
+  let capCell ← varOf e h.cap
+  let cntCell ← varOf e h.cnt
+  let base ← emitValue .load .ptr [cell] [0] .ptr
+  let cap ← emitValue .load .u64 [capCell] [0] .u64
+  let n ← emitValue .load .u64 [cntCell] [0] .u64
+  let full ← emitValue .eq .u64 [n, cap] [] .u1
+  let e1 ← bindIn 0 e " base" (.value base (.pointer h.et))
+  let baseId := e1.head!.id
+  let e1 ← bindIn 0 e1 " old capacity" (.value cap STy.u64)
+  let capId := e1.head!.id
+  let grow : Env → L (List VarId) := fun eb => do
+    let b ← varOf eb baseId
+    let oldCap ← varOf eb capId
+    let two ← emitValue .iconst .u64 [] [2] .u64
+    let newCap ← emitValue .mul .u64 [oldCap, two] [] .u64
+    let stride ← emitValue .iconst .u64 [] [h.strideBits] .u64
+    let body ← emitValue .mul .u64 [newCap, stride] [] .u64
+    let head ← emitValue .iconst .u64 [] [h.headerBytes * 8] .u64
+    let bits ← emitValue .add .u64 [body, head] [] .u64
+    let layout ← emitValue .iconst .u64 [] [h.alignBits] .u64
+    let nb ← heapReallocate b bits layout
+    discard <| emitNode .store .ptr [← varOf eb h.cell, nb] [0]
+    discard <| emitNode .store .u64 [← varOf eb h.cap, newCap] [0]
+    let null ← emitValue .nullptr .ptr [] [] .ptr
+    let refused ← emitValue .eq .ptr [nb, null] [] .u1
+    discard <| emitGamma eb refused [1]
+      [fun er => do heapFree (← varOf er baseId); finish [], fun _ => finish []] []
+    finish []
+  discard <| emitGamma e1 full [1] [grow, fun _ => finish []] []
+  let now ← emitValue .load .ptr [cell] [0] .ptr
+  let null ← emitValue .nullptr .ptr [] [] .ptr
+  let live ← emitValue .ne .ptr [now, null] [] .u1
+  let e2 ← bindIn 0 e " base" (.value now (.pointer h.et))
+  let nowId := e2.head!.id
+  let e2 ← bindIn 0 e2 " index" (.value n STy.u64)
+  let idxId := e2.head!.id
+  let e2 ← bindIn 0 e2 " element" (.value x h.et)
+  let elemId := e2.head!.id
+  let put : Env → L (List VarId) := fun eb => do
+    let b ← varOf eb nowId
+    let i ← varOf eb idxId
+    let head ← emitValue .iconst .i64 [] [h.headerBytes] .i64
+    let elems ← emitValue .ptrAdd .ptr [b, head] [] .ptr
+    let p ← emitValue .elemPtr h.ety [elems, i] [] .ptr
+    discard <| emitNode .store h.ety [p, ← varOf eb elemId] [0]
+    let one ← emitValue .iconst .u64 [] [1] .u64
+    let i' ← emitValue .add .u64 [i, one] [] .u64
+    discard <| emitNode .store .u64 [← varOf eb h.cnt, i'] [0]
+    finish []
+  discard <| emitGamma e2 live [1] [put, fun _ => finish []] []
+
+/-- End a `[B-Collect]` loop: null if the heap refused, else write the count, set the finished flag, and give the pointer to element 0. -/
+partial def finishHeap (e : Env) (h : HeapCollect) : L VarId := do
+  let base ← emitValue .load .ptr [← varOf e h.cell] [0] .ptr
+  let null ← emitValue .nullptr .ptr [] [] .ptr
+  let refused ← emitValue .eq .ptr [base, null] [] .u1
+  let e1 ← bindIn 0 e " base" (.value base (.pointer h.et))
+  let baseId := e1.head!.id
+  let done : Env → L (List VarId) := fun eb => do
+    let b ← varOf eb baseId
+    let head ← emitValue .iconst .i64 [] [h.headerBytes] .i64
+    let elems ← emitValue .ptrAdd .ptr [b, head] [] .ptr
+    let back ← emitValue .iconst .i64 [] [-8] .i64
+    let countAt ← emitValue .ptrAdd .ptr [elems, back] [] .ptr
+    let n ← emitValue .load .u64 [← varOf eb h.cnt] [0] .u64
+    discard <| emitNode .store .u64 [countAt, n] [0]
+    let one ← emitValue .iconst .i64 [] [1] .i64
+    let tagged ← emitValue .ptrAdd .ptr [b, one] [] .ptr
+    discard <| emitNode .store .ptr [← varOf eb h.cell, tagged] [0]
+    finish [elems]
+  let none_ : Env → L (List VarId) := fun _ => do finish [← emitValue .nullptr .ptr [] [] .ptr]
+  let outputs ← emitGamma e1 refused [1] [none_, done] [.ptr]
+  let some r := outputs.head? | lfail "B-Collect" "the γ yields the pointer"
+  pure r
+
+/-- Store a loop's next element, trapping if there are already `n` (`[B-Loop]`). -/
+partial def storeElement (c : Context) (environment : Env) (et : STy) (n bufId cntId : Nat) (x : VarId) : L Unit := do
+  let _ := c
+  let cnt ← varOf environment cntId
+  let index ← emitValue .load .u64 [cnt] [0] .u64
+  let lim ← emitValue .iconst .u64 [] [n] .u64
+  let ok ← emitValue .lt .u64 [index, lim] [] .u1
+  let e1 ← bindIn 0 environment " index" (.value index .u64)
+  let idxId := e1.head!.id
+  let e2 ← bindIn 0 e1 " element" (.value x et)
+  let elemId := e2.head!.id
+  let ety ← erase et
+  let put : Env → L (List VarId) := fun e => do
+    let b ← varOf e bufId
+    let cn ← varOf e cntId
+    let i ← varOf e idxId
+    let v ← varOf e elemId
+    let p ← emitValue .elemPtr ety [b, i] [] .ptr
+    discard <| emitNode .store ety [p, v] [0]
+    let one ← emitValue .iconst .u64 [] [1] .u64
+    let i' ← emitValue .add .u64 [i, one] [] .u64
+    discard <| emitNode .store .u64 [cn, i'] [0]
+    finish []
+  let full : Env → L (List VarId) := fun _ => do
+    discard <| emitNode .trap .void []
+    finish []
+  discard <| emitGamma e2 ok [1] [put, full] []
+
+
+-- ### `std`
+
+/-- Dispatch a call that is not to a binding or a declaration of the program. -/
+partial def translateCall (c : Context) (environment : Env) (d : Decl) (written : Path)
+    (writtenArguments : List Path) (rest : List Decl) (k : Cont) : L (List VarId) := do
+  let (m, f, arguments) := splitTail written writtenArguments
+  let fname := toString f
+  let terminator := m == .tail ||
+    ["compiler.return", "compiler.block_result", "compiler.unreachable", "compiler.halt"].contains fname
+  if terminator && !rest.isEmpty then
+    lfail "WF-Term" s!"nothing may follow the terminator `{fname}` in its block"
+  if let [n] := f.segs then
+    if let some it := c.envFind environment n then
+      checkLive it
+      return ← callBinding c environment d m it.b arguments rest k
+  match ← lift (c.table.resolveFollow? c.frame.scope f) with
+  | some e =>
+    match ← entryBinding c e with
+    | some b => callBinding c environment d m b arguments rest k
+    | none => lfail "IR-Call" s!"`{f}` is not a function"
+  | none => translateStd c environment d m fname arguments rest k
+
+/-- A call through a binding: a function, a type (a constructor), or a function pointer (an indirect call, `[FP-Call]`). -/
+partial def callBinding (c : Context) (environment : Env) (d : Decl) (m : CallModifier) (b : Binding)
+    (arguments : List Path) (rest : List Decl) (k : Cont) : L (List VarId) := do
+  match b with
+  | .func e => callFunction c environment d m e arguments rest k
+  | .type t => construct c environment d t arguments rest k
+  | .value _ (.fnptr ps r) | .comptime _ (.fnptr ps r) =>
+    if c.frame.stage == .comptime then lfail "C-Call" "an indirect call is computed when the program runs"
+    let fp ← runtimeOperand c b "the function pointer"
+    let bs ← arguments.mapM (needBinding c environment)
+    unless bs.length == ps.length do lfail "FP-Call" s!"the function pointer takes {ps.length} arguments"
+    for (b, t) in bs.zip ps do checkBinding c b t "an argument of an indirect call"
+    let values ← bs.mapM (runtimeOperand c · "an argument of an indirect call")
+    let rt ← if r == .void then pure Ty.void else erase r
+    if m == .tail then
+      -- `[B-Tail]` through a pointer: the same rules as a direct tail call, never an ordinary call in its place, except at the end of a splice as `callFunction` does.
+      unless k.tailOk do
+        if let some ex := k.exit? c.frame.exit then
+          if ex.splice then
+            let out ← emitNode .callIndirect rt (fp :: values) [] (if r == .void then none else some rt)
+            return ← ex.k environment (out.map fun v => .value v r)
+        lfail "B-Tail" "a tail call ends its function, so it cannot be inside a loop or a block whose value is used"
+      unless r == c.frame.result do
+        lfail "B-Tail" s!"a tail call returns the caller's type: the function pointer returns {r}, the caller {c.frame.result}"
+      let outputs ← (if r == .void then [] else [rt]).mapM freshTy
+      let stOut ← freshTy .state
+      emit (.simple .tailCallIndirect rt (fp :: values ++ [(← get).state]) [] (outputs ++ [stOut]))
+      return outputs ++ [stOut]
+    let out ← emitNode .callIndirect rt (fp :: values) [] (if r == .void then none else some rt)
+    translateDecls c (← bindResult c environment d (out.map fun v => .value v r)) rest k
+  | b => lfail "IR-Call" s!"{describe b} cannot be called"
+
+/-- **[STD-Prim]**, the control-flow functions, the type formers and modifiers, and the compile-time functions of `std`. -/
+partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallModifier) (fname : String)
+    (arguments : List Path) (rest : List Decl) (k : Cont) : L (List VarId) := do
+  let continueWith (v : Option Binding) : L (List VarId) := do
+    translateDecls c (← bindResult c environment d v) rest k
+  let declared : L STy := if d.ty == .deduce then lfail "D-Deduce" s!"name the type `{fname}` yields" else elabType c environment d.ty
+  let arg (i : Nat) : L Binding := do
+    match arguments[i]? with
+    | some p => needBinding c environment p
+    | none => lfail "WF-Type" s!"`{fname}` takes more arguments"
+  let typeArg (i : Nat) : L STy := do
+    match arguments[i]? with
+    | some p => elabType c environment (.path p)
+    | none => lfail "WF-Type" s!"`{fname}` takes a type"
+  if m == .tail then lfail "B-Tail" s!"`{fname}` is not a function of the program, so it cannot be a tail call"
+  let whileLoop (environment : Env) (k : Cont) (heap : Option HeapCollect) : L (List VarId) := do
+    let [cp, bp] := arguments | lfail "B-Loop" s!"`{fname}` takes a condition block and a body block"
+    translateLoop c environment d (← quotedBlock c environment cp) (← quotedBlock c environment bp) none rest k heap
+  let forLoop (environment : Env) (k : Cont) (heap : Option HeapCollect) : L (List VarId) := do
+    let [ip, cp, sp, bp] := arguments | lfail "B-Loop" s!"`{fname}` takes init, condition, step and body blocks"
+    let (ib, ifr) ← quotedBlock c environment ip
+    let cond ← quotedBlock c environment cp
+    let step ← quotedBlock c environment sp
+    let body ← quotedBlock c environment bp
+    let len := environment.length
+    -- [B-Loop] init runs once, in place, for its effects; its names end with it.
+    let afterInit : Env → Option Binding → L (List VarId) := fun e v => do
+      if v.isSome then lfail "B-Loop" "the init block yields nothing"
+      translateLoop c (Env.restore e len) d cond body (some step) rest k heap
+    translateDecls { c with frame := ifr } environment ib { k with fall := afterInit }
+  match fname with
+  | "std.if" => translateIf c environment d arguments rest k
+  | "std.while" => whileLoop environment k none
+  | "std.for" => forLoop environment k none
+  | "std.collect_while" | "std.collect_for" =>
+    let (environment, h) ← startCollect c environment d fname
+    let k := deferCont k (releaseCollect h)
+    if fname == "std.collect_while" then whileLoop environment k (some h) else forLoop environment k (some h)
+  | "std.defer" =>
+    let [bp] := arguments | lfail "B-Defer" "std.defer takes one block"
+    let (body, fr) ← quotedBlock c environment bp
+    let release (e : Env) (next : Env → L (List VarId)) : L (List VarId) := do
+      let len := e.length
+      translateDecls { c with frame := fr } e body
+        { resultTys := [], tailOk := false, exits := [],
+          fall := fun e2 v2 => do
+            if v2.isSome then lfail "B-Defer" "a deferred block yields nothing"
+            next (Env.restore e2 len) }
+    translateDecls c (← bindResult c environment d none) rest (deferCont k release)
+  | "std.fat_pointers.size" =>
+    let p ← arg 0
+    let some (.pointer _) := bindingType p | lfail "WF-Type" "std.fat_pointers.size takes a fat pointer"
+    let pv ← runtimeOperand c p "the fat pointer"
+    let back ← emitValue .iconst .i64 [] [-8] .i64
+    let at8 ← emitValue .ptrAdd .ptr [pv, back] [] .ptr
+    continueWith (some (.value (← emitValue .load .u64 [at8] [0] .u64) STy.u64))
+  | "std.fat_pointers.free" =>
+    let p ← arg 0
+    let some (.pointer et) := bindingType p | lfail "WF-Type" "std.fat_pointers.free takes a fat pointer"
+    let (_, _, header) ← collectLayout c et
+    let pv ← runtimeOperand c p "the fat pointer"
+    let back ← emitValue .iconst .i64 [] [-(header : Int)] .i64
+    let base ← emitValue .ptrAdd .ptr [pv, back] [] .ptr
+    heapFree base
+    continueWith none
+  | "compiler.run_block" =>
+    let [bp] := arguments | lfail "B-Result" "compiler.run_block takes one block"
+    let (body, fr) ← quotedBlock c environment bp
+    runBlock c environment d body fr rest k
+  | "compiler.return" =>
+    let v ← match arguments with
+      | [] => pure none
+      | [vp] => resolveValue c environment vp
+      | _ => lfail "B-Return" "compiler.return takes one value"
+    let some ex := k.exit? c.frame.exit
+      | lfail "B-Return" "compiler.return is used where there is no function to return from"
+    ex.k environment v
+  | "compiler.halt" =>
+    let some ex := k.exit? c.frame.exit
+      | lfail "L-Entry" "compiler.halt ends a script's root"
+    unless c.frame.scope.head? == some "%root" do
+      lfail "L-Entry" "compiler.halt ends a script's root, not a function"
+    ex.k environment none
+  | "compiler.block_result" =>
+    let [vp] := arguments | lfail "B-Result" "compiler.block_result takes one value"
+    k.fall environment (← resolveValue c environment vp)
+  | "compiler.unreachable" =>
+    discard <| emitNode .trap .void []
+    let zs ← k.resultTys.mapM fun t => match t with
+      | .float f => emitValue .fconst (.float f) [] [0] (.float f)
+      | .ptr => emitValue .nullptr .ptr [] [] .ptr
+      | .agg _ => lfail "WF-Term" "compiler.unreachable where an aggregate is yielded"
+      | t => emitValue .iconst t [] [0] t
+    finish zs
+  -- Type formers and modifiers.
+  | "compiler.types.pointer" => continueWith (some (.type (.pointer (← typeArg 0))))
+  | "compiler.types.function_pointer" =>
+    match ← typeArg 0 with
+    | .function ps r => continueWith (some (.type (.fnptr ps r)))
+    | t => lfail "FP-Type" s!"compiler.types.function_pointer takes a function type, not {t}"
+  | "compiler.types.array" =>
+    let t ← typeArg 0
+    match ← arg 1 with
+    | .comptime (.int _ n) _ => continueWith (some (.type (.array t n)))
+    | _ => lfail "C-Valid" "the length of compiler.types.array is known at compile time"
+  | "compiler.types.packed" | "compiler.types.union" | "compiler.stages.never_comptime" | "compiler.stages.always_comptime"
+  | "compiler.calls.always_inline" =>
+    -- [M-Flag] Applied to the type where it is declared; the line hands the type back.
+    continueWith (some (← arg 0))
+  | "compiler.types.is_same_type" =>
+    let a ← typeArg 0
+    let b ← typeArg 1
+    continueWith (some (.comptime (.int 1 (if a == b then 1 else 0)) .u1))
+  | "compiler.diagnostics.assert" =>
+    -- [DG-Assert] A known condition is checked at compile time; a runtime one traps.
+    match ← arg 0 with
+    | .comptime (.int _ b) _ =>
+      if b == 1 then continueWith none
+      else lfail "DG-Assert" s!"assertion failed: {← messageText (← arg 1)}"
+    | .value cv _ =>
+      let e ← bindIn 0 environment " assert" (.value cv .u1)
+      let _ ← emitGamma e cv [1] [fun _ => finish [], fun _ => do discard <| emitNode .trap .void []; finish []] []
+      continueWith none
+    | _ => lfail "DG-Assert" "compiler.diagnostics.assert takes a u1"
+  | "compiler.meta.set_location" =>
+    -- [X-Location] A source location is an attribute: it changes nothing the program does.
+    for i in [0:arguments.length] do
+      unless isFoldable (← arg i) do lfail "X-Location" "compiler.meta.set_location takes values known at compile time"
+    continueWith none
+  | "compiler.calls.tail" => lfail "B-Tail" "`compiler.calls.tail` takes the function it calls, then that function's arguments"
+  | "compiler.calls.inline" | "compiler.calls.flatten" =>
+    let fp :: rest' := arguments | lfail "C-Inline" s!"`{fname}` takes a function and its arguments"
+    match ← needBinding c environment fp with
+    | .func e => callFunction c environment d m e rest' rest k (forceInline := true) (flatten := fname == "compiler.calls.flatten")
+    | b => lfail "C-Inline" s!"`{fname}` splices a function, not {describe b}"
+  | "compiler.stages.is_comptime_evaluation" =>
+    continueWith (some (.comptime (.int 1 (if c.frame.stage == .runtime then 0 else 1)) .u1))
+  | "compiler.stages.comptime_to_runtime" =>
+    let b ← arg 0
+    match c.frame.stage, b with
+    | .interpreted, .value .. => continueWith (some b)
+    | .interpreted, .comptime v t => continueWith (some (.value (← materialize v t) t))
+    | .runtime, .comptime v t =>
+      if t.alwaysComptime then lfail "C-ToRuntime" s!"a {t} has no runtime form"
+      continueWith (some (.value (← materialize v t) t))
+    | .runtime, .value .. => lfail "C-ToRuntime" "compiler.stages.comptime_to_runtime takes a value known at compile time; this one is already a runtime value"
+    | .comptime, _ => lfail "C-Call" "compiler.stages.comptime_to_runtime runs when the program runs, so it cannot be part of a namespace-level line"
+    | _, b => lfail "C-ToRuntime" s!"compiler.stages.comptime_to_runtime takes a value, not {describe b}"
+  | "compiler.stages.comptime_to_runtime_if_needed" =>
+    let b ← arg 0
+    match c.frame.stage, b with
+    | .runtime, .comptime v t => continueWith (some (.value (← materialize v t) t))
+    | _, b => continueWith (some b)
+  | "compiler.copy" => continueWith (some (← arg 0))
+  | "compiler.move" =>
+    let [vp] := arguments | lfail "V-Move" "compiler.move takes one value"
+    if let [n] := vp.segs then
+      if let some it := c.envFind environment n then
+        checkLive it
+        modify fun s => { s with moved := it.id :: s.moved }
+        return ← continueWith (some it.b)
+    continueWith (some (← arg 0))
+  | "compiler.packs.count" =>
+    let .pack es ← arg 0 | lfail "F-Access" "compiler.packs.count takes a pack"
+    continueWith (some (.comptime (.int 64 es.length) .u64))
+  | "compiler.packs.type_of" | "compiler.packs.get" =>
+    let .pack es ← arg 0 | lfail "F-Access" s!"`{fname}` takes a pack"
+    let .comptime (.int _ i) _ ← arg 1 | lfail "F-Access" "a pack's index is known at compile time"
+    let some b := es[i]? | lfail "F-Access" s!"the pack has {es.length} elements, so there is no element {i}"
+    if fname == "compiler.packs.get" then continueWith (some b)
+    else
+      let some t := bindingType b | lfail "F-Access" "a function in a pack has no type"
+      continueWith (some (.type t))
+  | "std.extract_element" | "std.insert_element" =>
+    let a ← arg 0
+    let some (.array et n) := bindingType a | lfail "TF-Construct" s!"`{fname}` takes an array"
+    let ix ← arg 1
+    let arrTy ← erase (.array et n)
+    let ety ← erase et
+    match ix with
+    | .comptime (.int _ i) _ =>
+      if i ≥ n then lfail "TF-Construct" s!"index {i} is outside an array of {n}"
+      if fname == "std.extract_element" then
+        if let .comptime (.agg fs) _ := a then return ← continueWith (some (.comptime fs[i]! et))
+        let av ← runtimeOperand c a "the array"
+        continueWith (some (.value (← emitValue .aggGet arrTy [av] [i] ety) et))
+      else
+        let nv ← arg 2
+        checkBinding c nv et "the new element"
+        let av ← runtimeOperand c a "the array"
+        let x ← runtimeOperand c nv "the new element"
+        continueWith (some (.value (← emitValue .aggSet arrTy [av, x] [i] arrTy) (.array et n)))
+    | _ =>
+      -- A runtime index goes through memory: the array in a stack slot, `elem_ptr`.
+      let av ← runtimeOperand c a "the array"
+      let iv ← runtimeOperand c ix "the index"
+      let slot ← emitValue .alloca arrTy [] [0] .ptr
+      discard <| emitNode .store arrTy [slot, av] [0]
+      let p ← emitValue .elemPtr ety [slot, iv] [] .ptr
+      if fname == "std.extract_element" then
+        continueWith (some (.value (← emitValue .load ety [p] [0] ety) et))
+      else
+        let nv ← arg 2
+        checkBinding c nv et "the new element"
+        discard <| emitNode .store ety [p, ← runtimeOperand c nv "the new element"] [0]
+        continueWith (some (.value (← emitValue .load arrTy [slot] [0] arrTy) (.array et n)))
+  | _ =>
+  if machineTierFunctions.contains fname then
+    lfail "T-Tier" s!"`{fname}` is machine-tier code; a body that uses labels and jumps is a straight list of lines with no blocks"
+  let some prim := Std.prims.lookup fname
+    | lfail "I-Extern" s!"`{fname}` is not a function of this program or of the std or compiler core this specification defines"
+  match prim with
+  | .identity => continueWith (some (← arg 0))
+  | .stackAllocate =>
+    let t ← typeArg 0
+    if c.frame.stage == .comptime then lfail "C-Call" "std.stack.allocate runs when the program runs"
+    continueWith (some (.value (← emitValue .alloca (← erase t) [] [0] .ptr) (.pointer t)))
+  | .functionAddress =>
+    let [fp] := arguments | lfail "WF-Type" "std.functions.address takes a function"
+    let .func e ← needBinding c environment fp | lfail "IR-Call" s!"`{fp}` is not a function"
+    let some (ps, rt) ← monomorphic? c e
+      | lfail "C-Specialize" s!"`{fp}` is generic, so it has no one address"
+    let functionIndex ← instanceOf c e .runtime (ps.map fun (n, t) => (n, .runtime t)) rt
+    continueWith (some (.comptime (.func functionIndex) (.fnptr (ps.map (·.2)) rt)))
+  | .extractField =>
+    let [vp, fp] := arguments | lfail "WF-Type" "std.extract_field takes a value and a field"
+    let (i, kf, ft) ← fieldOf c environment fp
+    let v ← needBinding c environment vp
+    checkBinding c v (.agg i) "the aggregate"
+    if let .comptime (.agg fs) _ := v then return ← continueWith (some (.comptime fs[kf]! ft))
+    let x ← runtimeOperand c v "the aggregate"
+    continueWith (some (.value (← emitValue .aggGet (.agg i) [x] [kf] (← erase ft)) ft))
+  | .insertField =>
+    let [vp, fp, np] := arguments | lfail "WF-Type" "std.insert_field takes a value, a field and a new value"
+    let (i, kf, ft) ← fieldOf c environment fp
+    let v ← needBinding c environment vp
+    let nv ← needBinding c environment np
+    checkBinding c v (.agg i) "the aggregate"
+    checkBinding c nv ft "the new field value"
+    match v, nv with
+    | .comptime (.agg fs) t, .comptime x _ => continueWith (some (.comptime (.agg (fs.set kf x)) t))
+    | _, _ =>
+      let a ← runtimeOperand c v "the aggregate"
+      let x ← runtimeOperand c nv "the new field value"
+      continueWith (some (.value (← emitValue .aggSet (.agg i) [a, x] [kf] (.agg i)) (.agg i)))
+  | .fieldPointer =>
+    let [pp, fp] := arguments | lfail "WF-Type" "std.types.field_pointer takes a pointer and a field"
+    let (i, kf, ft) ← fieldOf c environment fp
+    let p ← needBinding c environment pp
+    checkBinding c p (.pointer (.agg i)) "the pointer"
+    let pv ← runtimeOperand c p "the pointer"
+    continueWith (some (.value (← emitValue .fieldPtr (.agg i) [pv] [kf] .ptr) (.pointer ft)))
+  | .fence =>
+    let [op] := arguments | lfail "WF-Atomic" "std.atomics.fence takes its ordering"
+    let o ← orderingArgument c environment fname op
+    if c.frame.stage == .comptime then lfail "C-Call" "std.atomics.fence runs when the program runs"
+    discard <| emitNode .fence .void [] [o]
+    continueWith none
+  | .atomic integer float =>
+    -- [MEM-Atomic] An atomic operation: the pointer, its operands, then the ordering.
+    if c.frame.stage == .comptime then
+      lfail "C-Call" s!"`{fname}` runs when the program runs, but this line must be known at compile time"
+    let some op := arguments.getLast? | lfail "WF-Atomic" s!"`{fname}` takes its ordering last"
+    let o ← orderingArgument c environment fname op
+    let p :: values ← arguments.dropLast.mapM (needBinding c environment)
+      | lfail "WF-Type" s!"`{fname}` takes a pointer first"
+    let some (.pointer pt) := bindingType p | lfail "WF-Type" s!"`{fname}` takes a pointer first"
+    let operation := match pt, float with
+      | .float _, some f => f
+      | _, _ => integer
+    let ty ← erase pt
+    let operandCount := match operation with
+      | .atomicLoad => 0 | .atomicCompareExchange => 2 | _ => 1
+    if values.length != operandCount then
+      lfail "WF-Type" s!"`{fname}` takes a pointer, {operandCount} values and an ordering"
+    for v in values do checkBinding c v pt s!"a value of `{fname}`"
+    lift (checkAtomic operation ty (.ptr :: values.map fun _ => ty) [o])
+    let operands ← (p :: values).mapM (runtimeOperand c · s!"an operand of `{fname}`")
+    if operation == .atomicStore then
+      discard <| emitNode operation ty operands [o]
+      continueWith none
+    else continueWith (some (.value (← emitValue operation ty operands [o] ty) pt))
+  | .operatingSystem params result =>
+    -- [OS-Thread] A function of the operating system layer: a call of its prototype.
+    if c.frame.stage == .comptime then
+      lfail "C-Call" s!"`{fname}` runs when the program runs, but this line must be known at compile time"
+    let bs ← arguments.mapM (needBinding c environment)
+    if bs.length != params.length then
+      lfail "WF-Type" s!"`{fname}` takes {params.length} arguments"
+    let mut operands : List VarId := []
+    for (b, want) in bs.zip params do
+      let some t := bindingType b | lfail "WF-Type" s!"an argument of `{fname}` is {describe b}, where a value is expected"
+      unless (← erase t) == want do
+        lfail "WF-Type" s!"an argument of `{fname}` has type {t}, which is not {(STy.ofTy want).render}"
+      operands := operands ++ [← runtimeOperand c b s!"an argument of `{fname}`"]
+    let some v ← callOs fname params result operands
+      | lfail "OS-Thread" s!"`{fname}` gives a value"
+    let .int w signed := result | lfail "OS-Thread" s!"`{fname}` gives an integer"
+    continueWith (some (.value v (STy.ofTy (.int w signed))))
+  | prim =>
+  let bs ← arguments.mapM (needBinding c environment)
+  let types := bs.map bindingType
+  let some t0 := types.headD none | lfail "WF-Type" s!"`{fname}` takes values"
+  -- [STD-Prim] Reinterpreting a pointer as another pointer type is no node.
+  if prim matches .reinterpret then
+    if let (some (.pointer _), [b]) := (types.headD none, bs) then
+      let dest ← declared
+      if let .pointer _ := dest then
+        match b with
+        | .value v _ => return ← continueWith (some (.value v dest))
+        | .comptime v _ => return ← continueWith (some (.comptime v dest))
+        | _ => pure ()
+  let sameAll (what : String) : L Unit := do
+    for t in types do
+      unless t == some t0 do lfail "WF-Type" s!"`{fname}` takes {what} of one type"
+  let ((operation, ty, immediates, out) : Opcode × Ty × List Int × STy) ← match prim with
+    | .arith i fo _ =>
+      sameAll "operands"
+      match t0 with
+      | .float _ =>
+        let some operation := fo | lfail "N-Kind" s!"`{fname}` takes integers"
+        pure (operation, ← erase t0, [], if operation.cls == .floatCompare then STy.u1 else t0)
+      | .int .. =>
+        let some operation := i | lfail "N-Kind" s!"`{fname}` takes floats"
+        pure (operation, ← erase t0, [], if operation.cls == .compare then STy.u1 else t0)
+      | .pointer _ =>
+        let some operation := i | lfail "N-Kind" s!"`{fname}` takes floats"
+        unless operation.cls == .compare do lfail "N-Kind" s!"`{fname}` does not take pointers"
+        pure (operation, Ty.ptr, [], STy.u1)
+      | t => lfail "N-Kind" s!"`{fname}` takes numbers, not {t}"
+    | .overflow operation => sameAll "operands"; pure (operation, ← erase t0, [], STy.u1)
+    | .squareRoot => pure (.fsqrt, ← erase t0, [], t0)
+    | .logicalNot => pure (.not, .u1, [], STy.u1)
+    | .logicalAnd => pure (.and, .u1, [], STy.u1)
+    | .convert =>
+      let dest ← declared
+      let operation : Opcode ← match t0, dest with
+        | .int .., .int .. => pure (if fname == "std.numbers.widen" then .widen else .truncate)
+        | .float _, .float _ => pure .fConvert
+        | .float _, .int .. => pure .fToI
+        | .int .., .float _ => pure .iToF
+        | _, _ => lfail "N-Convert" s!"`{fname}` converts between numbers"
+      pure (operation, ← erase dest, [], dest)
+    | .reinterpret =>
+      let dest ← declared
+      pure (if t0.isPointer then .ptrToInt else .bitcast, ← erase dest, [], dest)
+    | .load vol =>
+      let .pointer pt := t0 | lfail "WF-Type" "std.pointers.load takes a pointer"
+      if d.ty != .deduce then
+        let dt ← declared
+        unless dt == pt do lfail "WF-Type" s!"a load through a pointer to {pt} yields a {pt}, not {dt}"
+      pure (if vol then .loadVolatile else .load, ← erase pt, [0], pt)
+    | .store vol =>
+      let .pointer pt := t0 | lfail "WF-Type" "std.pointers.store takes a pointer"
+      unless types[1]? == some (some pt) do lfail "WF-Type" s!"a store through a pointer to {pt} stores a {pt}"
+      pure (if vol then .storeVolatile else .store, ← erase pt, [0], STy.void)
+    | .offset => pure (.ptrAdd, Ty.ptr, [], t0)
+    | .difference => pure (.ptrDiff, Ty.i64, [], STy.i64)
+    | .isNull => pure (.eq, Ty.ptr, [], STy.u1)
+    | _ => lfail "I-Extern" s!"`{fname}` is not translated"
+  -- [C-Call] A pure primitive folds when all its operands are known.
+  if foldable operation && c.frame.stage != .interpreted && ty != .ptr && bs.all (· matches .comptime ..) then
+    let values := bs.filterMap fun | .comptime v _ => some v | _ => none
+    let argTys ← (types.filterMap id).mapM erase
+    return ← continueWith (← foldPrim c operation ty argTys values immediates out)
+  if c.frame.stage == .comptime then
+    lfail "C-Call" s!"`{fname}` runs when the program runs, but this line must be known at compile time"
+  let operandVars ← bs.mapM (runtimeOperand c · s!"an operand of `{fname}`")
+  let operandVars ← if prim matches .isNull then
+      pure (operandVars ++ [← emitValue .nullptr .ptr [] [] .ptr])
+    else pure operandVars
+  let values := if prim matches .arith _ _ true && ty matches .float _ then operandVars.reverse else operandVars
+  if out == .void then
+    discard <| emitNode operation ty values immediates
+    continueWith none
+  else
+    let v ← emitValue operation ty values immediates (← erase out)
+    continueWith (some (.value v out))
+
+/-- An ordering argument: one of the `std.atomics` orderings, known at compile time (`[STD-Const]`). -/
+partial def orderingArgument (c : Context) (environment : Env) (fname : String) (p : Path) : L Int := do
+  match ← needBinding c environment p with
+  | .comptime (.int _ o) _ =>
+    if (orderingOfImmediate o).isSome then pure (o : Int)
+    else lfail "WF-Atomic" s!"{o} is not one of the orderings `{fname}` takes"
+  | _ => lfail "WF-Atomic" s!"the ordering of `{fname}` is known at compile time: std.atomics.acquire, release, acquire_release or sequentially_consistent"
+
+/-- A pure primitive on known operands, computed by `[IR-Exec]`. -/
+partial def foldPrim (c : Context) (operation : Opcode) (ty : Ty) (argTys : List Ty) (values : List CVal) (immediates : List Int)
+    (out : STy) : L (Option Binding) := do
+  let m ← snapshot c
+  let varTys : _root_.Std.HashMap VarId Ty := (argTys.zipIdx.map fun (t, i) => (i, t)).foldl (fun h (i, t) => h.insert i t) {}
+  let context : Doir.Context := { m, varTys := #[varTys], host := defaultHost }
+  let environment : _root_.Std.HashMap VarId Value := (values.zipIdx.map fun (v, i) => (i, v.toValue m)).foldl (fun h (i, v) => h.insert i v) {}
+  let memory : Memory := { blocks := #[], nextAddress := 4096 }
+  -- An instruction that takes the state takes it last.
+  let environment := environment.insert values.length .state
+  let arguments := List.range (values.length + if operation.takesState then 1 else 0)
+  match evalInst context 0 environment memory { operation, ty, arguments, immediates } with
+  | .ok effect =>
+    match effect.value.bind (CVal.ofValue m) with
+    | some v => pure (some (.comptime v out))
+    | none => lfail "C-Call" s!"`{operation.mnemonic}` gave no value at compile time"
+  | .error (.trapped t) => lfail "C-Call" s!"`{operation.mnemonic}` traps ({t.name}) on these values, known at compile time"
+  | .error o => lfail "C-Call" s!"`{operation.mnemonic}` cannot be computed at compile time: {o.render}"
+
+/-- A message argument as text, for a compile-time diagnostic. -/
+partial def messageText (b : Binding) : L String := do
+  match b with
+  | .comptime (.global g _) _ =>
+    match (← get).strings[g]? with
+    | some bs => pure ((String.fromUTF8? ⟨(bs.dropLast).toArray⟩).getD "")
+    | none => pure ""
+  | _ => pure "(no message)"
+
+/-- The runtime parameters and result of a function that is not generic: every parameter a runtime value of a written type, and the result written (`[C-Specialize]`). -/
+partial def monomorphic? (c : Context) (e : Entry) : L (Option (List (Name × STy) × STy)) := do
+  let some (ps, r, sc) := c.table.fnType? e.scope e.declaration.ty | return none
+  let cAt := ctxAt c sc
+  let mut out : Array (Name × STy) := #[]
+  for p in ps do
+    match p with
+    | .typed n (.path q) _ false =>
+      let ty ← elabType cAt [] (.path q)
+      if ty.alwaysComptime then return none
+      out := out.push (n, ty)
+    | _ => return none
+  let rt ← match r with
+    | none => pure STy.void
+    | some .deduce => return none
+    | some t => elabType cAt [] t
+  if rt.alwaysComptime then return none
+  return some (out.toList, rt)
+
+/-- **[X-Lower] Lowering a program.**
+Declared aggregates take positions in the order they are declared.
+Every function that is not generic is lowered, every namespace-level value is computed (`[C-Call]`), every `_` line at namespace level is run for what it checks, and a script's root becomes its entry, `%root` (`[L-Entry]`).
+Generic functions are lowered only as instances a call or an address asks for (`[C-Specialize]`). -/
+partial def lowerAll (c : Context) (p : Program) : L Unit := do
+  for e in c.table.entries do
+    if Table.isAggregate e then discard <| aggIndex (.declared e.path) (".".intercalate e.path)
+  for e in c.table.entries do
+    let d := e.declaration
+    if d.ty.isMarker "namespace" || Table.isAggregate e then continue
+    if c.table.isFunction e then
+      if d.value.isSome && !(fnFlags c e).contains "compiler.stages.always_comptime" then
+        if let some (ps, rt) ← monomorphic? c e then
+          discard <| instanceOf c e .runtime (ps.map fun (n, t) => (n, .runtime t)) rt
+    else
+      -- A type a function body computes may name the body's deduced types, so it is computed where the body runs, not here.
+      let inBody := c.table.entries.any fun f =>
+        f.path != e.path && f.path.isPrefixOf e.path && c.table.isFunction f
+      unless inBody do
+        match d.value with
+        | some (.call ..) | some (.constant _) | some (.block _) => discard <| entryBinding c e
+        | _ => pure ()
+  for e in c.table.effects do discard <| foldEntry c e
+  if isScript p then
+    let root : Entry :=
+      { path := ["%root"], declaration := .mk .default "%root" (.function [] none) (some (.block p)), scope := [] }
+    discard <| instanceOf c root .runtime [] .void
+  drain c
+
+end
+
+mutual
+/-- Renumber the functions a region calls or takes the address of. -/
+partial def Region.remapFunctions (f : Nat → Nat) : Region → Region
+  | .mk a ns r => .mk a (ns.map (Node.remapFunctions f)) r
+partial def Node.remapFunctions (f : Nat → Nat) : Node → Node
+  | .simple operation ty arguments immediates outputs =>
+    if operation == .call || operation == .tailCall || operation == .funcAddr then
+      .simple operation ty arguments (immediates.map fun i => ((f i.toNat : Nat) : Int)) outputs
+    else .simple operation ty arguments immediates outputs
+  | .gamma p cs instruction bs outputs => .gamma p cs instruction (bs.map (Region.remapFunctions f)) outputs
+  | .theta instruction b outputs => .theta instruction (Region.remapFunctions f b) outputs
+end
+
+/-- The module without the instances only the compile-time interpreter runs (`[C-Interpret]`): no runtime function calls one. -/
+def pruneComptime (m : Module) (keep : List Bool) : Module :=
+  let kept := (m.functions.zip keep).zipIdx.filterMap fun ((_, k), i) => if k then some i else none
+  let index (i : Nat) : Nat := (kept.idxOf? i).getD i
+  let functions := (m.functions.zip keep).filterMap fun (f, k) =>
+    if k then some { f with body := f.body.map (Region.remapFunctions index) } else none
+  { m with functions := functions }
+
+/-- A program's graph, with the functions whose bodies are machine-tier code: their position in the module, their declaration, and the table their names resolve in. -/
+structure Lowered where
+  module : Module
+  table : Table
+  machine : List (Nat × Entry)
+
+/-- **[X-Lower]** The graph of a program, verified (`[IR-Verify]`).
+A machine-tier function is a function of the module without a body here; `10_Machine` gives it its code. -/
+def lowerProgramFull (p : Program) (autoRuntime : Bool := false) : Check Lowered := do
+  checkBlocks p
+  let t ← buildTable p
+  let c : Context :=
+    { table := t, autoRuntime,
+      frame := { scope := [], view := 0, exit := 0, result := .void, stage := .comptime } }
+  let (m, s) ← (do lowerAll c p; snapshot c : L Module).run {}
+  let keep := s.functions.toList.map (·.stage != .interpreted)
+  let m := pruneComptime m keep
+  verifyModule m
+  let kept := (s.functions.toList.zip keep).filter (·.2) |>.map (·.1)
+  let machine := kept.zipIdx.filterMap fun (f, i) => if f.body matches .machine then some (i, f.entry) else none
+  pure { module := m, table := t, machine }
+
+def lowerProgram (p : Program) : Check Module := (·.module) <$> lowerProgramFull p
+
+/-- Read and lower a program's text (`[P-Read]`, `[X-Lower]`). -/
+def checkSource (source : String) : Check Module := do
+  match Parse.parseProgram source with
+  | .ok p => lowerProgram p
+  | .error s => .error (tagged s)
+
+end Doir.Lower
