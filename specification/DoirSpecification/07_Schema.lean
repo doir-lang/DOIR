@@ -352,7 +352,8 @@ def Opcode.takesState : Opcode → Bool
 /-- **[IR-Pure] Pure nodes have no effect but their result.**
 
 An unused pure node may be deleted and two identical pure nodes may be merged.
-A node is pure exactly when it takes no state. -/
+A node is pure exactly when it takes no state.
+`[IR-Pure-Effect]` proves that the evaluator keeps this promise: a pure node never traps, is never undefined, and changes nothing but its result. -/
 def Opcode.pure (operation : Opcode) : Bool := !operation.takesState
 
 theorem Opcode.ids_distinct : Opcode.all.Nodup := by decide

@@ -10,6 +10,8 @@ import DoirSpecification.«07_Schema»
 import DoirSpecification.«08_Typing»
 import MizuSpecification.«01_MemoryModel»
 import DoirSpecification.«09_Semantics»
+import DoirSpecification.Proofs.Pure
+import DoirSpecification.Proofs.Fuel
 import MizuSpecification.«02_Instructions»
 import MizuSpecification.«03_Machine»
 import MizuSpecification.«04_Target»

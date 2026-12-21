@@ -2649,6 +2649,7 @@ def Opcode.takesState : Opcode → Bool
 
 An unused pure node may be deleted and two identical pure nodes may be merged.
 A node is pure exactly when it takes no state.
+`[IR-Pure-Effect]` proves that the evaluator keeps this promise: a pure node never traps, is never undefined, and changes nothing but its result.
 
 ```lean
 def Opcode.pure (operation : Opcode) : Bool := !operation.takesState
@@ -4320,6 +4321,7 @@ end
 
 `run m f arguments` runs function `f` of module `m` on `arguments`, as the main thread, from the initial memory (`[MEM-Init]`) within a budget of `fuel` steps shared by all threads, and returns the outcome with the events the run produced.
 A run that has not finished when the fuel runs out is `outOfFuel`, which says nothing about the program; the comptime interpreter reports it as a timeout.
+A run that does not run out of fuel ends the same way under every larger budget (`[H-Fuel]`).
 
 Whenever a thread pauses (`[OS-Thread]`), `schedule` picks which ready thread runs next; by default the ready threads take turns.
 A program's behaviours are those of every schedule, and more: Mizu's memory model also allows outcomes no interleaving gives, which an engine on weakly ordered hardware may show.
@@ -4395,6 +4397,132 @@ An engine is `[H-Det]`-conforming when its runs refine this one on every input; 
 ```lean
 def lockstep (engines : List (Outcome × List Event)) (specification : Outcome × List Event) : Bool :=
   engines.all (refines · specification)
+```
+
+## Pure Nodes Have No Effect
+
+`[IR-Pure]` classes a node pure exactly when it takes no state, and promises that an unused pure node may be deleted and two identical ones merged.
+This file proves what that promise needs of the evaluator (`[IR-Pure-Effect]`): evaluating a pure node never traps, is never undefined, and leaves memory, events, allocations and the rest of the machine as they were.
+The only way it can fail is `stuck`, which a well-typed module never reaches (`[WF-Type]`).
+
+Traps are effects: `div`, `rem` and `f_to_i`, the only operations that can trap on a well-typed operand, take the state, so they are not pure (`[RV-State]`).
+
+A pure node may read memory, but only the base addresses of blocks, which a comparison of pointers, `ptr_diff` and `ptr_to_int` need (`[MEM-Ptr]`); its result depends on memory only through `Pointer.address` (`[IR-Pure-Address]`).
+
+### **[IR-Pure-Effect] A pure node has no effect but its result.**
+
+Evaluating a node whose opcode is pure (`[IR-Pure]`) gives its value with the memory unchanged, no events, no allocation and no memory access, or is stuck; it never traps and is never undefined.
+
+```lean
+theorem evalInst_pure (context : Context) (functionIndex : FuncId) (environment : Std.HashMap VarId Value)
+    (memory : Memory) (i : Inst) (h : i.operation.pure) :
+    PureEffect memory (evalInst context functionIndex environment memory i) := by
+  obtain ⟨operation, ty, arguments, immediates⟩ := i
+  simp only at h
+  cases operation <;> first | exact absurd h (by decide) | skip
+  all_goals unfold evalInst; simp only [Opcode.takesState, Opcode.cls]; pure_effect
+```
+
+### **[IR-Pure-Effect] A pure node leaves the machine as it was.**
+
+Run against the machine, a pure node never pauses and leaves the machine unchanged, whether it gives its values or is stuck.
+
+```lean
+theorem evalSimple_pure (context : Context) (functionIndex : FuncId) (i : Inst) (h : i.operation.pure) (s : Machine) :
+    (∃ values, evalSimple context functionIndex i s = .done (.ok values) s) ∨
+      (∃ reason, evalSimple context functionIndex i s = .done (.error (.stuck reason)) s) := by
+  have effect := evalInst_pure context functionIndex s.environment s.memory i h
+  obtain ⟨notSynchronizing, notState⟩ := pure_not_synchronizing h
+  unfold evalSimple
+  simp only [notSynchronizing, notState, Bool.false_eq_true, ↓reduceIte]
+  cases result : evalInst context functionIndex s.environment s.memory i with
+  | ok e =>
+    rw [result] at effect
+    obtain ⟨memory, events, alloca, access⟩ := effect
+    left
+    refine ⟨e.value.toList ++ [], ?_⟩
+    simp [bind, Eval.bind, pure, get, getThe, MonadStateOf.get, liftExec, result, memory, events, alloca, access, modify, modifyGet, MonadStateOf.modifyGet]
+  | error o =>
+    rw [result] at effect
+    obtain ⟨reason, rfl⟩ := effect
+    right
+    refine ⟨reason, ?_⟩
+    simp [bind, Eval.bind, pure, get, getThe, MonadStateOf.get, liftExec, result, throw, throwThe, MonadExceptOf.throw]
+```
+
+### **[IR-Pure-Address] A pure node reads memory only for addresses.**
+
+Two memories that give every pointer the same address give a pure node the same value.
+Every memory operation of `09_Semantics` keeps a block's base address, which `Memory.allocate` sets, so moving a pure node past stores, frees or later allocations does not change its value; that last step is by inspection, not proved here.
+
+```lean
+theorem evalInst_pure_address (context : Context) (functionIndex : FuncId) (environment : Std.HashMap VarId Value)
+    (memory memory' : Memory) (sameAddresses : Pointer.address memory = Pointer.address memory')
+    (i : Inst) (h : i.operation.pure) :
+    SameValue (evalInst context functionIndex environment memory i) (evalInst context functionIndex environment memory' i) := by
+  obtain ⟨operation, ty, arguments, immediates⟩ := i
+  simp only at h
+  cases operation <;> first | exact absurd h (by decide) | skip
+  all_goals unfold evalInst; simp only [Opcode.takesState, Opcode.cls]; (try rw [sameAddresses])
+  all_goals repeat (first | exact SameValue.refl _ | exact SameValue.ret _ _ _ | (apply SameValue.bind; intro _) | split)
+```
+
+## Fuel Only Bounds a Run
+
+A run of the graph semantics (`[IR-Run]`) is a Lean function of its inputs, so it is deterministic by construction (`[H-Det-Run]`).
+The one input that is not part of the program's meaning is `fuel`, which bounds three things at once: the steps all threads share, the nesting of regions and calls, and the scheduler's picks.
+This file proves that it only cuts a run short: a run that ends in anything other than `outOfFuel` ends the same way, with the same events, under every larger budget (`[H-Fuel]`), as Mizu's `[MZ-Fuel]` does for Mizu code.
+
+The proof is a simulation between the run with less fuel and the run with more.
+Two machines are related when they differ only in the steps left, the second having at least as many (`Machine.Below`).
+Two computations are related (`EvalBelow`) when, from related machines, either the first runs out of fuel, or both do the same thing: fail the same way, finish with related values, or pause with the same request and continue related.
+Every computation that never reads the step count is related to itself; the `below` tactic proves it by taking the computation apart.
+The loops bounded by the step count are related through `EvalBelow.forIn_range`: the shorter loop either ends as the longer one does, or runs off its end, which the code after it turns into `outOfFuel`.
+An induction on the nesting fuel then relates regions, nodes and calls (`EvalBelow.evaluation`), and one on the scheduler's fuel relates the schedules (`schedule_below`).
+
+### **[H-Fuel] Fuel only bounds a run.**
+
+If a run given `fuel` steps ends in anything other than running out of fuel, then given any `more ≥ fuel` steps it ends exactly the same way, with the same events.
+So an outcome that is not `outOfFuel` is the program's, not its budget's.
+
+```lean
+theorem run_fuel (m : Module) (f : FuncId) (arguments : List Value) {fuel more : Nat} (enough : fuel ≤ more)
+    (host : Host) (schedule : Schedule)
+    (ended : (run m f arguments fuel host schedule).1 ≠ .outOfFuel) :
+    run m f arguments more host schedule = run m f arguments fuel host schedule := by
+  unfold run at ended ⊢
+  split
+  · rfl
+  rename_i memory initial
+  rw [initial] at ended
+  simp only [runThreads, runThreadsRecording, Bool.false_eq_true, ↓reduceIte] at ended ⊢
+  have evaluation := EvalBelow.evaluation { m, varTys := (m.functions.map (functionVarTys m)).toArray, host } fuel more enough
+  have below := schedule_below (fun g xs => evaluation.2.2 g xs) schedule (2 * fuel + threadCapacity + 2)
+    (2 * more + threadCapacity + 2) 0 0 #[{ state := .ready none, clock := #[1] }] _ _
+    { memory, events := #[], steps := fuel, environment := {}, allocas := [], recording := none }
+    { memory, events := #[], steps := more, environment := {}, allocas := [], recording := none } (by omega)
+    (ResumesBelow.single fun _ t t' ht => (evaluation.2.2 f arguments).run t t' ht) ⟨more, enough, rfl⟩
+  revert ended below
+  generalize Doir.schedule _ _ (2 * fuel + threadCapacity + 2) _ _ _ _ _ = small
+  generalize Doir.schedule _ _ (2 * more + threadCapacity + 2) _ _ _ _ _ = big
+  intro ended below
+  obtain ⟨o, s⟩ := small
+  obtain ⟨o', s'⟩ := big
+  obtain ⟨same, ⟨_, _, h⟩⟩ := below ended
+  simp only at same h ⊢
+  rw [same, h]
+```
+
+### **[H-Det-Run] A run is a function of its inputs.**
+
+The same module, entry, arguments, fuel, host and schedule give the same outcome and events: the run is a Lean function, so this is `rfl`.
+It is here to record that nothing else, such as a clock or a random source, reaches a run; the nondeterminism of real threads is the `schedule` argument.
+
+```lean
+theorem run_deterministic (m : Module) (f : FuncId) (arguments : List Value) (fuel : Nat)
+    (host : Host) (schedule : Schedule) :
+    run m f arguments fuel host schedule = run m f arguments fuel host schedule :=
+  rfl
 ```
 
 ## The Instruction Set

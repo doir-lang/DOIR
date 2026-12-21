@@ -1303,15 +1303,18 @@ inductive ThreadState where
   | finished (result : Option Value) (joined : Bool)
   deriving Inhabited
 
-/-- A thread the scheduler is not running: where it is, what it does when it runs again, and its part of the machine. -/
+/-- A thread the scheduler is not running: where it is and its part of the machine.
+What it does when it runs again, its `Resume`, is kept beside it, so the scheduler's decisions read only this. -/
 structure Thread where
   state : ThreadState
-  resume : Option Value → Machine → Step (Option Value)
   environment : Std.HashMap VarId Value := {}
   allocas : List Nat := []
   depth : Nat := 0
   clock : Clock
   deriving Inhabited
+
+/-- What a thread does when it runs again, given the answer to its last request. -/
+abbrev Resume := Option Value → Machine → Step (Option Value)
 
 /-- A schedule picks which ready thread runs: given how many times the scheduler has picked so far, the index, modulo their number, into the ready threads in order. -/
 abbrev Schedule := Nat → Nat
@@ -1328,11 +1331,11 @@ def ThreadState.joins (state : ThreadState) (t : Nat) : Bool :=
   | _ => false
 
 /-- Run the threads until the main thread finishes, one thread fails, every thread waits, or `fuel` picks have been made.
-`ticket` numbers the next sleeper. -/
+`ticket` numbers the next sleeper; `resumes` holds each thread's `Resume`, at its index in `threads`. -/
 def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose : Schedule) :
-    Nat → Nat → Nat → Array Thread → Machine → Outcome × Machine
-  | 0, _, _, _, s => (.outOfFuel, s)
-  | fuel + 1, picks, ticket, threads, s =>
+    Nat → Nat → Nat → Array Thread → Array Resume → Machine → Outcome × Machine
+  | 0, _, _, _, _, s => (.outOfFuel, s)
+  | fuel + 1, picks, ticket, threads, resumes, s =>
     match threads[0]?.map (·.state) with
     | some (ThreadState.finished r _) => (.returned r, s)
     | _ =>
@@ -1344,15 +1347,15 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
     let answer := match thread.state with | .ready a => a | _ => none
     let s := { s with thread := t, environment := thread.environment, allocas := thread.allocas,
                       depth := thread.depth, clock := thread.clock }
-    let park (s : Machine) (state : ThreadState) (resume : Option Value → Machine → Step (Option Value)) : Thread :=
-      { state, resume, environment := s.environment, allocas := s.allocas, depth := s.depth, clock := s.clock }
-    let proceed (threads : Array Thread) (s : Machine) (ticket : Nat := ticket) :=
-      schedule callEntry choose fuel (picks + 1) ticket threads s
-    match thread.resume answer s with
+    let park (s : Machine) (state : ThreadState) : Thread :=
+      { state, environment := s.environment, allocas := s.allocas, depth := s.depth, clock := s.clock }
+    let proceed (threads : Array Thread) (s : Machine) (ticket : Nat := ticket) (resumes : Array Resume := resumes) :=
+      schedule callEntry choose fuel (picks + 1) ticket threads resumes s
+    match resumes[t]! answer s with
     | .done (.error o) s => (o, s)
     | .done (.ok r) s =>
       -- The thread's end releases to the join that takes its result.
-      let threads := threads.set! t (park s (.finished r false) thread.resume)
+      let threads := threads.set! t (park s (.finished r false))
       match (List.range threads.size).find? fun j => threads[j]!.state.joins t with
       | some j =>
         let threads := threads.modify j fun w => { w with state := .ready r, clock := w.clock.join s.clock }
@@ -1360,7 +1363,10 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
         proceed (threads.modify t fun d => { d with state := .finished r true }) s
       | none => proceed threads s
     | .pause s request resume =>
-      let threads := threads.set! t (park s (.ready none) resume)
+      let threads := threads.set! t (park s (.ready none))
+      let resumes := resumes.set! t resume
+      let proceed (threads : Array Thread) (s : Machine) (ticket : Nat := ticket) (resumes : Array Resume := resumes) :=
+        proceed threads s ticket resumes
       match request with
       | .yield => proceed threads s
       | .start f argument =>
@@ -1368,13 +1374,12 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
           proceed (threads.modify t fun w => { w with state := .ready (some (.int 64 0)) }) s
         else
           let n := threads.size
-          let child : Thread :=
-            { state := .ready none, resume := fun _ => callEntry f [argument], clock := s.clock.setAt n 1 }
+          let child : Thread := { state := .ready none, clock := s.clock.setAt n 1 }
           let threads := (threads.modify t fun w =>
             { w with state := .ready (some (.int 64 (BitVec.ofNat 64 n))), clock := s.clock.next t }).push child
           let s := { s with threaded := true }
           let s := (s.record .write (startLocation n) .release).record .read (startLocation n) .acquire (thread := n)
-          proceed threads s
+          proceed threads s (resumes := resumes.push fun _ => callEntry f [argument])
       | .join target =>
         if target == 0 || target == t || target ≥ threads.size then
           (.undefined s!"[OS-Thread] joining thread {target}, which is the main thread, the caller or no thread", s)
@@ -1410,9 +1415,9 @@ def runThreadsRecording (callEntry : FuncId → List Value → Eval (Option Valu
     (memory : Memory) (fuel : Nat) (choose : Schedule) (record : Bool) : Outcome × Machine :=
   let start : Machine := { memory, events := #[], steps := fuel, environment := {}, allocas := [],
                            recording := if record then some {} else none }
-  let mainThread : Thread := { state := .ready none, resume := fun _ => main, clock := #[1] }
+  let mainThread : Thread := { state := .ready none, clock := #[1] }
   -- Each step pauses at most twice, and each thread ends once.
-  schedule callEntry choose (2 * fuel + threadCapacity + 2) 0 0 #[mainThread] start
+  schedule callEntry choose (2 * fuel + threadCapacity + 2) 0 0 #[mainThread] #[fun _ => main] start
 
 def runThreads (callEntry : FuncId → List Value → Eval (Option Value)) (main : Eval (Option Value))
     (memory : Memory) (fuel : Nat) (choose : Schedule) : Outcome × Array Event :=
@@ -1423,6 +1428,7 @@ def runThreads (callEntry : FuncId → List Value → Eval (Option Value)) (main
 
 `run m f arguments` runs function `f` of module `m` on `arguments`, as the main thread, from the initial memory (`[MEM-Init]`) within a budget of `fuel` steps shared by all threads, and returns the outcome with the events the run produced.
 A run that has not finished when the fuel runs out is `outOfFuel`, which says nothing about the program; the comptime interpreter reports it as a timeout.
+A run that does not run out of fuel ends the same way under every larger budget (`[H-Fuel]`).
 
 Whenever a thread pauses (`[OS-Thread]`), `schedule` picks which ready thread runs next; by default the ready threads take turns.
 A program's behaviours are those of every schedule, and more: Mizu's memory model also allows outcomes no interleaving gives, which an engine on weakly ordered hardware may show. -/
