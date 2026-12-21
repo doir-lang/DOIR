@@ -54,7 +54,7 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 /-! ## Lockstep with the graph semantics
 
 **[MZ-Refine] Mizu refines the graph.**
-For every accepted worked program, its slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
+For every accepted worked program, its virtual code is well formed (`[MZ-VirtualWellFormed]`), so its slot code is valid by `[MZ-TargetValid]` and a trusted runtime may skip validating it; the lockstep still checks that the slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
 The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`). -/
 
@@ -67,6 +67,7 @@ def lockstepCase (c : Programs.Case) : Option String :=
       match ofLowered { module := m, table := {}, machine := [] } >>= fun p => do pure (p, ← compile p) with
       | .error d => some s!"{c.tag}.{c.name}: no Mizu code: {d}"
       | .ok (machineProgram, program) =>
+        if !program.virtual.wellFormed then some s!"{c.tag}.{c.name}: the virtual code is not well formed (`[MZ-VirtualWellFormed]`)" else
         if !program.slots.valid then some s!"{c.tag}.{c.name}: the slot code is not valid (`[MZ-Valid]`)" else
         c.schedules.findSome? fun schedule =>
           let specification := Doir.run m f c.arguments (schedule := schedule)
@@ -100,6 +101,7 @@ def machineCase (c : Machine.Case) : Option String :=
     match Machine.checkSource c.source >>= compile with
     | .error d => some s!"T-Machine.{c.name}: no Mizu code: {d}"
     | .ok p =>
+      if !p.virtual.wellFormed then some s!"T-Machine.{c.name}: the virtual code is not well formed (`[MZ-VirtualWellFormed]`)" else
       if !p.slots.valid then some s!"T-Machine.{c.name}: the slot code is not valid (`[MZ-Valid]`)" else
       match p.module.functions.findIdx? (·.name == c.entry) with
       | none => some s!"T-Machine.{c.name}: no function `{c.entry}`"

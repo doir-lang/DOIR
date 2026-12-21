@@ -5133,8 +5133,7 @@ def selectVirtual (frame : SlotFrame) (fresh : Nat) (v : Virtual) : Emit Unit :=
     let reads := i.opcode.reads
     let writes := i.opcode.writes
     for field in reads do frame.fetch field.temporary (i.field field)
-    let rewritten := [Field.d, .a, .b, .c].foldl (fun j field =>
-      if i.field field == zero then j else j.setField field.temporary field) i
+    let rewritten := i.throughTemporaries
     if [Opcode.jump, .jumpIf, .jumpIfNot].contains i.opcode then
       emitTo rewritten (.label i.immediate.toNat)
     else
@@ -5156,47 +5155,11 @@ def compile (p : VirtualProgram) : Except String SlotProgram := do
   let prototypes : Array Prototype := p.functions.filterMap fun
     | .prototype q => some q
     | .definition _ => none
-  let mut prototypeIndex : Nat := 0
-  let mut functions : Array (Array Item) := #[]
-  for entry in p.functions do
-    match entry with
-    | .definition f => functions := functions.push (← selectFunction f)
-    | .prototype _ =>
-      functions := functions.push
-        #[.slot (.instruction { opcode := .host, immediate := prototypeIndex }),
-          .slot (.instruction { opcode := .jumpRegister, a := returnAddress })]
-      prototypeIndex := prototypeIndex + 1
-  -- Lay out: each function's first slot, and each label's slot.
-  let mut position := 1
-  let mut entries : Array Nat := #[]
-  let mut labels : Array (Std.HashMap Nat Nat) := #[]
-  for items in functions do
-    entries := entries.push position
-    let mut table : Std.HashMap Nat Nat := {}
-    for item in items do
-      match item with
-      | .place l => table := table.insert l position
-      | _ => position := position + 1
-    labels := labels.push table
-  let mut code : Array Slot := #[.instruction { opcode := .halt }]
-  for (items, f) in functions.toList.zipIdx do
-    for item in items do
-      match item with
-      | .slot s => code := code.push s
-      | .place _ => pure ()
-      | .to i target =>
-        let at_ ← match target with
-          | .label l => match (labels[f]?.getD {})[l]? with
-            | some k => pure k
-            | none => throw s!"label L{l} is never placed"
-          | .entry g => match entries[g]? with
-            | some k => pure k
-            | none => throw s!"there is no function {g}"
-        code := code.push (.instruction { i with immediate := at_ })
-  for s in code do
-    if let .instruction i := s then
-      unless i.fits do throw s!"{repr i.opcode} does not fit a slot"
-  pure { code, prototypes, entries := (p.addresses.toList.zip entries.toList), image := p.image }
+  let functions ← selectEntries p.functions.toList 0
+  let entries := entryPositions functions 1
+  let code := .instruction { opcode := .halt } :: (← resolveFunctions entries.toArray functions 1)
+  checkFits code
+  pure { code := code.toArray, prototypes, entries := p.addresses.toList.zip entries, image := p.image }
 ```
 
 ### **[MZ-TargetRefines] The target keeps the meaning.**
@@ -5732,7 +5695,7 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 ### Lockstep with the graph semantics
 
 **[MZ-Refine] Mizu refines the graph.**
-For every accepted worked program, its slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
+For every accepted worked program, its virtual code is well formed (`[MZ-VirtualWellFormed]`), so its slot code is valid by `[MZ-TargetValid]` and a trusted runtime may skip validating it; the lockstep still checks that the slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
 The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`).
 
