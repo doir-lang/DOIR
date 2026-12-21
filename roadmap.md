@@ -123,8 +123,11 @@ flowchart TD
     - Fuel `[MZ-Fuel]`: a run that ends with some fuel ends the same way with more; running out of steps is now `Stop.outOfSteps`, separate from stack exhaustion.
     - Invariants: `x0` stays zero and the register file keeps its size (`[MZ-Zero]`); scheduler validity is preserved (`[MZ-SchedulerValid]`), the thread array never exceeds its capacity, a thread is joined at most once, `wake` wakes the earliest sleepers, and deadlock is reported exactly when no thread can run.
       Join-once and the deadlock equivalence assume a valid scheduler.
+    - Target refinement `[MZ-TargetRefines]` (`compile_refines`, `Proofs/Refinement`): for well-formed virtual code whose functions have addresses of their own below `codeBase` and whose slot code's addresses fit 64 bits, every run that does not run out of steps, threaded or not, under any host, schedule and limits whose memory fits 64 bits, is matched by a run of the slot code `compile` makes that ends alike, with the same events, unless the virtual run is undefined or faults.
+      The proof relates each virtual thread to its slot thread (`ThreadRel`), matches each virtual step with slot steps (`ThreadRel.stepMatches`), lifts that to whole scheduler loops (`Runnable.simulates`), and closes with `[MZ-Simulation]`.
+    - Recording is invisible `[MZ-RecordingInvisible]` (`SlotProgram.runRecording_run`, `Proofs/Recording`): a recording run ends as the plain run does, with the same memory and events, so the target refinement holds of recording runs too (`compile_refines_recording`).
     - Memory-model soundness `[MZ-Sound]`: every execution a slot-code run records is consistent (`[MM-Closure]`, `[MM-Acyclic]`, `[MM-Ordered]`, `[MM-InterleavingSound]`).
-      Not yet proved: that the recording matches the values the run actually read.
+      Recordings are also faithful `[MZ-Faithful]` (`SlotProgram.runRecording_faithful`, `Proofs/Faithful`): when the program's accesses are uniform `[MM-Uniform]` (accesses touching a common byte share one address and one size), each read's recorded value is the value of the write it reads from `[MM-Faithful]`.
     - `Instruction.fits` now includes `Modifier.valid`, so the round trip needs a single hypothesis.
   - **Runtime semantics, core gaps and core proofs: done (2026-12-21).**
     The rule: what changes the meaning of a program goes into the specification now; what changes only speed or hardening waits for production (§4.4).
@@ -146,7 +149,7 @@ flowchart TD
       - `[IR-Pure]`: pure operations never trap, are never undefined and change nothing (their values read memory only through block addresses, whose stability is not yet proved);
       - `[H-Fuel]`: a run that ends ends the same way with more fuel.
     - The lockstep requires slot code and virtual code to end identically only for programs with a defined meaning; for undefined ones, their stack layouts differ, and each is checked against the graph alone.
-    - Known gaps: Mizu's heap state is accessed with plain accesses, so a recording of two threads using the heap shows a race the reference heap does not have; `[MZ-Sound]` does not prove recordings read the values the run read; type safety (progress and preservation) is next, after the `partial` definitions are made total.
+    - Known gaps: Mizu's heap state is accessed with plain accesses, so a recording of two threads using the heap shows a race the reference heap does not have; recordings are proved faithful only for uniform accesses (`[MZ-Faithful]`); type safety (progress and preservation) is next, after the `partial` definitions are made total.
 - **First pass (2026-12-20):** the modules are numbered in reading order (`00_Philosophy` … `14_Borrow`) and include the surface language (`03_Surface`), the machine tier (`10_Machine`) and Lean Mizu (`11_Mizu`).
   `lake exe specification-gate` and `lake exe grammar-check` pass (Lean executables); `doir-reference --self-test` prints its progress and takes about 17 seconds.
   - **Lean Mizu** (`11_Mizu`), DOIR's abstract machine:

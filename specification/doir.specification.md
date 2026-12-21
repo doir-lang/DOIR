@@ -3251,6 +3251,7 @@ inductive Ordering where
 
 `thread` 0 holds the initial writes.
 A write writes `value`; an update writes what it read plus `value` (a fetch-and-add; an exchange is modelled by the litmus tests as an add of the difference).
+An engine's recording (`[MM-Interleaving]`) also gives each access its `size` in bytes, the value its bytes held before it (`valueRead`) and after it (`valueWritten`), so the recording can be checked against what the run read (`[MM-Faithful]`); the litmus tests leave them 0.
 
 ```lean
 structure Event where
@@ -3259,6 +3260,9 @@ structure Event where
   location : Nat
   ordering : Ordering
   value : Nat
+  size : Nat := 0
+  valueRead : Nat := 0
+  valueWritten : Nat := 0
   deriving Repr, Inhabited
 ```
 
@@ -3563,22 +3567,24 @@ structure Interleaving where
 
 ### **[MM-InterleavingAdd] Add an event**
 
-of thread `thread + 1` (thread 0 holds the initial writes).
-An access to a location no event has written yet gets the location's initial write first.
+of thread `thread + 1` (thread 0 holds the initial writes), accessing `size` bytes that held `valueRead` before it and `valueWritten` after it.
+An access to a location no event has written yet gets the location's initial write first, which wrote what the access found; before a write, which no event can read it from, it wrote what the write did.
 
 ```lean
-def add (s : Interleaving) (thread : Nat) (kind : Kind) (location : Nat) (ordering : Ordering) : Interleaving :=
-  let e : Event := { thread := thread + 1, kind, location, ordering, value := 0 }
+def add (s : Interleaving) (thread : Nat) (kind : Kind) (location : Nat) (ordering : Ordering)
+    (size valueRead valueWritten : Nat := 0) : Interleaving :=
+  let e : Event := { thread := thread + 1, kind, location, ordering, value := 0, size, valueRead, valueWritten }
   if fresh : kind != .fence && !hasWrite s.events location then
-    let wellFormed := s.wellFormed.push (initialWrite location)
+    let initial := initialWrite location size (if kind == .write then valueWritten else valueRead)
+    let wellFormed := s.wellFormed.push initial
       (.inr ⟨rfl, by simp only [Bool.and_eq_true, Bool.not_eq_true'] at fresh; exact fresh.2⟩)
-      (by simp [initialWrite, Event.isRead])
-    { events := (s.events.push (initialWrite location)).push e,
+      (by simp [initial, initialWrite, Event.isRead])
+    { events := (s.events.push initial).push e,
       wellFormed := wellFormed.push e (.inl (by simp [e, Event.isInitial])) (fun _ => by
         unfold hasWrite
         apply List.any_eq_true.mpr
         refine ⟨s.events.size, List.mem_range.mpr (by simp), ?_⟩
-        simp [writes, initialWrite, Event.isWrite, e]) }
+        simp [writes, initial, initialWrite, Event.isWrite, e]) }
   else
     { events := s.events.push e,
       wellFormed := s.wellFormed.push e (.inl (by simp [e, Event.isInitial])) (fun read => by
@@ -3607,6 +3613,29 @@ Its execution is ordered (`[MM-Ordered]`) by the order its events ran in, with t
 ```lean
 theorem isConsistent : s.execution.isConsistent = true :=
   s.execution.isConsistent_of_ordered s.order s.ordered s.isAtomic
+```
+
+### Faithful recordings
+
+### **[MM-Uniform] Accesses of one shape**
+
+: every two accesses at one location have one size, and two accesses that touch a common byte are at one location.
+`[MM-Execution]` names a location by the address of its first byte, so the model describes a program's memory only when its accesses are uniform.
+
+```lean
+def Uniform (x : Execution) : Prop :=
+  ∀ a b, a < x.size → b < x.size → (x.event a).isFence = false → (x.event b).isFence = false →
+    ((x.event a).location = (x.event b).location → (x.event a).size = (x.event b).size) ∧
+      (x.overlap a b → (x.event a).location = (x.event b).location)
+```
+
+### **[MM-Faithful] A faithful recording**
+
+: the value each read found is the value the write it reads from left.
+
+```lean
+def Faithful (x : Execution) : Prop :=
+  ∀ r w, x.readsFrom r = some w → (x.event r).valueRead = (x.event w).valueWritten
 ```
 
 ## Operational Semantics
@@ -4845,7 +4874,7 @@ Both use one meaning for each instruction (`execute`) and one scheduler (`runSch
 
 Undefined behaviour is the source language's to define.
 Mizu does not detect it: an access through a dangling pointer reads whatever the flat memory holds, and traps only when it leaves the memory (`outOfBounds`).
-Mizu reports undefined behaviour only from misused threads; a jump or call to an address that is no legal code target traps (`invalidCodeAddress`).
+Mizu reports undefined behaviour only from misused threads, and from virtual code that touches a frame the target lays out or calls an address that is no function's (`[MZ-Frame]`); in slot code a jump or call to an address that is no legal code target traps (`invalidCodeAddress`).
 
 ### Registers of slot code
 
@@ -4920,6 +4949,7 @@ Each memory access is an event of its thread (the model's thread `t + 1`, since 
 An atomic has its ordering: `atomic_load` is a read, `atomic_store` a write, and any other atomic an update, or a read when it writes nothing (a failed `atomic_compare_exchange`).
 `wait` is a sequentially consistent read of its address.
 The thread operations become events on locations of their own (`startLocation`, `endLocation`, `hostLocation`): `fork` is a release write that the new thread's first event, an acquire read, reads; a thread's end is a release write that the join that takes its result reads with an acquire read; a `wake` is a release update of its address that each thread it wakes reads with an acquire read; and a host call is an acquire-release update of one location all host calls share.
+Each access also records its size in bytes and what its bytes held before and after it, so the recording can be checked against what the run read (`[MM-Faithful]`); the thread operations' own locations have size 0, and `wake`'s update and the reads it releases have the 4 bytes of a `wait`.
 Recording starts when the second thread does, and `interleaving` makes each read read the latest write to its location (`[MM-Interleaving]`).
 `thread` is the running thread, which the scheduler sets before each step.
 
@@ -4933,7 +4963,7 @@ structure Recording where
 
 ### **[MZ-State] What the threads share**
 
-: memory, the end of the region the program may allocate in (`[MZ-Grow]`), the events so far, and the execution so far when the run records one (`[MZ-Record]`).
+: memory, the end of the region the program may allocate in (`[MZ-Grow]`), the events so far, the execution so far when the run records one (`[MZ-Record]`), and the frames of virtual code, which no access may touch (`[MZ-Frame]`).
 
 ```lean
 structure Shared where
@@ -4941,7 +4971,23 @@ structure Shared where
   memoryEnd : Nat := memoryBase
   events : Array Event := #[]
   recording : Option Recording := none
+  /-- The bytes `[low, high)` of each frame of virtual code that has not returned; slot code reserves none. -/
+  reserved : List (Nat × Nat) := []
   deriving Inhabited
+```
+
+### **[MZ-Access] Checking an access**
+
+of `count` bytes at `address`: the address it starts at, or a trap with `outOfBounds` when it touches a byte outside memory (`[MZ-Bounds]`).
+An access that touches a frame of virtual code is undefined (`[MZ-Frame]`); slot code has no such frames, so for it this is the bounds check alone.
+
+```lean
+def Shared.access (s : Shared) (limits : Limits) (address : Int) (count : Nat) : Except Stop Nat :=
+  match limits.access address count with
+  | none => throw (.trapped .outOfBounds)
+  | some a =>
+    if s.touchesFrame a count then throw (.undefined s!"an access of {count} bytes at {a}, in a frame of virtual code")
+    else pure a
 ```
 
 ### **[MZ-Grow] Growing the program's memory.**
@@ -4990,8 +5036,8 @@ def Shared.callPrototype (s : Shared) (host : Host) (p : Prototype) (words : Lis
 ### **[MZ-Execute] What an instruction does**
 
 , apart from control flow, `host` and the threads, which the code that runs it handles.
-`read` reads a register, `stackLimit` is the lowest address the running thread's stack may reach, and `limits` are the machine's (`[MZ-Limits]`).
-Every access that touches a byte outside memory traps with `outOfBounds` before it changes anything (`[MZ-Bounds]`), and every stack operation that would go below `stackLimit` traps with `stackOverflow`.
+`operand` gives the word in the register of each field, `d a b c`; the effect names the fields whose registers it writes, so the same effect serves code that keeps its registers elsewhere (`04_Target`); `stackLimit` is the lowest address the running thread's stack may reach, and `limits` are the machine's (`[MZ-Limits]`).
+Every access is checked before it changes anything (`[MZ-Access]`): one that touches a byte outside memory traps with `outOfBounds` (`[MZ-Bounds]`), and one that touches a frame of virtual code is undefined (`[MZ-Frame]`); every stack operation that would go below `stackLimit` traps with `stackOverflow`.
 
 - `load_immediate d`: `d` gets the immediate; `add_immediate d a i`: `a + i`, as 64 bits; `select d a b c`: `a` when `c` is not 0, else `b`.
 - Integer and float instructions read the low bits of `a` and `b` as their modifier's scalar and write the result, zero-extended; `add`, `subtract` and `multiply` write to `c` whether they overflowed.
@@ -5006,87 +5052,91 @@ Every access that touches a byte outside memory traps with `outOfBounds` before 
 - An atomic reads its location, writes what its base operation computes from the old value and `b` (or, for `atomic_compare_exchange`, writes `c` when the old value is `b`), and gives the old value.
 
 ```lean
-def execute (i : Instruction) (read : Register → BitVec 64) (shared : Shared)
+def execute (i : Instruction) (operand : Field → BitVec 64) (shared : Shared)
     (stackPointer stackLimit : Nat) (limits : Limits) : Except Stop Effect := do
-  let done (writes : List (Register × BitVec 64)) : Except Stop Effect :=
+  let done (writes : List (Field × BitVec 64)) : Except Stop Effect :=
     pure { writes, shared, stackPointer }
-  let outOfBounds : Except Stop Effect := throw (.trapped .outOfBounds)
-  let effective (r : Register) (offset : Int) : Int := ((read r).toNat : Int) + offset
+  let effective (field : Field) (offset : Int) : Int := ((operand field).toNat : Int) + offset
   match i.opcode with
-  | .loadImmediate => done [(i.d, BitVec.ofInt 64 i.immediate)]
-  | .addImmediate => done [(i.d, read i.a + BitVec.ofInt 64 i.immediate)]
-  | .select => done [(i.d, if read i.c != 0 then read i.a else read i.b)]
+  | .loadImmediate => done [(.d, BitVec.ofInt 64 i.immediate)]
+  | .addImmediate => done [(.d, operand .a + BitVec.ofInt 64 i.immediate)]
+  | .select => done [(.d, if operand .c != 0 then operand .a else operand .b)]
   | .add | .subtract | .multiply =>
-    let (v, overflowed) ← arithmetic i (read i.a) (read i.b)
-    done ([(i.d, v)] ++ if i.c != zero then [(i.c, truth overflowed)] else [])
-  | .divide | .remainder | .and | .or | .xor | .not | .shiftLeft | .shiftRight | .rotateLeft
-  | .rotateRight | .equal | .notEqual | .less | .lessEqual | .extend
-  | .floatAdd | .floatSubtract | .floatMultiply | .floatDivide | .floatNegate | .floatSquareRoot
-  | .floatEqual | .floatNotEqual | .floatLess | .floatLessEqual
-  | .floatToInteger | .integerToFloat | .floatConvert =>
-    done [(i.d, (← arithmetic i (read i.a) (read i.b)).1)]
+    let (v, overflowed) ← arithmetic i (operand .a) (operand .b)
+    done [(.d, v), (.c, truth overflowed)]
+  | .divide | .remainder | .and | .or | .xor | .shiftLeft | .shiftRight | .rotateLeft
+  | .rotateRight | .equal | .notEqual | .less | .lessEqual
+  | .floatAdd | .floatSubtract | .floatMultiply | .floatDivide
+  | .floatEqual | .floatNotEqual | .floatLess | .floatLessEqual =>
+    done [(.d, (← arithmetic i (operand .a) (operand .b)).1)]
+  | .not | .extend | .floatNegate | .floatSquareRoot | .floatToInteger | .integerToFloat | .floatConvert =>
+    -- One operand: the operation ignores the second.
+    done [(.d, (← arithmetic i (operand .a) 0).1)]
   | .load =>
     let .scalar s := i.modifier | throw (.fault "load needs a size")
-    let some a := limits.access (effective i.a i.immediate) s.bytes | outOfBounds
-    pure { writes := [(i.d, BitVec.ofNat 64 (shared.readBytes a s.bytes))], shared := shared.record .read a .nonAtomic,
+    let a ← shared.access limits (effective .a i.immediate) s.bytes
+    pure { writes := [(.d, BitVec.ofNat 64 (shared.readBytes a s.bytes))], shared := shared.record .read a .nonAtomic (size := s.bytes),
            stackPointer }
   | .store =>
     let .scalar s := i.modifier | throw (.fault "store needs a size")
-    let some a := limits.access (effective i.a i.immediate) s.bytes | outOfBounds
-    pure { shared := (shared.writeBytes a s.bytes (read i.b).toNat).record .write a .nonAtomic, stackPointer }
+    let a ← shared.access limits (effective .a i.immediate) s.bytes
+    pure { shared := (shared.writeBytes a s.bytes (operand .b).toNat).record .write a .nonAtomic (size := s.bytes),
+           stackPointer }
   | .loadVolatile =>
     let .scalar s := i.modifier | throw (.fault "a volatile load needs a type")
-    let some a := limits.access (read i.a).toNat s.bytes | outOfBounds
+    let a ← shared.access limits (operand .a).toNat s.bytes
     let v := BitVec.ofNat 64 (shared.readBytes a s.bytes)
-    let shared := shared.record .read a .nonAtomic
-    pure { writes := [(i.d, v)], shared := { shared with events := shared.events.push (.volatileLoad a s v) },
+    let shared := shared.record .read a .nonAtomic (size := s.bytes)
+    pure { writes := [(.d, v)], shared := { shared with events := shared.events.push (.volatileLoad a s v) },
            stackPointer }
   | .storeVolatile =>
     let .scalar s := i.modifier | throw (.fault "a volatile store needs a type")
-    let some a := limits.access (read i.a).toNat s.bytes | outOfBounds
-    let v := BitVec.ofNat 64 ((read i.b).toNat % 2 ^ s.width)
-    let shared := (shared.writeBytes a s.bytes v.toNat).record .write a .nonAtomic
+    let a ← shared.access limits (operand .a).toNat s.bytes
+    let v := BitVec.ofNat 64 ((operand .b).toNat % 2 ^ s.width)
+    let shared := (shared.writeBytes a s.bytes v.toNat).record .write a .nonAtomic (size := s.bytes)
     pure { shared := { shared with events := shared.events.push (.volatileStore a s v) }, stackPointer }
   | .copy =>
     let count := i.immediate.toNat
-    let some source := limits.access (read i.a).toNat count | outOfBounds
-    let some destination := limits.access (read i.d).toNat count | outOfBounds
+    let source ← shared.access limits (operand .a).toNat count
+    let destination ← shared.access limits (operand .d).toNat count
+    -- The read is recorded before the copy writes, so it records what the copy read.
+    let shared := if count == 0 then shared else shared.record .read source .nonAtomic (size := count)
     let shared := shared.copy destination source count
-    let shared := if count == 0 then shared
-      else (shared.record .read source .nonAtomic).record .write destination .nonAtomic
+    let shared := if count == 0 then shared else shared.record .write destination .nonAtomic (size := count)
     pure { shared, stackPointer }
   | .fence =>
     let ordering := match i.modifier with | .ordering o => o | _ => .sequentiallyConsistent
     pure { shared := shared.record .fence 0 ordering, stackPointer }
   | .stackAllocate =>
     let alignment := match i.modifier with | .alignment n => max n 1 | _ => 1
-    let size := (read i.a).toNat + i.immediate.toNat
+    let size := (operand .a).toNat + i.immediate.toNat
     let pointer := (stackPointer - size) / alignment * alignment
     if size > stackPointer || pointer < stackLimit then throw (.trapped .stackOverflow)
-    pure { writes := [(i.d, BitVec.ofNat 64 pointer)], shared, stackPointer := pointer }
+    pure { writes := [(.d, BitVec.ofNat 64 pointer)], shared, stackPointer := pointer }
   | .stackPush =>
     if stackPointer < stackLimit + 8 then throw (.trapped .stackOverflow)
-    let some pointer := limits.access (stackPointer - 8 : Nat) 8 | outOfBounds
-    pure { shared := (shared.writeBytes pointer 8 (read i.a).toNat).record .write pointer .nonAtomic,
+    let pointer ← shared.access limits (stackPointer - 8 : Nat) 8
+    pure { shared := (shared.writeBytes pointer 8 (operand .a).toNat).record .write pointer .nonAtomic (size := 8),
            stackPointer := pointer }
   | .stackPop =>
-    let some _ := limits.access stackPointer 8 | outOfBounds
-    pure { writes := [(i.d, BitVec.ofNat 64 (shared.readBytes stackPointer 8))],
-           shared := shared.record .read stackPointer .nonAtomic, stackPointer := stackPointer + 8 }
-  | .readStackPointer => done [(i.d, BitVec.ofNat 64 stackPointer)]
-  | .setStackPointer => pure { shared, stackPointer := (read i.a).toNat }
+    let _ ← shared.access limits stackPointer 8
+    pure { writes := [(.d, BitVec.ofNat 64 (shared.readBytes stackPointer 8))],
+           shared := shared.record .read stackPointer .nonAtomic (size := 8), stackPointer := stackPointer + 8 }
+  | .readStackPointer => done [(.d, BitVec.ofNat 64 stackPointer)]
+  | .setStackPointer => pure { shared, stackPointer := (operand .a).toNat }
   | .atomicLoad | .atomicStore | .atomicAdd | .atomicSubtract | .atomicAnd | .atomicOr
   | .atomicXor | .atomicExchange | .atomicMinimum | .atomicMaximum | .atomicCompareExchange
   | .atomicFloatAdd | .atomicFloatSubtract =>
     let .atomic s ordering := i.modifier | throw (.fault "an atomic needs a type and an ordering")
-    let some location := limits.access (read i.a).toNat s.bytes | outOfBounds
-    let old := BitVec.ofNat 64 (shared.readBytes location s.bytes)
-    let operand := BitVec.ofNat 64 ((read i.b).toNat % 2 ^ s.width)
+    let location ← shared.access limits (operand .a).toNat s.bytes
+    let before := shared.readBytes location s.bytes
+    let old := BitVec.ofNat 64 before
+    let given := BitVec.ofNat 64 ((operand .b).toNat % 2 ^ s.width)
     let (written, overflowed) : Option (BitVec 64) × Bool ← match i.opcode with
       | .atomicLoad => pure (none, false)
-      | .atomicStore | .atomicExchange => pure (some operand, false)
-      | .atomicCompareExchange => pure (if old == operand then some (read i.c) else none, false)
-      | _ => do let (v, o) ← arithmetic i old operand; pure (some v, o)
+      | .atomicStore | .atomicExchange => pure (some given, false)
+      | .atomicCompareExchange => pure (if old == given then some (operand .c) else none, false)
+      | _ => do let (v, o) ← arithmetic i old given; pure (some v, o)
     let shared := match written with
       | some v => shared.writeBytes location s.bytes v.toNat
       | none => shared
@@ -5095,10 +5145,9 @@ def execute (i : Instruction) (read : Register → BitVec 64) (shared : Shared)
       | .atomicStore, _ => .write
       | _, some _ => .update
       | _, none => .read
-    let shared := shared.record kind location ordering
-    let flag := if i.c != zero && (i.opcode == .atomicAdd || i.opcode == .atomicSubtract)
-      then [(i.c, truth overflowed)] else []
-    pure { writes := (if i.opcode == .atomicStore then [] else [(i.d, old)]) ++ flag, shared, stackPointer }
+    let shared := shared.record kind location ordering (size := s.bytes) (before := some before)
+    let flag := if i.opcode == .atomicAdd || i.opcode == .atomicSubtract then [(Field.c, truth overflowed)] else []
+    pure { writes := (if i.opcode == .atomicStore then [] else [(.d, old)]) ++ flag, shared, stackPointer }
   | operation => throw (.fault s!"{repr operation} is control flow, a host call or a thread operation")
 ```
 
@@ -5168,7 +5217,7 @@ def SlotProgram.codeTargets (p : SlotProgram) : Array Bool :=
 ### **[MZ-Step] One step of slot code.**
 
 `jump d i` continues at slot `i`, writing the return address of the next slot to `d`; `jump_if a i` and `jump_if_not a i` jump when `a` is, or is not, 1; `jump_register d a` jumps to the code address in `a`, a return address or a function's address, writing the return address to `d`, and traps `invalidCodeAddress` at any other address (`SlotProgram.slotAt`).
-`host i` calls prototype `i` on the argument registers and puts its result in `a0`; `halt` ends the thread with `a0`; `trap` stops with its trap.
+`host i` calls prototype `i` on the argument registers and puts its result in `a0`, or 0 when it gives none; `halt` ends the thread with `a0`; `trap` stops with its trap.
 
 ```lean
 def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared : Shared) (t : SlotThread) :
@@ -5212,10 +5261,7 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
       match shared.callPrototype host q words limits with
       | .error why => stop why
       | .ok (shared, result) =>
-        let t := match result with
-          | some v => t.write (argument 0) v
-          | none => t
-        (shared, { t with programCounter := next }, .run)
+        (shared, { t.write (argument 0) (result.getD 0) with programCounter := next }, .run)
   | .fork =>
     let child (n : Nat) : SlotThread :=
       { t.write i.d 0 with programCounter := i.immediate.toNat, stackPointer := limits.threadStackTop n,
@@ -5223,9 +5269,10 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
     (shared, { t with pending := i.d }, .fork child)
   | .join => (shared, { t with pending := i.d }, .join (t.read i.a).toNat)
   | .wait =>
-    let address := (t.read i.a).toNat
-    if !limits.inBounds address 4 then stop (.trapped .outOfBounds) else
-    let shared := shared.record .read address .sequentiallyConsistent
+    match shared.access limits (t.read i.a).toNat 4 with
+    | .error why => stop why
+    | .ok address =>
+    let shared := shared.record .read address .sequentiallyConsistent (size := 4)
     if shared.readBytes address 4 != (t.read i.b).toNat % 2 ^ 32 then
       (shared, { t.write i.d 1 with programCounter := next }, .run)
     else (shared, { t with pending := i.d }, .wait address)
@@ -5234,10 +5281,10 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
     -- Only the events and the recording outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
     let events := shared.events
     let recording := shared.recording
-    match execute i t.read shared t.stackPointer t.stackLimit limits with
+    match execute i (fun field => t.read (i.field field)) shared t.stackPointer t.stackLimit limits with
     | .error why => ({ events, recording }, t, .stop why)
     | .ok effect =>
-      let t := effect.writes.foldl (fun t (r, v) => t.write r v) t
+      let t := effect.writes.foldl (fun t (field, v) => t.write (i.field field) v) t
       (effect.shared, { t with stackPointer := effect.stackPointer, programCounter := next }, .run)
 ```
 
@@ -5257,6 +5304,7 @@ def SlotProgram.run (p : SlotProgram) (entry : Nat) (registers : List (Register 
 ### **[MZ-RunRecording] Running slot code, recording the execution**
 
 (`[MZ-Record]`): `run`, also giving the execution it recorded, or none for a run that never started a second thread.
+Recording changes nothing a run shows: it ends as `run` does, with the same memory and events (`SlotProgram.runRecording_run`, `Proofs/Recording`), so the target's refinement holds of it too (`compile_refines_recording`).
 
 ```lean
 def SlotProgram.runRecording (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
@@ -5271,8 +5319,8 @@ def SlotProgram.runRecording (p : SlotProgram) (entry : Nat) (registers : List (
 
 (`[MM-Consistent]`), whatever the program, arguments, host, fuel, schedule and limits.
 A recording is an interleaving (`[MM-Interleaving]`): Lean Mizu runs one thread at a time and records each event as it runs, so each read reads the latest write before it and the writes to a location take effect in the order they ran, and every interleaving is consistent (`[MM-InterleavingSound]`).
-What this does not prove is that the recording is faithful: that the value each load gives is the value of the write the recording says it reads.
-That holds only when accesses that overlap start at one address and have one width, as `[MM-Execution]` assumes, since an event's location is the address of its first byte and its value is not recorded.
+The recording is also faithful (`[MM-Faithful]`): the value each load gave is the value of the write the recording says it reads.
+`SlotProgram.runRecording_faithful` (`Proofs/Faithful`) proves it when the program's accesses are uniform (`[MM-Uniform]`): accesses that touch a common byte start at one address and have one size, as `[MM-Execution]` assumes, since an event's location is the address of its first byte.
 
 ```lean
 theorem SlotProgram.runRecording_isConsistent (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
@@ -5329,15 +5377,52 @@ structure VirtualProgram where
   deriving Inhabited
 ```
 
+### **[MZ-Frame] A call of virtual code takes a frame of its thread's stack**
+
+, the one slot code's calling convention lays out (`[MZ-Call]`), so the two kinds of code see the same stack addresses.
+
+Called with the stack pointer at `s`, a function takes the 16 bytes below `s` for its return address and its caller's frame pointer, then eight bytes below those for each register it names (`VirtualFunction.registers`), and moves the stack pointer down past all of them, by `VirtualFunction.frameBytes` and to a multiple of 16.
+Taking it traps as the pushes and the allocation of slot code's prologue do: with `stackOverflow` when it would pass the bottom of the stack, and `outOfBounds` when the return address or the frame pointer would be outside memory.
+The frame is `[low, s)`, where `low` is `s - 16 - 8 ×` the registers.
+
+The frame is the target's: an access of virtual code that touches a frame of any thread's calls that have not returned is undefined (`[MZ-Access]`), as is a call whose frame would.
+A call gives its frame back when it returns, or when it makes a tail call, before the call: its bytes read as 0 again, as slot code's epilogue leaves them.
+A call of a prototype takes no frame.
+
+```lean
+def takeFrame (function : VirtualFunction) (stackPointer stackLimit : Nat) (limits : Limits) (shared : Shared) :
+    Except Stop (Nat × Nat) := do
+  if stackPointer < stackLimit + 8 then throw (.trapped .stackOverflow)
+  if !limits.inBounds (stackPointer - 8 : Nat) 8 then throw (.trapped .outOfBounds)
+  if stackPointer - 8 < stackLimit + 8 then throw (.trapped .stackOverflow)
+  if !limits.inBounds (stackPointer - 16 : Nat) 8 then throw (.trapped .outOfBounds)
+  let framePointer := stackPointer - 16
+  let size := function.frameBytes
+  let pointer := (framePointer - size) / 16 * 16
+  if size > framePointer || pointer < stackLimit then throw (.trapped .stackOverflow)
+  let low := framePointer - 8 * function.registers.length
+  if shared.touchesFrame low (stackPointer - low) then
+    throw (.undefined s!"a call whose frame at {low} meets the frame of a call that has not returned")
+  pure (pointer, low)
+```
+
 ### **[MZ-VirtualStep] One step of virtual code.**
 
-A call of a definition pushes a frame; `ret` pops it, restores the stack pointer to what it was at the call, and gives the caller the result; the thread ends when its first call returns.
-A call of a prototype is the host's, after letting another thread run unless it is one of Mizu's own bindings, as `host` does.
+A thread's first step calls its first function.
+A call of a definition takes a frame (`[MZ-Frame]`) and pushes a call; `ret` gives the frame back, pops the call, restores the stack pointer to what it was at the call, and gives the caller the result, or 0 when it returns nothing; the thread ends when its first call returns.
+A call of a prototype is the host's, after letting another thread run unless it is one of Mizu's own bindings, as `host` does; a prototype that gives nothing gives 0, and a call with another number of arguments than the prototype takes is a fault.
+A tail call gives its frame back first, then makes the call in its caller's place.
 
 ```lean
 def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Nat)) (host : Host) (limits : Limits)
     (shared : Shared) (t : VirtualThread) : Shared × VirtualThread × Pause VirtualThread :=
   let stop (why : Stop) := (shared, t, Pause.stop why)
+  match t.starting with
+  | some (f, arguments) =>
+    match p.enter f arguments none t.stackPointer t.stackLimit limits shared with
+    | .error why => stop why
+    | .ok (frame, pointer, shared) => (shared, { t with frames := [frame], stackPointer := pointer, starting := none }, .run)
+  | none =>
   match t.frames with
   | [] => stop (.fault "a thread with no call")
   | frame :: callers =>
@@ -5346,46 +5431,56 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
     | _ => #[]
   let continueWith (frame : Frame) (t : VirtualThread) : VirtualThread :=
     { t with frames := { frame with programCounter := frame.programCounter + 1 } :: callers }
-  -- Return `value` to the caller, or end the thread.
-  let returnWith (shared : Shared) (t : VirtualThread) (value : Option (BitVec 64)) :
+  -- Give `frame` back and return `value` to the caller, or end the thread.
+  let returnWith (shared : Shared) (t : VirtualThread) (frame : Frame) (value : Option (BitVec 64)) :
       Shared × VirtualThread × Pause VirtualThread :=
+    let shared := shared.giveBack frame.low frame.stackPointer
     let t := { t with stackPointer := frame.stackPointer }
     match callers with
     | [] => (shared, { t with frames := [] }, .finish (value.getD 0))
     | caller :: rest =>
-      let caller := match frame.result, value with
-        | some r, some v => caller.write r v
-        | _, _ => caller
+      let caller := match frame.result with
+        | some r => caller.write r (value.getD 0)
+        | none => caller
       (shared, { t with frames := { caller with programCounter := caller.programCounter + 1 } :: rest }, .run)
-  -- Call function `f`: the host's for a prototype, else a new frame.
+  -- Call function `f`: the host's for a prototype, else a new call.
   let callFunction (f : Nat) (arguments : List (BitVec 64)) (result : Option Register) (tail : Bool) :
       Shared × VirtualThread × Pause VirtualThread :=
     match p.functions[f]? with
     | some (.prototype q) =>
+      if arguments.length != q.parameters then stop (.fault s!"prototype `{q.name}` takes {q.parameters} arguments")
+      else
+      -- A tail call gives its frame back before the host's call, as slot code tears its frame down before the stub.
+      let shared := if tail then shared.giveBack frame.low frame.stackPointer else shared
+      let frame := if tail then { frame with low := frame.stackPointer } else frame
+      let t := { t with frames := frame :: callers }
       if !q.isMizuBinding && !t.yielded then (shared, { t with yielded := true }, .yield)
       else
       let t := { t with yielded := false }
       match shared.callPrototype host q arguments limits with
-      | .error why => stop why
+      | .error why => (shared, t, .stop why)
       | .ok (shared, value) =>
-        if tail then returnWith shared t value
+        if tail then returnWith shared t frame value
         else
-          let frame := match result, value with
-            | some r, some v => frame.write r v
-            | _, _ => frame
+          let frame := match result with
+            | some r => frame.write r (value.getD 0)
+            | none => frame
           (shared, continueWith frame t, .run)
     | _ =>
-      let entryPointer := if tail then frame.stackPointer else t.stackPointer
-      let resultTo := if tail then frame.result else result
-      match p.enter f arguments resultTo entryPointer with
-      | .error why => stop why
-      | .ok callee =>
-        let frames := if tail then callee :: callers else callee :: frame :: callers
-        (shared, { t with frames, stackPointer := entryPointer }, .run)
+      if tail then
+        let shared := shared.giveBack frame.low frame.stackPointer
+        match p.enter f arguments frame.result frame.stackPointer t.stackLimit limits shared with
+        | .error why => (shared, t, .stop why)
+        | .ok (callee, pointer, shared) => (shared, { t with frames := callee :: callers, stackPointer := pointer }, .run)
+      else
+        match p.enter f arguments result t.stackPointer t.stackLimit limits shared with
+        | .error why => stop why
+        | .ok (callee, pointer, shared) =>
+          (shared, { t with frames := callee :: frame :: callers, stackPointer := pointer }, .run)
   match code[frame.programCounter]? with
   | none => stop (.fault s!"function {frame.function} runs off the end of its code")
   | some (.label _) => (shared, continueWith frame t, .run)
-  | some (.ret value) => returnWith shared t (value.map frame.read)
+  | some (.ret value) => returnWith shared t frame (value.map frame.read)
   | some (.call f arguments result) => callFunction f (arguments.map frame.read) result false
   | some (.tailCall f arguments) => callFunction f (arguments.map frame.read) none true
   | some (.callIndirect target arguments result) =>
@@ -5400,12 +5495,12 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
     match p.functionAt (frame.read target).toNat with
     | .error why => stop why
     | .ok f =>
-      match p.enter f [frame.read argument] none 0 with
+      match p.definition f [frame.read argument] with
       | .error why => stop why
       | .ok _ =>
         let child (n : Nat) : VirtualThread :=
-          let start := (p.enter f [frame.read argument] none (limits.threadStackTop n)).toOption.getD default
-          { frames := [start], stackPointer := limits.threadStackTop n, stackLimit := limits.threadStackLimit n }
+          { frames := [], starting := some (f, [frame.read argument]), stackPointer := limits.threadStackTop n,
+            stackLimit := limits.threadStackLimit n }
         (shared, { t with pending := d }, .fork child)
   | some (.instruction i) =>
   if i.opcode.yieldsFirst && !t.yielded then (shared, { t with yielded := true }, .yield)
@@ -5429,9 +5524,10 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
     | none => stop (.fault s!"there is no trap {i.immediate}")
   | .join => (shared, { t with pending := i.d }, .join (frame.read i.a).toNat)
   | .wait =>
-    let address := (frame.read i.a).toNat
-    if !limits.inBounds address 4 then stop (.trapped .outOfBounds) else
-    let shared := shared.record .read address .sequentiallyConsistent
+    match shared.access limits (frame.read i.a).toNat 4 with
+    | .error why => stop why
+    | .ok address =>
+    let shared := shared.record .read address .sequentiallyConsistent (size := 4)
     if shared.readBytes address 4 != (frame.read i.b).toNat % 2 ^ 32 then
       (shared, continueWith (frame.write i.d 1) t, .run)
     else (shared, { t with pending := i.d }, .wait address)
@@ -5440,10 +5536,10 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
     -- Only the events and the recording outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
     let events := shared.events
     let recording := shared.recording
-    match execute i frame.read shared t.stackPointer t.stackLimit limits with
+    match execute i (fun field => frame.read (i.field field)) shared t.stackPointer t.stackLimit limits with
     | .error why => ({ events, recording }, t, .stop why)
     | .ok effect =>
-      let frame := effect.writes.foldl (fun f (r, v) => f.write r v) frame
+      let frame := effect.writes.foldl (fun f (field, v) => f.write (i.field field) v) frame
       (effect.shared, continueWith frame { t with stackPointer := effect.stackPointer }, .run)
 ```
 
@@ -5464,13 +5560,13 @@ It is the simplest correct target, the one that makes Mizu a specification rathe
   An instruction loads the registers it reads from their slots into temporaries (`d` into `t0`, `a` into `t1`, `b` into `t2`, `c` into `t3`), runs on the temporaries, and stores the ones it writes back (`[MZ-Fields]`).
 - **The calling convention** (`[MZ-Call]`).
 
-Running the slot code of a virtual program gives what running the virtual program does (`[MZ-TargetRefines]`); DOIR's lockstep checks it on every worked program.
+Running the slot code of a virtual program gives what running the virtual program does (`[MZ-TargetRefines]`, proved in `Proofs/Refinement`); DOIR's lockstep also checks it on every worked program.
 
 ### **[MZ-Call] The calling convention.**
 
 Arguments go in `a0`, `a1`, … and the result comes back in `a0`.
 A call is `jump f ra`, or `jump_register ra t0` through an address.
-The callee pushes `ra` and the frame pointer `t19`, points `t19` at them, and makes room for its frame below; it returns by restoring the stack pointer, popping both, and `jump_register x0 ra`.
+The callee pushes `ra` and the frame pointer `t19`, points `t19` at them, makes room for its frame below and writes 0 to its registers' slots (`[MZ-Frame]`); it returns by writing 0 to them again, restoring the stack pointer, popping both, writing 0 where they were, and `jump_register x0 ra`, with its result in `a0`, or 0 when it returns nothing.
 Every other register may be overwritten by a call.
 A prototype's address is a stub, `host p` then a return, so an indirect call reaches the host the same way.
 A tail call passes its arguments, tears its frame down, and jumps without linking.
@@ -5491,16 +5587,18 @@ def selectVirtual (frame : SlotFrame) (fresh : Nat) (v : Virtual) : Emit Unit :=
     if let some r := result then frame.keep r (argument 0)
   | .tailCall f arguments =>
     passArguments frame arguments
-    epilogue
+    epilogue frame
     emitTo { opcode := .jump } (.entry f)
   | .tailCallIndirect target arguments =>
     frame.fetch (scratch 0) target
     passArguments frame arguments
-    epilogue
+    epilogue frame
     emit { opcode := .jumpRegister, a := scratch 0 }
   | .ret value =>
-    if let some r := value then frame.fetch (argument 0) r
-    epilogue
+    match value with
+    | some r => frame.fetch (argument 0) r
+    | none => emit { opcode := .add, modifier := word, d := argument 0 }
+    epilogue frame
     emit { opcode := .jumpRegister, a := returnAddress }
   | .forkCall d target argumentRegister =>
     frame.fetch (scratch 0) target
@@ -5551,8 +5649,9 @@ def compile (p : VirtualProgram) : Except String SlotProgram := do
 
 ### **[MZ-TargetRefines] The target keeps the meaning.**
 
-Running the slot code `compile` makes from a virtual program, with the entry's arguments in `a0`, `a1`, …, ends as running the virtual program does: the same result, trap or stop, and the same events.
-It is checked, not proved: DOIR's lockstep runs both on every worked program under every schedule it lists.
+Running the slot code `compile` makes from a virtual program, with the entry's arguments in `a0`, `a1`, …, ends as running the virtual program does: the same result, trap or stop, and the same events, unless the virtual run is undefined or faults.
+`compile_refines` (`Proofs/Refinement`) proves it for well-formed virtual code (`[MZ-VirtualWellFormed]`) whose functions have addresses of their own below `codeBase`, whose slot code's addresses fit 64 bits, and whose entry is a function, under any host, schedule and limits whose memory fits 64 bits, the slot run given a budget of steps of its own.
+DOIR's lockstep also runs both on every worked program under every schedule it lists.
 
 ```lean
 def runCompiled (p : SlotProgram) (virtual : VirtualProgram) (entry : Nat) (arguments : List (BitVec 64))
