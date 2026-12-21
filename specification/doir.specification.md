@@ -5830,15 +5830,77 @@ def binMagic : List UInt8 := [0x44, 0x4F, 0x49, 0x52, 0x42, 0x49, 0x4E, 0x00]
 
 ### Decoding
 
-### **[BIN-RoundTrip] Decoding an encoded module gives the module back.**
+## The `.bin.doir` Round Trip
 
-Checked here on representative values and, by `doir-reference --self-test`, on every example module; the compiler's codec is tested against `decodeModule` on its own output.
+The codec loses nothing: decoding an encoded module gives the module back, for every module (`[BIN-RoundTrip]`).
+The proof is compositional.
+`Reads d encoding value` says that the decoder `d`, started at `encoding` anywhere in a file, returns `value` and stops right after it.
+It holds for one byte, is closed under sequencing (`Reads.bind`), and so builds up from the primitives (`[BIN-Uleb]`, `[BIN-Sleb]`, `[BIN-String]`, `[BIN-Opcode]`) through lists, types, regions and nodes to whole modules.
+Regions nest, so their reader takes fuel; the file's byte count is always enough, because a region's encoding is longer than every region and node nested in it.
+
+### **[BIN-Uleb] ULEB128 reads back every natural number.**
 
 ```lean
-def roundTrips (m : Module) : Bool :=
-  match decodeModule (encodeModule m) with
-  | .ok m' => m' == m
-  | .error _ => false
+theorem readUleb_reads (n : Nat) : Reads readUleb (uleb n) n := by
+  refine Reads.withFuel fun fuel hfuel => ?_
+  have h := readUleb_go_reads n fuel 0 1 hfuel
+  simpa using h
+```
+
+### **[BIN-Sleb] SLEB128 reads back every integer.**
+
+```lean
+theorem readSleb_reads (i : Int) : Reads readSleb (sleb i) i := by
+  refine Reads.withFuel fun fuel hfuel => ?_
+  have h := readSleb_go_reads i.natAbs i rfl fuel 0 1 hfuel
+  simpa using h
+```
+
+### **[BIN-String] A string reads back: its UTF-8 bytes always decode.**
+
+```lean
+theorem readString_reads (s : String) : Reads readString (encodeString s) s := by
+  have h := readList_reads (d := readByte) (encode := fun b => [b]) s.toUTF8.data.toList
+    (fun b _ => readByte_reads b)
+  unfold encodeList at h
+  rw [flatMap_singleton_self] at h
+  refine Reads.bind_last h ?_
+  show Reads (match String.fromUTF8? ⟨s.toUTF8.data.toList.toArray⟩ with
+    | some s => Pure.pure s
+    | none => throw "[BIN-Layout] a string is not valid UTF-8") [] s
+  rw [fromUTF8_toUTF8]
+  exact Reads.pure s
+```
+
+### **[BIN-Opcode] An opcode reads back through its id, whatever the opcode list of the schema version.**
+
+```lean
+theorem readOpcode_reads (operation : Opcode) : Reads readOpcode (uleb operation.id) operation := by
+  refine Reads.bind_last (readUleb_reads operation.id) ?_
+  show Reads (match Opcode.ofId? operation.id with
+    | some operation => Pure.pure operation
+    | none => throw s!"[BIN-Layout] unknown opcode {operation.id}") [] operation
+  rw [Opcode.ofId_id]
+  exact Reads.pure operation
+```
+
+### **[BIN-RoundTrip] Decoding an encoded module gives the module back, for every module.**
+
+No side condition is needed: every field is an unbounded `Nat`, `Int`, `String` or list, and LEB128 encodes any of them, so nothing is truncated.
+The proof goes through the opcode's id (`Opcode.ofId_id`), not through the opcode list, so it holds for every schema version.
+
+```lean
+theorem decodeModule_encodeModule (m : Module) : decodeModule (encodeModule m) = .ok m := by
+  cases m with
+  | mk types globals functions =>
+    unfold decodeModule encodeModule
+    apply Decoder.exec_of_reads
+    simp only [List.append_assoc]
+    refine Reads.bind (readMagic_reads binMagic) (Reads.bind (readUleb_reads schemaVersion) ?_)
+    simp only [bne_self_eq_false, Bool.false_eq_true, ite_false]
+    exact Reads.bind (readList_reads types fun d _ => readAgg_reads d)
+      (Reads.bind (readList_reads globals fun g _ => readGlobal_reads g)
+        (Reads.bind_last (readList_reads functions fun f _ => readFunction_reads f) (Reads.pure _)))
 ```
 
 ## Graph Examples

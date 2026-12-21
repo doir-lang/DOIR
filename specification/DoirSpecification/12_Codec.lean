@@ -51,13 +51,17 @@ def uleb (n : Nat) : List UInt8 :=
 termination_by n
 decreasing_by omega
 
-partial def sleb (i : Int) : List UInt8 :=
+def sleb (i : Int) : List UInt8 :=
   let byte := i % 128          -- in 0..127 (Int.emod is non-negative)
   let rest := (i - byte) / 128
   let done := (rest == 0 && byte < 64) || (rest == -1 && byte ≥ 64)
-  if done then [UInt8.ofNat byte.toNat] else UInt8.ofNat (byte.toNat + 128) :: sleb rest
+  if h : done then [UInt8.ofNat byte.toNat] else UInt8.ofNat (byte.toNat + 128) :: sleb rest
+termination_by i.natAbs
+decreasing_by
+  simp only [done, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+  omega
 
-def encodeString (s : String) : List UInt8 := let bs := s.toUTF8.toList; uleb bs.length ++ bs
+def encodeString (s : String) : List UInt8 := let bs := s.toUTF8.data.toList; uleb bs.length ++ bs
 def encodeList {α : Type} (f : α → List UInt8) (xs : List α) : List UInt8 :=
   uleb xs.length ++ xs.flatMap f
 def encodeFlag (b : Bool) : List UInt8 := [if b then 1 else 0]
@@ -132,21 +136,33 @@ def readByte : Decoder UInt8 := do
     set (pos + 1); pure bytes[pos]
   else throw s!"[BIN-Layout] the file ends at offset {pos} in the middle of a value"
 
-partial def readUleb : Decoder Nat := go 0 1
-where
-  go (acc scale : Nat) : Decoder Nat := do
-    let b ← readByte
-    let acc := acc + (b.toNat % 128) * scale
-    if b.toNat < 128 then pure acc else go acc (scale * 128)
+/-- The error of a value cut off by the end of the file. -/
+def endOfFile {α : Type} : Decoder α := do
+  throw s!"[BIN-Layout] the file ends at offset {← get} in the middle of a value"
 
-partial def readSleb : Decoder Int := go 0 1
+/-- Readers of values of unbounded length (LEB128 numbers, nested regions) take fuel to be total.
+Every step consumes at least one byte, so the byte count of the file is always enough: running out of fuel means the file ended. -/
+def fileFuel : Decoder Nat := do pure (← read).size
+
+def readUleb : Decoder Nat := do go (← fileFuel) 0 1
 where
-  go (acc : Int) (scale : Nat) : Decoder Int := do
-    let b ← readByte
-    let acc := acc + ((b.toNat % 128 : Nat) : Int) * scale
-    if b.toNat < 128 then
-      pure (if b.toNat % 128 ≥ 64 then acc - (scale * 128 : Nat) else acc)
-    else go acc (scale * 128)
+  go : Nat → Nat → Nat → Decoder Nat
+    | 0, _, _ => endOfFile
+    | fuel + 1, acc, scale => do
+      let b ← readByte
+      let acc := acc + (b.toNat % 128) * scale
+      if b.toNat < 128 then pure acc else go fuel acc (scale * 128)
+
+def readSleb : Decoder Int := do go (← fileFuel) 0 1
+where
+  go : Nat → Int → Nat → Decoder Int
+    | 0, _, _ => endOfFile
+    | fuel + 1, acc, scale => do
+      let b ← readByte
+      let acc := acc + ((b.toNat % 128 : Nat) : Int) * scale
+      if b.toNat < 128 then
+        pure (if b.toNat % 128 ≥ 64 then acc - (scale * 128 : Nat) else acc)
+      else go fuel acc (scale * 128)
 
 def readFlag : Decoder Bool := do
   match (← readByte) with
@@ -154,11 +170,13 @@ def readFlag : Decoder Bool := do
   | 1 => pure true
   | b => throw s!"[BIN-Layout] expected a flag byte 0 or 1, found {b}"
 
+/-- Read `count` values. -/
+def readCount {α : Type} (d : Decoder α) : Nat → Decoder (List α)
+  | 0 => pure []
+  | count + 1 => do let x ← d; let xs ← readCount d count; pure (x :: xs)
+
 def readList {α : Type} (d : Decoder α) : Decoder (List α) := do
-  let n ← readUleb
-  let mut out := #[]
-  for _ in [0:n] do out := out.push (← d)
-  pure out.toList
+  readCount d (← readUleb)
 
 def readString : Decoder String := do
   let bytes ← readList readByte
@@ -190,35 +208,42 @@ def readBinding : Decoder (VarId × Ty) := do
   let v ← readUleb; let t ← readTy; pure (v, t)
 
 mutual
-partial def readRegion : Decoder Region := do
-  let arguments ← readList readBinding
-  let nodes ← readList readNode
-  let results ← readList readUleb
-  pure (.mk arguments nodes results)
+/-- Read a region nested at most `fuel` deep (see `fileFuel`). -/
+def readRegionWith : Nat → Decoder Region
+  | 0 => endOfFile
+  | fuel + 1 => do
+    let arguments ← readList readBinding
+    let nodes ← readList (readNodeWith fuel)
+    let results ← readList readUleb
+    pure (.mk arguments nodes results)
 
-partial def readNode : Decoder Node := do
-  match (← readByte) with
-  | 0 => do
-    let operation ← readOpcode
-    let ty ← readTy
-    let arguments ← readList readUleb
-    let immediates ← readList readSleb
-    let outputs ← readList readUleb
-    pure (.simple operation ty arguments immediates outputs)
-  | 1 => do
-    let predicate ← readUleb
-    let cases ← readList readSleb
-    let inputs ← readList readUleb
-    let branches ← readList readRegion
-    let outputs ← readList readBinding
-    pure (.gamma predicate cases inputs branches outputs)
-  | 2 => do
-    let inputs ← readList readUleb
-    let body ← readRegion
-    let outputs ← readList readBinding
-    pure (.theta inputs body outputs)
-  | k => throw s!"[BIN-Layout] unknown node kind {k}"
+def readNodeWith : Nat → Decoder Node
+  | 0 => endOfFile
+  | fuel + 1 => do
+    match (← readByte) with
+    | 0 => do
+      let operation ← readOpcode
+      let ty ← readTy
+      let arguments ← readList readUleb
+      let immediates ← readList readSleb
+      let outputs ← readList readUleb
+      pure (.simple operation ty arguments immediates outputs)
+    | 1 => do
+      let predicate ← readUleb
+      let cases ← readList readSleb
+      let inputs ← readList readUleb
+      let branches ← readList (readRegionWith fuel)
+      let outputs ← readList readBinding
+      pure (.gamma predicate cases inputs branches outputs)
+    | 2 => do
+      let inputs ← readList readUleb
+      let body ← readRegionWith fuel
+      let outputs ← readList readBinding
+      pure (.theta inputs body outputs)
+    | k => throw s!"[BIN-Layout] unknown node kind {k}"
 end
+
+def readRegion : Decoder Region := do readRegionWith (← fileFuel)
 
 def readFunction : Decoder Function := do
   let name ← readString
@@ -243,11 +268,17 @@ def readGlobal : Decoder Global := do
   let init ← readList readByte
   pure { name, ty, init, readOnly }
 
+/-- Read exactly the bytes `expected`. -/
+def readMagic : List UInt8 → Decoder Unit
+  | [] => pure ()
+  | expected :: rest => do
+    if (← readByte) != expected then throw "[BIN-Layout] not a .bin.doir file (bad magic)"
+    readMagic rest
+
 /-- Decode a `.bin.doir` file. -/
 def decodeModule (bytes : ByteArray) : Except String Module :=
   Decoder.exec (do
-    for expected in binMagic do
-      if (← readByte) != expected then throw "[BIN-Layout] not a .bin.doir file (bad magic)"
+    readMagic binMagic
     let v ← readUleb
     if v != schemaVersion then
       throw s!"[BIN-Layout] schema version {v}, but this reader implements {schemaVersion}"
@@ -256,9 +287,9 @@ def decodeModule (bytes : ByteArray) : Except String Module :=
     let functions ← readList readFunction
     pure { types, globals, functions }) bytes
 
-/-- **[BIN-RoundTrip] Decoding an encoded module gives the module back.**
+/-- Whether decoding an encoded module gives the module back.
 
-Checked here on representative values and, by `doir-reference --self-test`, on every example module; the compiler's codec is tested against `decodeModule` on its own output. -/
+`[BIN-RoundTrip]` proves it for every module (`decodeModule_encodeModule`, in `Proofs/Codec`); the checks below and `doir-reference --self-test` run it on representative values and every example module, and the compiler's codec is tested against `decodeModule` on its own output. -/
 def roundTrips (m : Module) : Bool :=
   match decodeModule (encodeModule m) with
   | .ok m' => m' == m
