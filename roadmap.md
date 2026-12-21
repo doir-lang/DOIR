@@ -125,7 +125,28 @@ flowchart TD
       Join-once and the deadlock equivalence assume a valid scheduler.
     - Memory-model soundness `[MZ-Sound]`: every execution a slot-code run records is consistent (`[MM-Closure]`, `[MM-Acyclic]`, `[MM-Ordered]`, `[MM-InterleavingSound]`).
       Not yet proved: that the recording matches the values the run actually read.
-    - Open decision: whether `Instruction.fits` should include `Modifier.valid`, so the round trip needs a single hypothesis.
+    - `Instruction.fits` now includes `Modifier.valid`, so the round trip needs a single hypothesis.
+  - **Runtime semantics, core gaps and core proofs: done (2026-12-21).**
+    The rule: what changes the meaning of a program goes into the specification now; what changes only speed or hardening waits for production (§4.4).
+    - Mizu:
+      - limits are parameters (`[MZ-Limits]`), memory is bounded and an access outside it traps `outOfBounds` (`[MZ-Bounds]`), and running out of stack traps `stackOverflow`;
+      - a jump or call to an address that is no legal code target traps `invalidCodeAddress` (`[MZ-CodeTarget]`, `[MZ-Contained]`);
+      - `compile` emits valid code from well-formed virtual code (`[MZ-TargetValid]`), and the lockstep checks every lowered program is well formed;
+      - a versioned module format (`[MZ-Module]`, `[MZ-ModuleRoundTrip]`), frozen opcode codes (`[MZ-Freeze]`) and modifier codes reserved for vector shapes (`[MZ-VectorReserved]`);
+      - the heap left Mizu: Mizu binds only `mizu.memory.grow` (`[MZ-Grow]`), and DOIR's Mizu backend links `std.os.heap` in as virtual code (`[M-Heap]`) with `[OS-Heap]`'s capacity and refusals;
+      - a host call that unwinds traps `foreignUnwind` (`[MZ-Unwind]`).
+    - DOIR core, schema version 2:
+      - `int_to_ptr` with exposed provenance (`[MEM-Expose]`, after [PNVI-ae-udi](https://doi.org/10.1145/3290380)); `ptr_to_int` now takes the state;
+      - `alloca` with a size known only at run time (`[MEM-Stack]`);
+      - the decoder rejects version 1 files (`[BIN-Version]`);
+      - the stack is bounded and overflowing it traps (`[H-Stack]`), an unwind reaching DOIR code traps (`[H-Unwind]`), and a target may refuse threads at another count (`[OS-Thread]`).
+    - DOIR core proofs, in `DoirSpecification/Proofs/`:
+      - `[BIN-RoundTrip]`: decoding an encoded module gives it back, for every module;
+      - `[Refine-Order]`: `refines` is reflexive except for stuck runs and transitive except through runs out of fuel, and `[MZ-RefineChain]`: the lockstep's links compose;
+      - `[IR-Pure]`: pure operations never trap, are never undefined and change nothing (their values read memory only through block addresses, whose stability is not yet proved);
+      - `[H-Fuel]`: a run that ends ends the same way with more fuel.
+    - The lockstep requires slot code and virtual code to end identically only for programs with a defined meaning; for undefined ones, their stack layouts differ, and each is checked against the graph alone.
+    - Known gaps: Mizu's heap state is accessed with plain accesses, so a recording of two threads using the heap shows a race the reference heap does not have; `[MZ-Sound]` does not prove recordings read the values the run read; type safety (progress and preservation) is next, after the `partial` definitions are made total.
 - **First pass (2026-12-20):** the modules are numbered in reading order (`00_Philosophy` … `14_Borrow`) and include the surface language (`03_Surface`), the machine tier (`10_Machine`) and Lean Mizu (`11_Mizu`).
   `lake exe specification-gate` and `lake exe grammar-check` pass (Lean executables); `doir-reference --self-test` prints its progress and takes about 17 seconds.
   - **Lean Mizu** (`11_Mizu`), DOIR's abstract machine:
@@ -370,3 +391,21 @@ Per-compile Alive2 counts as *testing*; optimizer rules get per-rule verificatio
 4. Finish the x86-64 chain: the instruction-selection rule driver, proofs for backend `std` primitives, calling-convention semantics, and either a final-binary validator or encoding and ELF writing listed as trusted.
 5. Compose the theorem and add `--certified`, which runs every validator and refuses to emit on any failure.
 
+### 4.4 Mizu as a runtime
+
+Production Mizu is also a standalone runtime, which may run untrusted code.
+Lean Mizu specifies one semantics for it: *sandboxed* (bounded memory, traps at every escape) is the semantics, and *trusted* is the case where the bounds cover the whole address space, so skipping a check is a valid optimization.
+
+Checks come in three tiers:
+1. **The validator, at load time** (specified in Lean and proved): everything decidable from the code, in one linear pass, including the table of legal code targets.
+   Code that `compile` just made may skip it in trusted mode (`[MZ-TargetValid]`); sandboxed mode always validates.
+2. **Dynamic checks** (specified as traps, implemented in production): memory bounds, computed jump targets, stack overflow, refused growth; in sandboxed mode every remaining undefined stop becomes a trap.
+3. **Production only** (must refine the specification, checked by tests, recorded runs and per-handler equivalence, not Lean proofs): guard pages and bounds-check elimination, the code-target table's layout or a shadow stack, handler specialization, a just-in-time compiler, offset translation at host calls, FFI, preemptive scheduling, module signatures and quotas.
+
+Deferred to production (Phase 2 and later):
+- the real sandbox, and a capability-based host interface in the WebAssembly System Interface ([WASI](https://wasi.dev/)) model with stable names;
+- FFI through libffi, trusted mode only;
+- preemptive operating-system threads beside the cooperative deterministic scheduler;
+- SIMD as groups of consecutive registers (lane shape in the modifier, fixed 128-, 256- and 512-bit widths, about ten new opcodes), specified under the validator and safety proofs, in the reserved modifier codes;
+- unwinding inside DOIR code: `raise` and a catching call, when Creek needs C++ or Rust interop;
+- the handler generator with per-handler equivalence checks.
