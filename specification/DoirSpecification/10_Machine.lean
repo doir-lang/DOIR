@@ -551,7 +551,6 @@ def outcomeOf (m : Module) (function : Function) (resultAddress : Nat)
   | .stopped (.trapped t) => (.trapped t, events)
   | .stopped (.undefined reason) => (.undefined reason, events)
   | .stopped (.fault reason) => (.stuck reason, events)
-  | .stopped (.exhausted _) => (.outOfFuel, events)
   | .stopped .outOfSteps => (.outOfFuel, events)
   | .stopped .deadlocked => (.deadlocked, events)
 
