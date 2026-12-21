@@ -275,13 +275,25 @@ def readMagic : List UInt8 → Decoder Unit
     if (← readByte) != expected then throw "[BIN-Layout] not a .bin.doir file (bad magic)"
     readMagic rest
 
+/-- **[BIN-Version] A reader reads exactly its own schema version.**
+
+A file records the schema version it was written in, and a reader rejects every version but its own, naming why, rather than guessing at another version's ids or operands (`[IR-Freeze]`).
+Version 1 is rejected, not upgraded: its `ptr_to_int` takes no state, and giving it one means threading a state edge through the region around it, which is a rewrite of the program, not a reading of it.
+A version 1 producer re-emits its module as version 2. -/
+def checkVersion (version : Nat) : Except String Unit :=
+  if version == schemaVersion then pure ()
+  else if version == 1 then
+    throw "[BIN-Version] schema version 1: its ptr_to_int takes no state and it has no int_to_ptr; this reader reads version 2 only, so re-emit the module"
+  else throw s!"[BIN-Version] schema version {version}, but this reader reads version {schemaVersion} only"
+
 /-- Decode a `.bin.doir` file. -/
 def decodeModule (bytes : ByteArray) : Except String Module :=
   Decoder.exec (do
     readMagic binMagic
     let v ← readUleb
-    if v != schemaVersion then
-      throw s!"[BIN-Layout] schema version {v}, but this reader implements {schemaVersion}"
+    match checkVersion v with
+    | .ok () => pure ()
+    | .error message => throw message
     let types ← readList readAgg
     let globals ← readList readGlobal
     let functions ← readList readFunction
@@ -313,5 +325,18 @@ def roundTrips (m : Module) : Bool :=
          [(3, .i32), (4, .state)],
        .theta [3] (.mk [(20, .i32)] [.simple .iconst .u1 [] [0] [21]] [21, 20]) [(5, .i32)]]
       [5, 4]) }] }
+-- Version 2's opcodes round-trip: `ptr_to_int` and `int_to_ptr` with their state, and `alloca` with a count.
+#guard roundTrips {
+  functions := [
+    { name := "g", params := [.u64], result := .ptr, body := some (.mk [(0, .u64), (1, .state)]
+      [.simple .alloca .u32 [0, 1] [0] [2, 3],
+       .simple .ptrToInt .u64 [2, 3] [] [4, 5],
+       .simple .intToPtr .ptr [4, 5] [] [6, 7]]
+      [6, 7]) }] }
+-- A version 1 file is rejected for its version, before anything else is read.
+#guard match decodeModule ⟨(binMagic ++ uleb 1 ++ [0, 0, 0]).toArray⟩ with
+  | .error message => message.startsWith "[BIN-Version] schema version 1"
+  | .ok _ => false
+#guard (decodeModule ⟨(binMagic ++ uleb 2 ++ [0, 0, 0]).toArray⟩).toOption == some {}
 
 end Doir

@@ -56,7 +56,8 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 **[MZ-Refine] Mizu refines the graph.**
 For every accepted worked program, its virtual code is well formed (`[MZ-VirtualWellFormed]`), so its slot code is valid by `[MZ-TargetValid]` and a trusted runtime may skip validating it; the lockstep still checks that the slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
 The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
-Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`). -/
+Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`).
+A program the graph says is undefined is exempt from the identical-ending check: slot code and virtual code lay out stack frames differently, so an access outside its block can trap `outOfBounds` in one and land in a frame in the other, and both refine undefined behaviour; the lockstep then checks each against the graph on its own. -/
 
 def lockstepCase (c : Programs.Case) : Option String :=
   match c.verdict, c.rejectRule with
@@ -73,8 +74,11 @@ def lockstepCase (c : Programs.Case) : Option String :=
           let specification := Doir.run m f c.arguments (schedule := schedule)
           let virtual := runMachine machineProgram f c.arguments (schedule := schedule)
           let slots := run program f c.arguments (schedule := schedule)
-          if !identicalRuns (slots.1, slots.2.toList) (virtual.1, virtual.2.toList) then
+          let graphUndefined := match specification.1 with | .undefined _ => true | _ => false
+          if !graphUndefined && !identicalRuns (slots.1, slots.2.toList) (virtual.1, virtual.2.toList) then
             some s!"{c.tag}.{c.name}: slot code {slots.1.render}, virtual code {virtual.1.render}"
+          else if !refines (virtual.1, virtual.2.toList) (specification.1, specification.2.toList) then
+            some s!"{c.tag}.{c.name}: virtual code {virtual.1.render}, graph {specification.1.render}"
           else if refines (slots.1, slots.2.toList) (specification.1, specification.2.toList) then none
           else some s!"{c.tag}.{c.name}: Mizu {slots.1.render}, graph {specification.1.render}"
   | _, _ => none

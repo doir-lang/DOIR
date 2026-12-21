@@ -593,12 +593,12 @@ inductive Constant where
 | `std.{add, subtract, …, is_greater_equal}` | the integer or float form, by the operand's kind |
 | `std.would_overflow.{add, subtract, multiply}` | `add_overflows` … |
 | `std.numbers.{widen, truncate, float_convert}` | `widen`, `truncate`, `f_to_i`, `i_to_f`, `f_convert` |
-| `std.reinterpret_bits` | `bitcast`, or `ptr_to_int` from a pointer |
+| `std.reinterpret_bits` | `bitcast`; `ptr_to_int` from a pointer, or `int_to_ptr` from a `std.u64` to a pointer (`[MEM-Expose]`); nothing from a pointer to a pointer |
 | `std.pointers.{load, store, load_volatile, store_volatile}` | `load` … `store_volatile` |
 | `std.pointers.{offset, difference, is_null}` | `ptr_add`, `ptr_diff`, `eq` with null |
 | `std.types.field_pointer` | `field_ptr` |
 | `std.extract_field`, `std.insert_field`, calling an aggregate type | `agg_get`, `agg_set`, `agg_make` (`[TF-Construct]`) |
-| `std.stack.allocate` | `alloca` |
+| `std.stack.allocate(T)`, `std.stack.allocate(T, count)` | `alloca`, of one `T` or of a `std.u64` count of them (`[MEM-Stack]`) |
 | `std.atomics.fence(ordering)` | `fence` |
 | `std.atomics.{load, store, exchange, compare_exchange}(pointer, …, ordering)` | `atomic_load` … `atomic_compare_exchange` (`[MEM-Atomic]`) |
 | `std.atomics.{add, subtract}(pointer, value, ordering)` | `atomic_add`, `atomic_subtract`, or for floats `atomic_float_add`, `atomic_float_subtract` |
@@ -1933,7 +1933,15 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | .stackAllocate =>
     let t ← typeArg 0
     if c.frame.stage == .comptime then lfail "C-Call" "std.stack.allocate runs when the program runs"
-    continueWith (some (.value (← emitValue .alloca (← erase t) [] [0] .ptr) (.pointer t)))
+    -- [MEM-Stack] `std.stack.allocate(T, count)` allocates `count` elements, a `std.u64` known when the program runs.
+    let count ← match arguments.length with
+      | 1 => pure []
+      | 2 => do
+        let b ← arg 1
+        checkBinding c b STy.u64 "the element count of std.stack.allocate"
+        pure [← runtimeOperand c b "the element count of std.stack.allocate"]
+      | _ => lfail "WF-Type" "std.stack.allocate takes a type and, optionally, a std.u64 element count"
+    continueWith (some (.value (← emitValue .alloca (← erase t) count [0] .ptr) (.pointer t)))
   | .functionAddress =>
     let [fp] := arguments | lfail "WF-Type" "std.functions.address takes a function"
     let .func e ← needBinding c environment fp | lfail "IR-Call" s!"`{fp}` is not a function"
@@ -2062,7 +2070,12 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
       pure (operation, ← erase dest, [], dest)
     | .reinterpret =>
       let dest ← declared
-      pure (if t0.isPointer then .ptrToInt else .bitcast, ← erase dest, [], dest)
+      if t0.isPointer then pure (.ptrToInt, ← erase dest, [], dest)
+      else if dest.isPointer then
+        -- [MEM-Expose] An integer becomes a pointer through the block its address exposed.
+        unless t0 == STy.u64 do lfail "WF-Type" s!"std.reinterpret_bits makes a pointer of a std.u64, not of a {t0}"
+        pure (.intToPtr, Ty.ptr, [], dest)
+      else pure (.bitcast, ← erase dest, [], dest)
     | .load vol =>
       let .pointer pt := t0 | lfail "WF-Type" "std.pointers.load takes a pointer"
       if d.ty != .deduce then
@@ -2187,6 +2200,12 @@ A root that ends with `compiler.halt()` is a script: its lines are the program's
 
 A deferred block runs whenever its block is left, the last deferred first (`[B-Defer]`).
 A collecting loop appends what its body yields to a heap buffer and yields a fat pointer (`[B-Collect]`, `[OS-Heap]`); its buffer pointer carries a finished flag in its low bit, and a loop left before it finishes frees what it collected.
+
+### Integers, pointers and the stack
+
+`std.reinterpret_bits` turns a pointer into its address and exposes the pointer's block; turned back, an address gets the provenance of the exposed live block holding it (`[MEM-Expose]`).
+An address whose block was never exposed gives a pointer that cannot reach memory, and 0 gives null.
+`std.stack.allocate(T, count)` allocates a run-time number of elements on the stack (`[MEM-Stack]`).
 
 ### Threads
 
@@ -2408,7 +2427,7 @@ The compiler's tables are generated from them by `lake exe emit-schema`, the Lea
 Adding an opcode without giving it typing and semantics in this specification therefore fails `lake build` before it can reach the compiler.
 
 ```lean
-def schemaVersion : Nat := 1
+def schemaVersion : Nat := 2
 ```
 
 ### Types
@@ -2512,6 +2531,8 @@ inductive Opcode where
   -- memory (`[MEM-*]`)
   | alloca | load | store | loadVolatile | storeVolatile
   | ptrAdd | ptrDiff | ptrToInt | fieldPtr | elemPtr | globalAddr | fence
+  -- the way back from an integer to a pointer (`[MEM-Expose]`), new in schema version 2
+  | intToPtr
   -- aggregate values (`[TF-Construct]`)
   | aggMake | aggGet | aggSet
   -- calls (`[IR-Call]`, `[B-Tail]`)
@@ -2530,6 +2551,10 @@ inductive Opcode where
 `frozenOpcodes v` is the opcode list of schema version `v`, written out a second time so that changing `Opcode.all` alone fails `lake build`.
 The set is closed: a new operation is a library over these opcodes, a target's primitive bound through `I-Extern`, or a pass that rewrites into them (`[IR-Op]`).
 Changing the set anyway means adding a new schema version here, with its list, and bumping `schemaVersion`, which every `.bin.doir` file records, so a decoder never reads one version's ids as another's.
+
+Version 2 adds `int_to_ptr`, the way back from an integer to a pointer (`[MEM-Expose]`), at the end, so every opcode of version 1 keeps its id.
+It also changes two opcodes in place: `ptr_to_int` takes and yields the state, because exposing a block is an effect, and `alloca` takes an optional run-time element count (`[MEM-Stack]`).
+A version 1 file is therefore not a version 2 file with fewer opcodes, and the decoder rejects it (`[BIN-Version]`).
 
 The freeze is of the set and the ids.
 The mnemonics, the opcodes' text spellings in `.ir.doir`, are not wire format and may still be renamed without a new version.
@@ -2552,6 +2577,23 @@ def frozenOpcodes : Nat → Option (List Opcode)
      .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
      .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
      .atomicFloatAdd, .atomicFloatSubtract]
+  | 2 => some
+    [.iconst, .fconst, .nullptr,
+     .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
+     .eq, .ne, .lt, .le, .gt, .ge,
+     .addOverflows, .subOverflows, .mulOverflows,
+     .widen, .truncate, .bitcast, .fToI, .iToF, .fConvert,
+     .fadd, .fsub, .fmul, .fdiv, .fneg, .fsqrt, .feq, .fne, .flt, .fle,
+     .select,
+     .alloca, .load, .store, .loadVolatile, .storeVolatile,
+     .ptrAdd, .ptrDiff, .ptrToInt, .fieldPtr, .elemPtr, .globalAddr, .fence,
+     .aggMake, .aggGet, .aggSet,
+     .call, .callIndirect, .funcAddr, .tailCall, .tailCallIndirect,
+     .trap,
+     .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
+     .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
+     .atomicFloatAdd, .atomicFloatSubtract,
+     .intToPtr]
   | _ => none
 ```
 
@@ -2591,12 +2633,14 @@ A function receives the state as its last argument and returns it as its last re
 Each state value is used exactly once, so the effects of a region form one chain and every topological order of the region's nodes performs them in the same order.
 
 Traps are effects: `div`, `rem` and `f_to_i` take the state because whether a program traps before or after an observable event is observable.
+`ptr_to_int` takes the state because it exposes its pointer's block, and `int_to_ptr` because what it gives depends on which blocks are exposed and live (`[MEM-Expose]`): deleting an unused `ptr_to_int` would make a later `int_to_ptr` undefined.
 Pure nodes take no state and may be moved, merged or deleted freely (`[IR-Pure]`).
 
 ```lean
 def Opcode.takesState : Opcode → Bool
   | .div | .rem | .fToI => true
   | .alloca | .load | .store | .loadVolatile | .storeVolatile | .fence => true
+  | .ptrToInt | .intToPtr => true
   | .call | .callIndirect | .tailCall | .tailCallIndirect | .trap => true
   | operation => operation.cls == .atomic
 ```
@@ -2827,7 +2871,8 @@ def resultTys (m : Module) (operation : Opcode) (ty : Ty) (immediates : List Int
   | .trap => pure [.state]
   | _ => match operation with
     | .nullptr | .ptrAdd | .fieldPtr | .elemPtr | .globalAddr | .funcAddr => pure [.ptr]
-    | .alloca => pure [.ptr, .state]
+    | .alloca | .intToPtr => pure [.ptr, .state]
+    | .ptrToInt => pure [ty, .state]
     | .load | .loadVolatile | .div | .rem | .fToI => pure [ty, .state]
     | .store | .storeVolatile | .fence | .atomicStore => pure [.state]
     | .atomicLoad | .atomicAdd | .atomicSubtract | .atomicAnd | .atomicOr | .atomicXor
@@ -2898,6 +2943,8 @@ Each opcode class has one typing rule (operand types below exclude the trailing 
 - float operations take and return their float type operand;
 - `select c a b` takes a `u1` and two values of its type operand;
 - `load` and `store` move one value of the type operand through a pointer, with a byte alignment immediate (0 for natural alignment);
+- `alloca` takes no operand, or one `u64`, the number of elements of its type operand it allocates (`[MEM-Stack]`), and a byte alignment immediate;
+- `ptr_to_int` takes a pointer and yields a `u64`; `int_to_ptr` takes a `u64` and yields a pointer, its type operand `ptr` (`[MEM-Expose]`);
 - `field_ptr` and `agg_get`/`agg_set` take a field index immediate that must exist; a union value is built, read and written through its first field only (`[TF-Construct]`), and its other members are reached through memory;
 - `call` and `tail_call` take arguments matching their callee's parameters exactly;
 - atomics and `fence` follow `[WF-Atomic]`.
@@ -2970,7 +3017,9 @@ def checkSimple (m : Module) (operation : Opcode) (ty : Ty) (allArgTys : List Ty
   | .trap => do expect []; noImms
   | .memory => match operation with
     | .alloca => do
-      checkStorableTy m ty; expect []
+      checkStorableTy m ty
+      require (argTys == [] || argTys == [.u64]) "MEM-Stack"
+        s!"alloca takes no operand, or one u64, the number of elements it allocates; got {repr argTys}"
       let [a] := immediates | fail "WF-Type" "alloca takes one immediate, its byte alignment (0 for natural)"
       require (alignImmOk a) "MEM-Stack" s!"alignment {a} is not 0 or a power of two"
     | .load | .loadVolatile => do
@@ -2991,6 +3040,9 @@ def checkSimple (m : Module) (operation : Opcode) (ty : Ty) (allArgTys : List Ty
     | .ptrToInt => do
       noImms; expect [.ptr]
       require (ty == .u64) "WF-Type" "ptr_to_int yields a u64"
+    | .intToPtr => do
+      noImms; expect [.u64]
+      require (ty == .ptr) "WF-Type" "int_to_ptr yields a ptr"
     | .fieldPtr => do
       expect [.ptr]
       let .agg a := ty | fail "WF-Type" "field_ptr takes the aggregate type the pointer points to"
@@ -3575,10 +3627,11 @@ SIMD and exceptions are library and backend concerns layered on this core.
 ### **[MEM-Ptr] A pointer is a block and an offset.**
 
 Every allocation — a stack slot, a global, a function's code — is a separate memory block, and a pointer remembers which block it was derived from (its *provenance*) along with a byte offset into it.
-Each block also has a concrete, deterministic base address, so `ptr_to_int` and pointer comparison are defined; but an address alone never gives access: only a pointer derived from a block may read or write that block.
+Each block also has a concrete, deterministic base address, so `ptr_to_int` and pointer comparison are defined; but an address alone never gives access: only a pointer derived from a block may read or write that block, and `int_to_ptr` derives one only from a block `ptr_to_int` exposed (`[MEM-Expose]`).
 
-Block 0 is the null block.
-It is never live, so accessing through null is undefined (`[MEM-UB]`).
+Block 0 is the null block, and a pointer into it has no provenance: its offset is its address.
+Null is the pointer with no provenance at address 0.
+Block 0 is never live, so accessing through null, or through any pointer with no provenance, is undefined (`[MEM-UB]`).
 
 ```lean
 structure Pointer where
@@ -3607,9 +3660,9 @@ inductive Event where
 A program whose run reaches an undefined operation has no meaning from that point on.
 The undefined operations of DOIR IR are exactly these:
 
-- accessing memory through null, through a pointer whose block is no longer live (a stack slot of a function that has returned), or outside its block's bounds;
+- accessing memory through null, through a pointer with no provenance (`[MEM-Expose]`), through a pointer whose block is no longer live (a stack slot of a function that has returned), or outside its block's bounds;
 - an access misaligned for the alignment it states (the type's natural alignment when it states 0);
-- loading bytes never written, loading a pointer's bytes as data, or loading data bytes as a pointer (use `ptr_to_int`; there is no way back from an integer to a pointer);
+- loading bytes never written, loading a pointer's bytes as data, or loading data bytes as a pointer (convert with `ptr_to_int` and `int_to_ptr` instead);
 - storing into read-only static storage;
 - an indirect call through a pointer that is not the address of a function of the call's signature;
 - a data race (`[MEM-Race]`);
@@ -3704,6 +3757,51 @@ def initialMemory (m : Module) : Exec Memory := do
     let init := (g.init.map MemByte.byte ++ List.replicate (n - g.init.length) (MemByte.byte 0)).toArray
     memory := (memory.allocate (.global g.readOnly) n (l.memAlign / 8) init).1
   pure memory
+```
+
+### Exposure and the stack
+
+### **[MEM-Expose] An integer becomes a pointer through an exposed block.**
+
+DOIR follows PNVI-ae-udi, provenance not via integers, address exposed, user disambiguation (Memarian et al., "Exploring C semantics and pointer provenance", POPL 2019, https://doi.org/10.1145/3290380), with its one choice made deterministic:
+
+- `ptr_to_int p` gives `p`'s address and *exposes* `p`'s block, for the rest of the run.
+- `int_to_ptr a` of 0 gives null.
+- Otherwise it gives a pointer at address `a` with the provenance of the live, exposed block whose extent holds `a`, if there is one.
+  A block's extent is its addresses `base` to `base + max size 1`, exclusive, the addresses `[MEM-Init]` and `alloca` reserve for it, so extents never overlap and at most one block's extent holds any address; a block of size 0 holds its base.
+- Failing that, it gives a pointer one past the end of the live, exposed block that ends at `a`, if there is one.
+  This is the case PNVI-ae-udi leaves ambiguous, an address one past the end of one block and the start of another; DOIR resolves it for the block that starts there, where PNVI-ae-udi waits for the pointer's first use, so it is stricter: a program that steps back from such a pointer into the block before is undefined here.
+- Otherwise it gives a pointer with no provenance at address `a`, which compares, offsets and converts back like any other but makes every access through it undefined (`[MEM-UB]`).
+
+So an address never exposed, an address of a block that is no longer live, and an address in no block all give pointers that cannot be used to access memory.
+`ptr_to_int` and `int_to_ptr` take the state (`[RV-State]`): exposing is an effect, and what `int_to_ptr` gives depends on which blocks are exposed and live.
+Machine code has no provenance (`[M-Value]`): there both conversions are moves.
+
+```lean
+def Memory.provenanceOf (memory : Memory) (address : Nat) : Pointer :=
+  let candidates := memory.blocks.toList.zipIdx.filter fun (b, k) => k != 0 && b.live && b.exposed
+  match candidates.find? fun (b, _) => b.base ≤ address && address < b.base + max b.size 1 with
+  | some (b, k) => ⟨k, address - b.base⟩
+  | none =>
+    match candidates.find? fun (b, _) => address == b.base + b.size with
+    | some (b, k) => ⟨k, address - b.base⟩
+    | none => ⟨0, address⟩
+```
+
+### **[MEM-Stack] Stack allocation.**
+
+`alloca` allocates a fresh stack block for its type operand: one value of it, or, given a `u64` count, that many elements, `count × stride` bytes, the elements `elem_ptr` indexes.
+Its alignment immediate is the block's byte alignment, the type's natural alignment when it is 0.
+The block is uninitialized and lives until the function that allocated it returns, as every stack block does.
+A count may be 0, which gives a block with no bytes, so a pointer to it may be compared and offset but not accessed.
+
+A thread's stack holds at most `threadStackBytes` bytes, 16 MiB, the size of a thread's stack in Mizu (`stackBytes`, `03_Machine`).
+An `alloca` larger than that traps `stackOverflow`, whatever the count, so a count whose byte size does not even fit 64 bits traps rather than wrapping.
+A smaller `alloca` that does not fit what is left of an engine's stack ends the run there as a deep recursion does, Mizu's running out of the stack, read as running out of fuel (`[M-Run]`).
+The semantics has no frame sizes, so it does not model that limit, and `[Refine]` does not yet excuse it: the worked programs stay far below it.
+
+```lean
+def threadStackBytes : Nat := 2 ^ 24
 ```
 
 ### Instructions
@@ -3815,7 +3913,13 @@ def evalInst (context : Context) (functionIndex : FuncId) (environment : Std.Has
     ret (if (← asInt 1 c) == 1 then a else b)
   | .alloca => do
     let [immediate] := i.immediates | stuck "[WF-Type] alloca"
-    let n ← Exec.ofCheck (m.storageBytes i.ty)
+    let n ← match arguments with
+      | [] => Exec.ofCheck (m.storageBytes i.ty)
+      | [count] => do
+        let stride := (← Exec.ofCheck (m.layout i.ty)).stride / 8
+        pure ((← asInt 64 count).toNat * stride)
+      | _ => stuck "[WF-Type] alloca takes at most one operand, its element count"
+    if n > threadStackBytes then .error (.trapped .stackOverflow)
     let align ← accessAlign m i.ty immediate
     let (mem', block) := memory.allocate .stack n align (Array.replicate n .uninit)
     pure { value := some (.ptr ⟨block, 0⟩), memory := mem', alloca := some block }
@@ -3846,7 +3950,11 @@ def evalInst (context : Context) (functionIndex : FuncId) (environment : Std.Has
     ret (.int 64 (BitVec.ofInt 64 (p.address memory - q.address memory)))
   | .ptrToInt => do
     let [a] := arguments | stuck "[WF-Type] ptr_to_int"
-    ret (.int 64 (BitVec.ofInt 64 ((← asPtr a).address memory)))
+    let p ← asPtr a
+    pure { value := some (.int 64 (BitVec.ofInt 64 (p.address memory))), memory := memory.expose p.block }
+  | .intToPtr => do
+    let [a] := arguments | stuck "[WF-Type] int_to_ptr"
+    ret (.ptr (memory.provenanceOf (← asInt 64 a).toNat))
   | .fieldPtr => do
     let ([a], .agg ai, [k]) := (arguments, i.ty, i.immediates) | stuck "[WF-Type] field_ptr"
     let p ← asPtr a
@@ -4454,14 +4562,15 @@ structure Instruction where
 The arithmetic reads `a` and `b` and writes `d`; `add`, `subtract`, `multiply`, `atomic_add` and `atomic_subtract` also write the overflow flag to `c`.
 `select` and `atomic_compare_exchange` read `c`.
 `copy` reads `d`, the address it copies to.
+`stack_allocate` reads `a`, the bytes it allocates beyond its immediate.
 A jump's `d` is the link register it writes the return address to.
 `host` reads and writes the argument registers of the calling convention (`04_Target`), which are not fields.
 
 ```lean
 def Opcode.reads : Opcode → List Field
-  | .loadImmediate | .stackAllocate | .stackPop | .readStackPointer | .jump | .trap | .halt
+  | .loadImmediate | .stackPop | .readStackPointer | .jump | .trap | .halt
   | .host | .fork | .fence => []
-  | .addImmediate | .not | .extend | .floatNegate | .floatSquareRoot | .floatToInteger
+  | .addImmediate | .stackAllocate | .not | .extend | .floatNegate | .floatSquareRoot | .floatToInteger
   | .integerToFloat | .floatConvert | .load | .loadVolatile | .stackPush | .setStackPointer
   | .jumpIf | .jumpIfNot | .jumpRegister | .atomicLoad | .join => [.a]
   | .select | .atomicCompareExchange => [.a, .b, .c]
@@ -4712,7 +4821,8 @@ Every access that touches a byte outside memory traps with `outOfBounds` before 
   The volatile forms do the same at `a` and record an event.
   `copy d a i` copies `i` bytes from `a` to `d`.
   `fence` changes nothing here, since Lean Mizu runs one thread at a time, but is recorded (`[MZ-Record]`), as every memory access is.
-- `stack_allocate d i` moves the stack pointer down by `i` bytes and to a multiple of its alignment, and gives the new stack pointer; `stack_push`, `stack_pop` move eight bytes.
+- `stack_allocate d a i` moves the stack pointer down by `a + i` bytes and to a multiple of its alignment, and gives the new stack pointer; `a` is a size known only at run time, and `x0`, 0, when the size is the immediate alone.
+  `stack_push`, `stack_pop` move eight bytes.
   `set_stack_pointer` and `read_stack_pointer` touch no memory, so only the accesses through the stack pointer are checked against the memory.
 - An atomic reads its location, writes what its base operation computes from the old value and `b` (or, for `atomic_compare_exchange`, writes `c` when the old value is `b`), and gives the old value.
 
@@ -4771,8 +4881,9 @@ def execute (i : Instruction) (read : Register → BitVec 64) (shared : Shared)
     pure { shared := shared.record .fence 0 ordering, stackPointer }
   | .stackAllocate =>
     let alignment := match i.modifier with | .alignment n => max n 1 | _ => 1
-    let pointer := (stackPointer - i.immediate.toNat) / alignment * alignment
-    if i.immediate.toNat > stackPointer || pointer < stackLimit then throw (.trapped .stackOverflow)
+    let size := (read i.a).toNat + i.immediate.toNat
+    let pointer := (stackPointer - size) / alignment * alignment
+    if size > stackPointer || pointer < stackLimit then throw (.trapped .stackOverflow)
     pure { writes := [(i.d, BitVec.ofNat 64 pointer)], shared, stackPointer := pointer }
   | .stackPush =>
     if stackPointer < stackLimit + 8 then throw (.trapped .stackOverflow)
@@ -5630,6 +5741,14 @@ def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T 
       unless declared == some .ptr do tfail "WF-Type" "std.stack.allocate yields a std.pointer"
       let r ← needDst
       temit (.operation .alloca ty [] [0] (some r))
+    | "std.stack.allocate", [t, count] =>
+      let some ty := machineTy? (toString t)
+        | tfail "T-Machine" s!"`{t}` is not a machine type"
+      unless declared == some .ptr do tfail "WF-Type" "std.stack.allocate yields a std.pointer"
+      let n ← regOf count
+      unless (← tyOfReg n) == .u64 do tfail "WF-Type" "the element count of std.stack.allocate is a std.u64"
+      let r ← needDst
+      temit (.operation .alloca ty [n] [0] (some r))
     | _, _ =>
     -- [MEM-Atomic] Atomics and fences take their ordering last, as a `std.atomics` constant.
     if let (some prim, some op) := (Std.prims.lookup fname, arguments.getLast?) then
@@ -5679,7 +5798,7 @@ def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T 
           pure (operation, dest, [])
         | .reinterpret =>
           let some dest := declared | tfail "WF-Type" "std.reinterpret_bits has the type it gives"
-          pure (if t0 == .ptr then .ptrToInt else .bitcast, dest, [])
+          pure (if t0 == .ptr then .ptrToInt else if dest == .ptr then .intToPtr else .bitcast, dest, [])
         | .load vol =>
           let some dest := declared | tfail "WF-Type" "a load has the type it loads"
           pure (if vol then .loadVolatile else .load, dest, [0])
@@ -5792,6 +5911,7 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 For every accepted worked program, its virtual code is well formed (`[MZ-VirtualWellFormed]`), so its slot code is valid by `[MZ-TargetValid]` and a trusted runtime may skip validating it; the lockstep still checks that the slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
 The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`).
+A program the graph says is undefined is exempt from the identical-ending check: slot code and virtual code lay out stack frames differently, so an access outside its block can trap `outOfBounds` in one and land in a frame in the other, and both refine undefined behaviour; the lockstep then checks each against the graph on its own.
 
 ### **[MZ-RefineChain] The lockstep's links compose.**
 
@@ -5900,6 +6020,20 @@ def binMagic : List UInt8 := [0x44, 0x4F, 0x49, 0x52, 0x42, 0x49, 0x4E, 0x00]
 
 ### Decoding
 
+### **[BIN-Version] A reader reads exactly its own schema version.**
+
+A file records the schema version it was written in, and a reader rejects every version but its own, naming why, rather than guessing at another version's ids or operands (`[IR-Freeze]`).
+Version 1 is rejected, not upgraded: its `ptr_to_int` takes no state, and giving it one means threading a state edge through the region around it, which is a rewrite of the program, not a reading of it.
+A version 1 producer re-emits its module as version 2.
+
+```lean
+def checkVersion (version : Nat) : Except String Unit :=
+  if version == schemaVersion then pure ()
+  else if version == 1 then
+    throw "[BIN-Version] schema version 1: its ptr_to_int takes no state and it has no int_to_ptr; this reader reads version 2 only, so re-emit the module"
+  else throw s!"[BIN-Version] schema version {version}, but this reader reads version {schemaVersion} only"
+```
+
 ## The `.bin.doir` Round Trip
 
 The codec loses nothing: decoding an encoded module gives the module back, for every module (`[BIN-RoundTrip]`).
@@ -5967,7 +6101,7 @@ theorem decodeModule_encodeModule (m : Module) : decodeModule (encodeModule m) =
     apply Decoder.exec_of_reads
     simp only [List.append_assoc]
     refine Reads.bind (readMagic_reads binMagic) (Reads.bind (readUleb_reads schemaVersion) ?_)
-    simp only [bne_self_eq_false, Bool.false_eq_true, ite_false]
+    simp only [checkVersion, beq_self_eq_true, ite_true]
     exact Reads.bind (readList_reads types fun d _ => readAgg_reads d)
       (Reads.bind (readList_reads globals fun g _ => readGlobal_reads g)
         (Reads.bind_last (readList_reads functions fun f _ => readFunction_reads f) (Reads.pure _)))

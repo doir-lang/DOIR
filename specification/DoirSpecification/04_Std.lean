@@ -93,12 +93,12 @@ inductive Prim where
 | `std.{add, subtract, …, is_greater_equal}` | the integer or float form, by the operand's kind |
 | `std.would_overflow.{add, subtract, multiply}` | `add_overflows` … |
 | `std.numbers.{widen, truncate, float_convert}` | `widen`, `truncate`, `f_to_i`, `i_to_f`, `f_convert` |
-| `std.reinterpret_bits` | `bitcast`, or `ptr_to_int` from a pointer |
+| `std.reinterpret_bits` | `bitcast`; `ptr_to_int` from a pointer, or `int_to_ptr` from a `std.u64` to a pointer (`[MEM-Expose]`); nothing from a pointer to a pointer |
 | `std.pointers.{load, store, load_volatile, store_volatile}` | `load` … `store_volatile` |
 | `std.pointers.{offset, difference, is_null}` | `ptr_add`, `ptr_diff`, `eq` with null |
 | `std.types.field_pointer` | `field_ptr` |
 | `std.extract_field`, `std.insert_field`, calling an aggregate type | `agg_get`, `agg_set`, `agg_make` (`[TF-Construct]`) |
-| `std.stack.allocate` | `alloca` |
+| `std.stack.allocate(T)`, `std.stack.allocate(T, count)` | `alloca`, of one `T` or of a `std.u64` count of them (`[MEM-Stack]`) |
 | `std.atomics.fence(ordering)` | `fence` |
 | `std.atomics.{load, store, exchange, compare_exchange}(pointer, …, ordering)` | `atomic_load` … `atomic_compare_exchange` (`[MEM-Atomic]`) |
 | `std.atomics.{add, subtract}(pointer, value, ordering)` | `atomic_add`, `atomic_subtract`, or for floats `atomic_float_add`, `atomic_float_subtract` |

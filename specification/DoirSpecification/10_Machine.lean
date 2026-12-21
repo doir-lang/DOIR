@@ -133,7 +133,7 @@ def tyOfScalar : _root_.Mizu.Scalar → Ty
   | .integer w s => .int w s
   | .float f => .float f
 
-/-- What lowering one function needs: the module, its registers' types, where functions and statics are, the register holding the address an aggregate result goes to, and the storage for aggregate results nobody reads. -/
+/-- What lowering one function needs: the module, its registers' types, where functions and statics are, the register holding the address an aggregate result goes to, the storage for aggregate results nobody reads, and the first label lowering may add, past every label of the machine code. -/
 structure LowerContext where
   module : Module
   types : _root_.Std.HashMap Reg Ty
@@ -141,6 +141,7 @@ structure LowerContext where
   globalAddresses : Array Nat
   resultAddress : MizuRegister
   discard : MizuRegister
+  labelBase : Nat := 0
 
 structure LowerState where
   code : Array _root_.Mizu.Virtual := #[]
@@ -154,6 +155,12 @@ def lowerCheck {α : Type} (c : Check α) : Lowering α := StateT.lift c
 def emitVirtual (v : _root_.Mizu.Virtual) : Lowering Unit := modify fun s => { s with code := s.code.push v }
 def emitMizu (i : MizuInstruction) : Lowering Unit := emitVirtual (.instruction i)
 def freshRegister : Lowering MizuRegister := modifyGet fun s => (s.next, { s with next := s.next + 1 })
+
+-- [MEM-Stack] The semantics' bound on a stack is Mizu's.
+#guard threadStackBytes == _root_.Mizu.stackBytes
+
+/-- A label no other instruction of the function uses: past the machine code's labels, numbered by a fresh register. -/
+def LowerContext.freshLabel (c : LowerContext) : Lowering Nat := do pure (c.labelBase + (← freshRegister))
 
 /-- Machine register `r` is Mizu virtual register `r + 1`, since `x0` is zero. -/
 def virtual (r : Reg) : MizuRegister := r + 1
@@ -278,7 +285,9 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
     let target ← c.scalar ty
     emitMizu { opcode := .extend, modifier := .scalar source, d, a := v a }
     if target.width < 64 then emitMizu { opcode := .add, modifier := .scalar target, d, a := d }
-  | .truncate, [a], _, _, _, _ | .bitcast, [a], _, _, _, _ | .ptrToInt, [a], _, _, _, _ =>
+  | .truncate, [a], _, _, _, _ | .bitcast, [a], _, _, _, _ | .ptrToInt, [a], _, _, _, _
+  | .intToPtr, [a], _, _, _, _ =>
+    -- [MEM-Expose] Machine code has no provenance: both conversions keep the address.
     emitMizu { opcode := .add, modifier := .scalar (.integer (← c.scalar ty).width false), d, a := v a }
   | .fToI, [a], _, _, _, _ | .iToF, [a], _, _, _, _ | .fConvert, [a], _, _, _, _ =>
     let mizu : _root_.Mizu.Opcode := match operation with
@@ -291,7 +300,28 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
     let bytes ← c.bytes ty
     let align ← if alignment != 0 then pure alignment.toNat
       else pure ((← lowerCheck (c.module.layout ty)).memAlign / 8)
-    emitMizu { opcode := .stackAllocate, modifier := .alignment align, d, immediate := bytes }
+    -- [MEM-Stack] No stack holds more than `threadStackBytes`.
+    if bytes > threadStackBytes then emitMizu { opcode := .trap, immediate := Trap.stackOverflow.code }
+    else emitMizu { opcode := .stackAllocate, modifier := .alignment align, d, immediate := bytes }
+  | .alloca, [count], [alignment], _, _, _ =>
+    let stride := (← lowerCheck (c.module.layout ty)).stride / 8
+    let align ← if alignment != 0 then pure alignment.toNat
+      else pure ((← lowerCheck (c.module.layout ty)).memAlign / 8)
+    -- [MEM-Stack] `count × stride` bytes, trapping when the product overflows 64 bits or exceeds `threadStackBytes`.
+    let size ← freshRegister
+    let overflowed ← freshRegister
+    let limit ← freshRegister
+    let tooLarge ← freshRegister
+    let fits ← c.freshLabel
+    emitMizu { opcode := .loadImmediate, d := size, immediate := stride }
+    emitMizu { opcode := .multiply, modifier := wordModifier, d := size, a := v count, b := size, c := overflowed }
+    emitMizu { opcode := .loadImmediate, d := limit, immediate := threadStackBytes }
+    emitMizu { opcode := .less, modifier := wordModifier, d := tooLarge, a := limit, b := size }
+    emitMizu { opcode := .or, modifier := wordModifier, d := tooLarge, a := tooLarge, b := overflowed }
+    emitMizu { opcode := .jumpIfNot, a := tooLarge, immediate := fits }
+    emitMizu { opcode := .trap, immediate := Trap.stackOverflow.code }
+    emitVirtual (.label fits)
+    emitMizu { opcode := .stackAllocate, modifier := .alignment align, d, a := size }
   | .load, [p], _, _, _, _ | .loadVolatile, [p], _, _, _, _ =>
     if isAggregate ty then
       if operation == .loadVolatile then lowerFail "M-Lower" "a volatile load is of a scalar"
@@ -432,7 +462,8 @@ def lowerFunction (m : Module) (functionAddresses globalAddresses : Array Nat) (
   let top := machineFunction.regTys.foldl (fun n (r, _) => max n (virtual r + 1)) 1
   let resultAddress := if isAggregate signature.result then top else _root_.Mizu.zero
   let discard := top + 1
-  let c : LowerContext := { module := m, types, functionAddresses, globalAddresses, resultAddress, discard }
+  let labelBase := machineFunction.code.foldl (fun n i => match i with | .label l => max n (l + 1) | _ => n) 0
+  let c : LowerContext := { module := m, types, functionAddresses, globalAddresses, resultAddress, discard, labelBase }
   let body : Lowering Unit := do
     -- Storage for every aggregate register, and for aggregate results nobody reads.
     let mut largest : Nat := 0
@@ -884,6 +915,14 @@ def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T 
       unless declared == some .ptr do tfail "WF-Type" "std.stack.allocate yields a std.pointer"
       let r ← needDst
       temit (.operation .alloca ty [] [0] (some r))
+    | "std.stack.allocate", [t, count] =>
+      let some ty := machineTy? (toString t)
+        | tfail "T-Machine" s!"`{t}` is not a machine type"
+      unless declared == some .ptr do tfail "WF-Type" "std.stack.allocate yields a std.pointer"
+      let n ← regOf count
+      unless (← tyOfReg n) == .u64 do tfail "WF-Type" "the element count of std.stack.allocate is a std.u64"
+      let r ← needDst
+      temit (.operation .alloca ty [n] [0] (some r))
     | _, _ =>
     -- [MEM-Atomic] Atomics and fences take their ordering last, as a `std.atomics` constant.
     if let (some prim, some op) := (Std.prims.lookup fname, arguments.getLast?) then
@@ -933,7 +972,7 @@ def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T 
           pure (operation, dest, [])
         | .reinterpret =>
           let some dest := declared | tfail "WF-Type" "std.reinterpret_bits has the type it gives"
-          pure (if t0 == .ptr then .ptrToInt else .bitcast, dest, [])
+          pure (if t0 == .ptr then .ptrToInt else if dest == .ptr then .intToPtr else .bitcast, dest, [])
         | .load vol =>
           let some dest := declared | tfail "WF-Type" "a load has the type it loads"
           pure (if vol then .loadVolatile else .load, dest, [0])
@@ -1185,8 +1224,50 @@ labelled : (condition: std.u1) -> std.u32 = {
 }
 " }
 
+/-- A run-time-sized stack buffer in machine-tier code (`[MEM-Stack]`), filled by a loop with `0 … count-1` and summed back through an address turned into a pointer (`[MEM-Expose]`). -/
+def bufferSource : String := "
+buffer_sum : (count: std.u64) -> std.u64 = {
+    buffer : std.pointer = std.stack.allocate(std.u64, count)
+    address : std.u64 = std.reinterpret_bits(buffer)
+    accumulator : std.u64 = 0
+    counter : std.u64 = 0
+    one : std.u64 = 1
+    eight : std.u64 = 8
+    top : compiler.assembler.label = compiler.assembler.place_label()
+    done : std.u1 = std.integer.is_equal(counter, count)
+    _ : void = compiler.assembler.jump_to_if(done, finish)
+    offset : std.u64 = std.integer.multiply(counter, eight)
+    element_address : std.u64 = std.integer.add(address, offset)
+    element : std.pointer = std.reinterpret_bits(element_address)
+    _ : void = std.pointers.store(element, counter)
+    stored : std.u64 = std.pointers.load(element)
+    next_accumulator : std.u64 = std.integer.add(accumulator, stored)
+    next_counter : std.u64 = std.integer.add(counter, one)
+    _ : std.u64 = compiler.assembler.share_register(accumulator, next_accumulator)
+    _ : std.u64 = compiler.assembler.share_register(counter, next_counter)
+    _ : void = compiler.assembler.jump_to(top)
+    finish : compiler.assembler.label = compiler.assembler.place_label()
+    _ : _ = compiler.return(accumulator)
+}
+"
+
+def bufferLoop : Case :=
+  { name := "runtime_sized_stack_buffer", source := bufferSource, entry := "buffer_sum",
+    arguments := [Programs.u 64 5], outcome := some (.returned (some (Programs.u 64 10))) }
+
+def bufferCountType : Case :=
+  { name := "stack_count_is_a_u64", entry := "buffer", rejectRule := some "WF-Type",
+    source := "
+buffer : (count: std.u32) -> std.u64 = {
+    start : compiler.assembler.label = compiler.assembler.place_label()
+    cells : std.pointer = std.stack.allocate(std.u64, count)
+    zero : std.u64 = 0
+    _ : _ = compiler.return(zero)
+}
+" }
+
 def all : List Case :=
-  [sumLoop, calledFromGraph, readBeforeWrite, fallOff, shareTypes, labelInStructured]
+  [sumLoop, calledFromGraph, readBeforeWrite, fallOff, shareTypes, labelInStructured, bufferLoop, bufferCountType]
 
 -- A function, not a constant, and kept out of closed-term extraction: a compiled program computes its constants when it starts, and these run every example.
 set_option compiler.extract_closed false in

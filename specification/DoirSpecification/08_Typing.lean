@@ -212,7 +212,8 @@ def resultTys (m : Module) (operation : Opcode) (ty : Ty) (immediates : List Int
   | .trap => pure [.state]
   | _ => match operation with
     | .nullptr | .ptrAdd | .fieldPtr | .elemPtr | .globalAddr | .funcAddr => pure [.ptr]
-    | .alloca => pure [.ptr, .state]
+    | .alloca | .intToPtr => pure [.ptr, .state]
+    | .ptrToInt => pure [ty, .state]
     | .load | .loadVolatile | .div | .rem | .fToI => pure [ty, .state]
     | .store | .storeVolatile | .fence | .atomicStore => pure [.state]
     | .atomicLoad | .atomicAdd | .atomicSubtract | .atomicAnd | .atomicOr | .atomicXor
@@ -279,6 +280,8 @@ Each opcode class has one typing rule (operand types below exclude the trailing 
 - float operations take and return their float type operand;
 - `select c a b` takes a `u1` and two values of its type operand;
 - `load` and `store` move one value of the type operand through a pointer, with a byte alignment immediate (0 for natural alignment);
+- `alloca` takes no operand, or one `u64`, the number of elements of its type operand it allocates (`[MEM-Stack]`), and a byte alignment immediate;
+- `ptr_to_int` takes a pointer and yields a `u64`; `int_to_ptr` takes a `u64` and yields a pointer, its type operand `ptr` (`[MEM-Expose]`);
 - `field_ptr` and `agg_get`/`agg_set` take a field index immediate that must exist; a union value is built, read and written through its first field only (`[TF-Construct]`), and its other members are reached through memory;
 - `call` and `tail_call` take arguments matching their callee's parameters exactly;
 - atomics and `fence` follow `[WF-Atomic]`. -/
@@ -349,7 +352,9 @@ def checkSimple (m : Module) (operation : Opcode) (ty : Ty) (allArgTys : List Ty
   | .trap => do expect []; noImms
   | .memory => match operation with
     | .alloca => do
-      checkStorableTy m ty; expect []
+      checkStorableTy m ty
+      require (argTys == [] || argTys == [.u64]) "MEM-Stack"
+        s!"alloca takes no operand, or one u64, the number of elements it allocates; got {repr argTys}"
       let [a] := immediates | fail "WF-Type" "alloca takes one immediate, its byte alignment (0 for natural)"
       require (alignImmOk a) "MEM-Stack" s!"alignment {a} is not 0 or a power of two"
     | .load | .loadVolatile => do
@@ -370,6 +375,9 @@ def checkSimple (m : Module) (operation : Opcode) (ty : Ty) (allArgTys : List Ty
     | .ptrToInt => do
       noImms; expect [.ptr]
       require (ty == .u64) "WF-Type" "ptr_to_int yields a u64"
+    | .intToPtr => do
+      noImms; expect [.u64]
+      require (ty == .ptr) "WF-Type" "int_to_ptr yields a ptr"
     | .fieldPtr => do
       expect [.ptr]
       let .agg a := ty | fail "WF-Type" "field_ptr takes the aggregate type the pointer points to"

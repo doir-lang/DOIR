@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define DOIR_SCHEMA_VERSION 1u
+#define DOIR_SCHEMA_VERSION 2u
 
 enum doir_opcode : uint16_t {
     DOIR_OP_ICONST = 0,
@@ -83,9 +83,10 @@ enum doir_opcode : uint16_t {
     DOIR_OP_ATOMIC_COMPARE_EXCHANGE = 74,
     DOIR_OP_ATOMIC_FLOAT_ADD = 75,
     DOIR_OP_ATOMIC_FLOAT_SUBTRACT = 76,
+    DOIR_OP_INT_TO_PTR = 77,
 };
 
-#define DOIR_OPCODE_COUNT 77u
+#define DOIR_OPCODE_COUNT 78u
 
 enum doir_op_class : uint8_t {
     DOIR_OP_CLASS_CONSTANT = 0,
@@ -183,6 +184,7 @@ static const char *const doir_opcode_mnemonic[DOIR_OPCODE_COUNT] = {
     "atomic_compare_exchange",
     "atomic_float_add",
     "atomic_float_subtract",
+    "int_to_ptr",
 };
 
 static const uint8_t doir_opcode_class[DOIR_OPCODE_COUNT] = {
@@ -263,6 +265,7 @@ static const uint8_t doir_opcode_class[DOIR_OPCODE_COUNT] = {
     DOIR_OP_CLASS_ATOMIC, /* atomic_compare_exchange */
     DOIR_OP_CLASS_ATOMIC, /* atomic_float_add */
     DOIR_OP_CLASS_ATOMIC, /* atomic_float_subtract */
+    DOIR_OP_CLASS_MEMORY, /* int_to_ptr */
 };
 
 /* [RV-State]: the node takes the state last and yields the next state last. */
@@ -317,7 +320,7 @@ static const bool doir_opcode_takes_state[DOIR_OPCODE_COUNT] = {
     true, /* store_volatile */
     false, /* ptr_add */
     false, /* ptr_diff */
-    false, /* ptr_to_int */
+    true, /* ptr_to_int */
     false, /* field_ptr */
     false, /* elem_ptr */
     false, /* global_addr */
@@ -344,6 +347,7 @@ static const bool doir_opcode_takes_state[DOIR_OPCODE_COUNT] = {
     true, /* atomic_compare_exchange */
     true, /* atomic_float_add */
     true, /* atomic_float_subtract */
+    true, /* int_to_ptr */
 };
 
 enum doir_type_tag : uint8_t {

@@ -428,7 +428,7 @@ theorem decodeModule_encodeModule (m : Module) : decodeModule (encodeModule m) =
     apply Decoder.exec_of_reads
     simp only [List.append_assoc]
     refine Reads.bind (readMagic_reads binMagic) (Reads.bind (readUleb_reads schemaVersion) ?_)
-    simp only [bne_self_eq_false, Bool.false_eq_true, ite_false]
+    simp only [checkVersion, beq_self_eq_true, ite_true]
     exact Reads.bind (readList_reads types fun d _ => readAgg_reads d)
       (Reads.bind (readList_reads globals fun g _ => readGlobal_reads g)
         (Reads.bind_last (readList_reads functions fun f _ => readFunction_reads f) (Reads.pure _)))

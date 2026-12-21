@@ -17,7 +17,7 @@ open _root_.Mizu
 The opcode list, type tags, attribute ids and `.bin.doir` constants are defined once, here.
 The compiler's tables are generated from them by `lake exe emit-schema`, the Lean decoder (`12_Codec`) is written against them, and CI fails when the generated file is stale.
 Adding an opcode without giving it typing and semantics in this specification therefore fails `lake build` before it can reach the compiler. -/
-def schemaVersion : Nat := 1
+def schemaVersion : Nat := 2
 
 /-! ## Types -/
 
@@ -129,6 +129,8 @@ inductive Opcode where
   -- memory (`[MEM-*]`)
   | alloca | load | store | loadVolatile | storeVolatile
   | ptrAdd | ptrDiff | ptrToInt | fieldPtr | elemPtr | globalAddr | fence
+  -- the way back from an integer to a pointer (`[MEM-Expose]`), new in schema version 2
+  | intToPtr
   -- aggregate values (`[TF-Construct]`)
   | aggMake | aggGet | aggSet
   -- calls (`[IR-Call]`, `[B-Tail]`)
@@ -149,7 +151,8 @@ inductive OpClass where
   deriving DecidableEq, Repr
 
 /-- Every opcode, in stable order.
-An opcode's position in this list is its id. -/
+An opcode's position in this list is its id.
+Opcodes added by a later schema version go at the end, so every earlier opcode keeps its id. -/
 def Opcode.all : List Opcode :=
   [.iconst, .fconst, .nullptr,
    .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
@@ -165,7 +168,8 @@ def Opcode.all : List Opcode :=
    .trap,
    .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
    .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
-   .atomicFloatAdd, .atomicFloatSubtract]
+   .atomicFloatAdd, .atomicFloatSubtract,
+   .intToPtr]
 
 /-- The opcode's stable numeric id, used in `.bin.doir` and the generated header. -/
 def Opcode.id (operation : Opcode) : Nat := Opcode.all.idxOf operation
@@ -177,6 +181,10 @@ def Opcode.ofId? (n : Nat) : Option Opcode := Opcode.all[n]?
 `frozenOpcodes v` is the opcode list of schema version `v`, written out a second time so that changing `Opcode.all` alone fails `lake build`.
 The set is closed: a new operation is a library over these opcodes, a target's primitive bound through `I-Extern`, or a pass that rewrites into them (`[IR-Op]`).
 Changing the set anyway means adding a new schema version here, with its list, and bumping `schemaVersion`, which every `.bin.doir` file records, so a decoder never reads one version's ids as another's.
+
+Version 2 adds `int_to_ptr`, the way back from an integer to a pointer (`[MEM-Expose]`), at the end, so every opcode of version 1 keeps its id.
+It also changes two opcodes in place: `ptr_to_int` takes and yields the state, because exposing a block is an effect, and `alloca` takes an optional run-time element count (`[MEM-Stack]`).
+A version 1 file is therefore not a version 2 file with fewer opcodes, and the decoder rejects it (`[BIN-Version]`).
 
 The freeze is of the set and the ids.
 The mnemonics, the opcodes' text spellings in `.ir.doir`, are not wire format and may still be renamed without a new version. -/
@@ -197,11 +205,32 @@ def frozenOpcodes : Nat → Option (List Opcode)
      .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
      .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
      .atomicFloatAdd, .atomicFloatSubtract]
+  | 2 => some
+    [.iconst, .fconst, .nullptr,
+     .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
+     .eq, .ne, .lt, .le, .gt, .ge,
+     .addOverflows, .subOverflows, .mulOverflows,
+     .widen, .truncate, .bitcast, .fToI, .iToF, .fConvert,
+     .fadd, .fsub, .fmul, .fdiv, .fneg, .fsqrt, .feq, .fne, .flt, .fle,
+     .select,
+     .alloca, .load, .store, .loadVolatile, .storeVolatile,
+     .ptrAdd, .ptrDiff, .ptrToInt, .fieldPtr, .elemPtr, .globalAddr, .fence,
+     .aggMake, .aggGet, .aggSet,
+     .call, .callIndirect, .funcAddr, .tailCall, .tailCallIndirect,
+     .trap,
+     .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
+     .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
+     .atomicFloatAdd, .atomicFloatSubtract,
+     .intToPtr]
   | _ => none
 
 #guard frozenOpcodes schemaVersion == some Opcode.all
--- 77 opcodes, each listed once, so every id names exactly one opcode.
-#guard Opcode.all.length == 77 && Opcode.all.eraseDups.length == Opcode.all.length
+-- 78 opcodes, each listed once, so every id names exactly one opcode.
+#guard Opcode.all.length == 78 && Opcode.all.eraseDups.length == Opcode.all.length
+-- Version 2 only appends to version 1, so an opcode of both has the same id in both.
+#guard match frozenOpcodes 1, frozenOpcodes 2 with
+  | some one, some two => one.length == 77 && two.take one.length == one
+  | _, _ => false
 
 /-- The textual mnemonic used in `.ir.doir`. -/
 def Opcode.mnemonic : Opcode → String
@@ -222,7 +251,7 @@ def Opcode.mnemonic : Opcode → String
   | .loadVolatile => "load_volatile" | .storeVolatile => "store_volatile"
   | .ptrAdd => "ptr_add" | .ptrDiff => "ptr_diff" | .ptrToInt => "ptr_to_int"
   | .fieldPtr => "field_ptr" | .elemPtr => "elem_ptr" | .globalAddr => "global_addr"
-  | .fence => "fence"
+  | .fence => "fence" | .intToPtr => "int_to_ptr"
   | .aggMake => "agg_make" | .aggGet => "agg_get" | .aggSet => "agg_set"
   | .call => "call" | .callIndirect => "call_indirect" | .funcAddr => "func_addr"
   | .tailCall => "tail_call" | .tailCallIndirect => "tail_call_indirect"
@@ -248,7 +277,7 @@ def Opcode.cls : Opcode → OpClass
   | .feq | .fne | .flt | .fle => .floatCompare
   | .select => .select
   | .alloca | .load | .store | .loadVolatile | .storeVolatile | .ptrAdd | .ptrDiff
-  | .ptrToInt | .fieldPtr | .elemPtr | .globalAddr | .fence => .memory
+  | .ptrToInt | .fieldPtr | .elemPtr | .globalAddr | .fence | .intToPtr => .memory
   | .aggMake | .aggGet | .aggSet => .aggregate
   | .call | .callIndirect | .funcAddr | .tailCall | .tailCallIndirect => .call
   | .trap => .trap
@@ -311,10 +340,12 @@ A function receives the state as its last argument and returns it as its last re
 Each state value is used exactly once, so the effects of a region form one chain and every topological order of the region's nodes performs them in the same order.
 
 Traps are effects: `div`, `rem` and `f_to_i` take the state because whether a program traps before or after an observable event is observable.
+`ptr_to_int` takes the state because it exposes its pointer's block, and `int_to_ptr` because what it gives depends on which blocks are exposed and live (`[MEM-Expose]`): deleting an unused `ptr_to_int` would make a later `int_to_ptr` undefined.
 Pure nodes take no state and may be moved, merged or deleted freely (`[IR-Pure]`). -/
 def Opcode.takesState : Opcode → Bool
   | .div | .rem | .fToI => true
   | .alloca | .load | .store | .loadVolatile | .storeVolatile | .fence => true
+  | .ptrToInt | .intToPtr => true
   | .call | .callIndirect | .tailCall | .tailCallIndirect | .trap => true
   | operation => operation.cls == .atomic
 

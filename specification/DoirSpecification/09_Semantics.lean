@@ -26,14 +26,20 @@ open _root_.Mizu
 /-- **[MEM-Ptr] A pointer is a block and an offset.**
 
 Every allocation — a stack slot, a global, a function's code — is a separate memory block, and a pointer remembers which block it was derived from (its *provenance*) along with a byte offset into it.
-Each block also has a concrete, deterministic base address, so `ptr_to_int` and pointer comparison are defined; but an address alone never gives access: only a pointer derived from a block may read or write that block.
+Each block also has a concrete, deterministic base address, so `ptr_to_int` and pointer comparison are defined; but an address alone never gives access: only a pointer derived from a block may read or write that block, and `int_to_ptr` derives one only from a block `ptr_to_int` exposed (`[MEM-Expose]`).
 
-Block 0 is the null block.
-It is never live, so accessing through null is undefined (`[MEM-UB]`). -/
+Block 0 is the null block, and a pointer into it has no provenance: its offset is its address.
+Null is the pointer with no provenance at address 0.
+Block 0 is never live, so accessing through null, or through any pointer with no provenance, is undefined (`[MEM-UB]`). -/
 structure Pointer where
   block : Nat
   offset : Int
   deriving DecidableEq, Repr, Inhabited, Hashable
+
+/-- The null pointer: no provenance, at address 0. -/
+def Pointer.null : Pointer := ⟨0, 0⟩
+
+def Pointer.isNull (p : Pointer) : Bool := p.block == 0 && p.offset == 0
 
 /-- A runtime value: an integer, a float (as its bits), a pointer, an aggregate, or the state token, which carries nothing. -/
 inductive Value where
@@ -51,7 +57,10 @@ def Value.render : Value → String
     if w > 1 && b.msb then s!"{b.toNat}:u{w} ({b.toInt}:i{w})" else s!"{b.toNat}:u{w}"
   | .float .f32 b => s!"f32:0x{String.ofList (Nat.toDigits 16 b.toNat)}"
   | .float .f64 b => s!"f64:0x{String.ofList (Nat.toDigits 16 b.toNat)}"
-  | .ptr p => if p.block == 0 then "null" else s!"ptr(block {p.block}, offset {p.offset})"
+  | .ptr p =>
+    if p.isNull then "null"
+    else if p.block == 0 then s!"ptr(no provenance, address {p.offset})"
+    else s!"ptr(block {p.block}, offset {p.offset})"
   | .agg fs => "{" ++ ", ".intercalate (fs.attach.map fun ⟨f, _⟩ => f.render) ++ "}"
   | .state => "state"
 
@@ -73,12 +82,14 @@ inductive BlockKind where
   | heap
   deriving DecidableEq, Repr, Inhabited
 
+/-- A block of memory: its kind, base address, size in bytes, whether it is live, its bytes, and whether `ptr_to_int` has exposed it (`[MEM-Expose]`). -/
 structure MemBlock where
   kind : BlockKind
   base : Nat
   size : Nat
   live : Bool
   bytes : Array MemByte
+  exposed : Bool := false
   deriving Repr, Inhabited
 
 structure Memory where
@@ -110,9 +121,9 @@ def Event.render : Event → String
 A program whose run reaches an undefined operation has no meaning from that point on.
 The undefined operations of DOIR IR are exactly these:
 
-- accessing memory through null, through a pointer whose block is no longer live (a stack slot of a function that has returned), or outside its block's bounds;
+- accessing memory through null, through a pointer with no provenance (`[MEM-Expose]`), through a pointer whose block is no longer live (a stack slot of a function that has returned), or outside its block's bounds;
 - an access misaligned for the alignment it states (the type's natural alignment when it states 0);
-- loading bytes never written, loading a pointer's bytes as data, or loading data bytes as a pointer (use `ptr_to_int`; there is no way back from an integer to a pointer);
+- loading bytes never written, loading a pointer's bytes as data, or loading data bytes as a pointer (convert with `ptr_to_int` and `int_to_ptr` instead);
 - storing into read-only static storage;
 - an indirect call through a pointer that is not the address of a function of the call's signature;
 - a data race (`[MEM-Race]`);
@@ -175,7 +186,8 @@ def Pointer.address (memory : Memory) (p : Pointer) : Int :=
 /-- Check an access of `n` bytes with byte alignment `align` through `p`. -/
 def Memory.checkAccess (memory : Memory) (p : Pointer) (n align : Nat) (write : Bool) :
     Exec MemBlock := do
-  if p.block == 0 then ub "access through a null pointer"
+  if p.isNull then ub "access through a null pointer"
+  if p.block == 0 then ub s!"access through a pointer with no provenance, at address {p.offset}"
   let some b := memory.blocks[p.block]? | ub "access through a pointer to no allocation"
   if !b.live then ub "access through a dangling pointer (its frame has returned, or it was freed)"
   match b.kind with
@@ -268,7 +280,7 @@ partial def decodeValue (m : Module) (t : Ty) (bs : List MemByte) : Exec Value :
       if bs == (List.range 8).map (MemByte.frag p) then pure (.ptr p)
       else ub "load of a pointer whose bytes were partly overwritten"
     | .uninit :: _ => ub "load of memory that was never written"
-    | _ => ub "load of data bytes as a pointer; there is no conversion from integer to pointer"
+    | _ => ub "load of data bytes as a pointer; convert an integer to a pointer with int_to_ptr"
   | .agg i => do
     let some d := m.agg? i | stuck s!"no aggregate {i}"
     if d.packed then unpackBits m t (ofLeBytes (← dataBytes))
@@ -484,6 +496,73 @@ def initialMemory (m : Module) : Exec Memory := do
     memory := (memory.allocate (.global g.readOnly) n (l.memAlign / 8) init).1
   pure memory
 
+/-! ## Exposure and the stack -/
+
+/-- Mark block `k` exposed (`[MEM-Expose]`). -/
+def Memory.expose (memory : Memory) (k : Nat) : Memory :=
+  if k == 0 then memory
+  else { memory with blocks := memory.blocks.modify k fun b => { b with exposed := true } }
+
+/-- **[MEM-Expose] An integer becomes a pointer through an exposed block.**
+
+DOIR follows PNVI-ae-udi, provenance not via integers, address exposed, user disambiguation (Memarian et al., "Exploring C semantics and pointer provenance", POPL 2019, https://doi.org/10.1145/3290380), with its one choice made deterministic:
+
+- `ptr_to_int p` gives `p`'s address and *exposes* `p`'s block, for the rest of the run.
+- `int_to_ptr a` of 0 gives null.
+- Otherwise it gives a pointer at address `a` with the provenance of the live, exposed block whose extent holds `a`, if there is one.
+  A block's extent is its addresses `base` to `base + max size 1`, exclusive, the addresses `[MEM-Init]` and `alloca` reserve for it, so extents never overlap and at most one block's extent holds any address; a block of size 0 holds its base.
+- Failing that, it gives a pointer one past the end of the live, exposed block that ends at `a`, if there is one.
+  This is the case PNVI-ae-udi leaves ambiguous, an address one past the end of one block and the start of another; DOIR resolves it for the block that starts there, where PNVI-ae-udi waits for the pointer's first use, so it is stricter: a program that steps back from such a pointer into the block before is undefined here.
+- Otherwise it gives a pointer with no provenance at address `a`, which compares, offsets and converts back like any other but makes every access through it undefined (`[MEM-UB]`).
+
+So an address never exposed, an address of a block that is no longer live, and an address in no block all give pointers that cannot be used to access memory.
+`ptr_to_int` and `int_to_ptr` take the state (`[RV-State]`): exposing is an effect, and what `int_to_ptr` gives depends on which blocks are exposed and live.
+Machine code has no provenance (`[M-Value]`): there both conversions are moves. -/
+def Memory.provenanceOf (memory : Memory) (address : Nat) : Pointer :=
+  let candidates := memory.blocks.toList.zipIdx.filter fun (b, k) => k != 0 && b.live && b.exposed
+  match candidates.find? fun (b, _) => b.base ≤ address && address < b.base + max b.size 1 with
+  | some (b, k) => ⟨k, address - b.base⟩
+  | none =>
+    match candidates.find? fun (b, _) => address == b.base + b.size with
+    | some (b, k) => ⟨k, address - b.base⟩
+    | none => ⟨0, address⟩
+
+/-- Two adjacent 8-byte blocks, at 16 and 24, the second starting where the first ends; `exposeFirst` and `exposeSecond` say which `ptr_to_int` exposed. -/
+private def adjacentBlocks (exposeFirst exposeSecond : Bool) : Memory :=
+  let empty : Memory := { blocks := #[default], nextAddress := 16 }
+  let (withFirst, first) := empty.allocate .stack 8 8 (Array.replicate 8 .uninit)
+  let (withBoth, second) := withFirst.allocate .stack 8 8 (Array.replicate 8 .uninit)
+  let exposedFirst := if exposeFirst then withBoth.expose first else withBoth
+  if exposeSecond then exposedFirst.expose second else exposedFirst
+
+-- 0 is null, and an address inside an exposed block gets that block.
+#guard (adjacentBlocks true true).provenanceOf 0 == Pointer.null
+#guard (adjacentBlocks true true).provenanceOf 20 == ⟨1, 4⟩
+-- The ambiguous address, one past the first block and the start of the second, goes to the second.
+#guard (adjacentBlocks true true).provenanceOf 24 == ⟨2, 0⟩
+-- With the second block unexposed, it is one past the end of the first.
+#guard (adjacentBlocks true false).provenanceOf 24 == ⟨1, 8⟩
+-- One past the end of the last block.
+#guard (adjacentBlocks true true).provenanceOf 32 == ⟨2, 8⟩
+-- An address of a block never exposed, or of one no longer live, has no provenance.
+#guard (adjacentBlocks false true).provenanceOf 20 == ⟨0, 20⟩
+#guard
+  let memory := adjacentBlocks true true
+  ({ memory with blocks := memory.blocks.modify 1 fun b => { b with live := false } } : Memory).provenanceOf 20 == ⟨0, 20⟩
+
+/-- **[MEM-Stack] Stack allocation.**
+
+`alloca` allocates a fresh stack block for its type operand: one value of it, or, given a `u64` count, that many elements, `count × stride` bytes, the elements `elem_ptr` indexes.
+Its alignment immediate is the block's byte alignment, the type's natural alignment when it is 0.
+The block is uninitialized and lives until the function that allocated it returns, as every stack block does.
+A count may be 0, which gives a block with no bytes, so a pointer to it may be compared and offset but not accessed.
+
+A thread's stack holds at most `threadStackBytes` bytes, 16 MiB, the size of a thread's stack in Mizu (`stackBytes`, `03_Machine`).
+An `alloca` larger than that traps `stackOverflow`, whatever the count, so a count whose byte size does not even fit 64 bits traps rather than wrapping.
+A smaller `alloca` that does not fit what is left of an engine's stack ends the run there as a deep recursion does, Mizu's running out of the stack, read as running out of fuel (`[M-Run]`).
+The semantics has no frame sizes, so it does not model that limit, and `[Refine]` does not yet excuse it: the worked programs stay far below it. -/
+def threadStackBytes : Nat := 2 ^ 24
+
 /-! ## Instructions -/
 
 def getVal (environment : Std.HashMap VarId Value) (v : VarId) : Exec Value :=
@@ -643,7 +722,13 @@ def evalInst (context : Context) (functionIndex : FuncId) (environment : Std.Has
     ret (if (← asInt 1 c) == 1 then a else b)
   | .alloca => do
     let [immediate] := i.immediates | stuck "[WF-Type] alloca"
-    let n ← Exec.ofCheck (m.storageBytes i.ty)
+    let n ← match arguments with
+      | [] => Exec.ofCheck (m.storageBytes i.ty)
+      | [count] => do
+        let stride := (← Exec.ofCheck (m.layout i.ty)).stride / 8
+        pure ((← asInt 64 count).toNat * stride)
+      | _ => stuck "[WF-Type] alloca takes at most one operand, its element count"
+    if n > threadStackBytes then .error (.trapped .stackOverflow)
     let align ← accessAlign m i.ty immediate
     let (mem', block) := memory.allocate .stack n align (Array.replicate n .uninit)
     pure { value := some (.ptr ⟨block, 0⟩), memory := mem', alloca := some block }
@@ -674,7 +759,11 @@ def evalInst (context : Context) (functionIndex : FuncId) (environment : Std.Has
     ret (.int 64 (BitVec.ofInt 64 (p.address memory - q.address memory)))
   | .ptrToInt => do
     let [a] := arguments | stuck "[WF-Type] ptr_to_int"
-    ret (.int 64 (BitVec.ofInt 64 ((← asPtr a).address memory)))
+    let p ← asPtr a
+    pure { value := some (.int 64 (BitVec.ofInt 64 (p.address memory))), memory := memory.expose p.block }
+  | .intToPtr => do
+    let [a] := arguments | stuck "[WF-Type] int_to_ptr"
+    ret (.ptr (memory.provenanceOf (← asInt 64 a).toNat))
   | .fieldPtr => do
     let ([a], .agg ai, [k]) := (arguments, i.ty, i.immediates) | stuck "[WF-Type] field_ptr"
     let p ← asPtr a
@@ -919,11 +1008,11 @@ def heapCall (memory : Memory) (name : String) (arguments : List Value) :
   match name, arguments with
   | "std.os.heap.allocate", [.int _ bits, .int _ align] => some (pure (alloc bits.toNat align.toNat))
   | "std.os.heap.free", [.ptr p] => some do
-    if p.block == 0 then return (memory, none)
+    if p.isNull then return (memory, none)
     discard <| heapBlock memory p
     pure (freeBlocks memory [p.block], none)
   | "std.os.heap.reallocate", [.ptr p, .int _ bits, .int _ align] => some do
-    if p.block == 0 then return alloc bits.toNat align.toNat
+    if p.isNull then return alloc bits.toNat align.toNat
     let old ← heapBlock memory p
     match heapAllocate memory bits.toNat align.toNat with
     | (mem2, .ptr q) =>
@@ -1342,7 +1431,7 @@ def valueAgrees : Value → Value → Bool
       (f.isNaN a && match f' with
         | .f32 => FloatFormat.isNaN .f32 (BitVec.ofNat 32 b.toNat)
         | .f64 => FloatFormat.isNaN .f64 (BitVec.ofNat 64 b.toNat)))
-  | .ptr p, .ptr q => (p.block == 0) == (q.block == 0)
+  | .ptr p, .ptr q => p.isNull == q.isNull
   | .agg xs, .agg ys => xs.length == ys.length && fieldsAgree xs ys
   | .state, .state => true
   | _, _ => false

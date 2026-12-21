@@ -627,7 +627,7 @@ partial def CVal.ofValue (m : Module) : Value → Option CVal
   | .int w b => some (.int w b.toNat)
   | .float f b => some (.float f b.toNat)
   | .ptr p =>
-    if p.block == 0 then some .null
+    if p.isNull then some .null
     else if p.block ≤ m.functions.length && p.offset == 0 then some (.func (p.block - 1))
     else if p.block > m.functions.length && p.block ≤ m.functions.length + m.globals.length && p.offset ≥ 0 then
       some (.global (p.block - 1 - m.functions.length) p.offset.toNat)
@@ -2229,7 +2229,15 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | .stackAllocate =>
     let t ← typeArg 0
     if c.frame.stage == .comptime then lfail "C-Call" "std.stack.allocate runs when the program runs"
-    continueWith (some (.value (← emitValue .alloca (← erase t) [] [0] .ptr) (.pointer t)))
+    -- [MEM-Stack] `std.stack.allocate(T, count)` allocates `count` elements, a `std.u64` known when the program runs.
+    let count ← match arguments.length with
+      | 1 => pure []
+      | 2 => do
+        let b ← arg 1
+        checkBinding c b STy.u64 "the element count of std.stack.allocate"
+        pure [← runtimeOperand c b "the element count of std.stack.allocate"]
+      | _ => lfail "WF-Type" "std.stack.allocate takes a type and, optionally, a std.u64 element count"
+    continueWith (some (.value (← emitValue .alloca (← erase t) count [0] .ptr) (.pointer t)))
   | .functionAddress =>
     let [fp] := arguments | lfail "WF-Type" "std.functions.address takes a function"
     let .func e ← needBinding c environment fp | lfail "IR-Call" s!"`{fp}` is not a function"
@@ -2358,7 +2366,12 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
       pure (operation, ← erase dest, [], dest)
     | .reinterpret =>
       let dest ← declared
-      pure (if t0.isPointer then .ptrToInt else .bitcast, ← erase dest, [], dest)
+      if t0.isPointer then pure (.ptrToInt, ← erase dest, [], dest)
+      else if dest.isPointer then
+        -- [MEM-Expose] An integer becomes a pointer through the block its address exposed.
+        unless t0 == STy.u64 do lfail "WF-Type" s!"std.reinterpret_bits makes a pointer of a std.u64, not of a {t0}"
+        pure (.intToPtr, Ty.ptr, [], dest)
+      else pure (.bitcast, ← erase dest, [], dest)
     | .load vol =>
       let .pointer pt := t0 | lfail "WF-Type" "std.pointers.load takes a pointer"
       if d.ty != .deduce then

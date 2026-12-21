@@ -934,6 +934,111 @@ def boundPrototype : Case :=
   { tag := "I-Extern", name := "prototype_bound_by_a_later_definition",
     source := boundPrototypeSource, outcome := some (.returned (some (u 32 8))) }
 
+/-! ## Integers, pointers and the stack
+
+`std.reinterpret_bits` turns a pointer into its address and exposes the pointer's block; turned back, an address gets the provenance of the exposed live block holding it (`[MEM-Expose]`).
+An address whose block was never exposed gives a pointer that cannot reach memory, and 0 gives null.
+`std.stack.allocate(T, count)` allocates a run-time number of elements on the stack (`[MEM-Stack]`). -/
+
+def pointerTypes : String := "
+u32_pointer : type = compiler.types.pointer(std.u32)
+"
+
+/-- A pointer, turned into its address and back, reads what it pointed to. -/
+def integerRoundTripSource : String := pointerTypes ++ "
+main : () -> std.u32 = {
+    cell : u32_pointer = std.stack.allocate(std.u32)
+    value_constant : std.u32 = 42
+    value : std.u32 = compiler.stages.comptime_to_runtime(value_constant)
+    _ : void = std.pointers.store(cell, value)
+    address : std.u64 = std.reinterpret_bits(cell)
+    back : u32_pointer = std.reinterpret_bits(address)
+    result : std.u32 = std.pointers.load(back)
+    _ : _ = compiler.return(result)
+}
+"
+
+def integerRoundTrip : Case :=
+  { tag := "MEM-Expose", name := "pointer_to_integer_and_back", source := integerRoundTripSource,
+    outcome := some (.returned (some (u 32 42))) }
+
+/-- The address of `hidden` is computed from `shown`'s, which is exposed, and their difference, which exposes nothing.
+The pointer made of it has no provenance, so loading through it is undefined, though the address is right. -/
+def neverExposedSource : String := pointerTypes ++ "
+main : () -> std.u32 = {
+    hidden : u32_pointer = std.stack.allocate(std.u32)
+    shown : u32_pointer = std.stack.allocate(std.u32)
+    value_constant : std.u32 = 7
+    value : std.u32 = compiler.stages.comptime_to_runtime(value_constant)
+    _ : void = std.pointers.store(hidden, value)
+    _ : void = std.pointers.store(shown, value)
+    shown_address : std.u64 = std.reinterpret_bits(shown)
+    distance : std.i64 = std.pointers.difference(shown, hidden)
+    gap : std.u64 = std.reinterpret_bits(distance)
+    hidden_address : std.u64 = std.integer.subtract(shown_address, gap)
+    forged : u32_pointer = std.reinterpret_bits(hidden_address)
+    result : std.u32 = std.pointers.load(forged)
+    _ : _ = compiler.return(result)
+}
+"
+
+def neverExposed : Case :=
+  { tag := "MEM-Expose", name := "address_never_exposed_gives_no_access", source := neverExposedSource,
+    outcome := some (.undefined "access through a pointer with no provenance") }
+
+/-- The integer 0 becomes null. -/
+def nullFromZeroSource : String := pointerTypes ++ "
+main : () -> std.u1 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    pointer : u32_pointer = std.reinterpret_bits(zero)
+    result : std.u1 = std.pointers.is_null(pointer)
+    _ : _ = compiler.return(result)
+}
+"
+
+def nullFromZero : Case :=
+  { tag := "MEM-Expose", name := "zero_becomes_null", source := nullFromZeroSource,
+    outcome := some (.returned (some (u 1 1))) }
+
+/-- A stack buffer of `count` `u32`s, `count` an argument: the first and last elements are written and read back. -/
+def stackBufferSource : String := pointerTypes ++ "
+main : (count: std.u64) -> std.u32 = {
+    buffer : u32_pointer = std.stack.allocate(std.u32, count)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    four_constant : std.u64 = 4
+    four : std.u64 = compiler.stages.comptime_to_runtime(four_constant)
+    last_index : std.u64 = std.integer.subtract(count, one)
+    last_offset : std.u64 = std.integer.multiply(last_index, four)
+    last : u32_pointer = std.pointers.offset(buffer, last_offset)
+    first_constant : std.u32 = 30
+    first_value : std.u32 = compiler.stages.comptime_to_runtime(first_constant)
+    last_constant : std.u32 = 12
+    last_value : std.u32 = compiler.stages.comptime_to_runtime(last_constant)
+    _ : void = std.pointers.store(buffer, first_value)
+    _ : void = std.pointers.store(last, last_value)
+    first_read : std.u32 = std.pointers.load(buffer)
+    last_read : std.u32 = std.pointers.load(last)
+    result : std.u32 = std.integer.add(first_read, last_read)
+    _ : _ = compiler.return(result)
+}
+"
+
+def stackBuffer : Case :=
+  { tag := "MEM-Stack", name := "runtime_sized_stack_buffer", source := stackBufferSource,
+    arguments := [u 64 5], outcome := some (.returned (some (u 32 42))) }
+
+/-- The same buffer with no elements: its first store is past its end. -/
+def stackBufferShort : Case :=
+  { tag := "MEM-Stack", name := "runtime_sized_buffer_is_bounded", source := stackBufferSource,
+    entry := "main", arguments := [u 64 0], outcome := some (.undefined "access outside its block") }
+
+/-- A count whose buffer is larger than any stack traps rather than wrapping. -/
+def stackBufferHuge : Case :=
+  { tag := "MEM-Stack", name := "oversized_stack_buffer_traps", source := stackBufferSource,
+    arguments := [u 64 (2 ^ 62)], outcome := some (.trapped .stackOverflow) }
+
 /-! ## Threads
 
 A thread runs a function `(ptr) -> u64` on a pointer, and its result comes back through `join` (`[OS-Thread]`).
@@ -1911,6 +2016,27 @@ main : (cell: cell_pointer, ordering: std.u8) -> std.u32 = {
     value : std.u32 = std.atomics.load(cell, ordering)
     _ : _ = compiler.return(value)
 }",
+  reject "WF-Type" "pointer_from_a_narrow_integer" "WF-Type" "
+u32_pointer : type = compiler.types.pointer(std.u32)
+main : (address: std.u32) -> std.u1 = {
+    pointer : u32_pointer = std.reinterpret_bits(address)
+    result : std.u1 = std.pointers.is_null(pointer)
+    _ : _ = compiler.return(result)
+}",
+  reject "MEM-Stack" "stack_count_is_a_u64" "WF-Type" "
+u32_pointer : type = compiler.types.pointer(std.u32)
+main : (count: std.u32) -> std.u1 = {
+    buffer : u32_pointer = std.stack.allocate(std.u32, count)
+    result : std.u1 = std.pointers.is_null(buffer)
+    _ : _ = compiler.return(result)
+}",
+  reject "MEM-Stack" "stack_allocate_takes_at_most_a_count" "WF-Type" "
+u32_pointer : type = compiler.types.pointer(std.u32)
+main : (count: std.u64) -> std.u1 = {
+    buffer : u32_pointer = std.stack.allocate(std.u32, count, count)
+    result : std.u1 = std.pointers.is_null(buffer)
+    _ : _ = compiler.return(result)
+}",
   reject "P-Read" "unterminated_block" "P-Read" "
 main : () -> void = {
     _ : _ = compiler.return(nothing)
@@ -1920,7 +2046,8 @@ def all : List Case :=
   [factorial, factorialZero, ifValue, guardTaken, guardSkipped, loopReturn, forArray, recursion,
    countdown, threaded, defaults, indirect, externTrace, fold, generic, assertDeduce, packs, spliceReturn,
    spliceFallThrough, staticIf, runtimeAssert, script, aggregate, packed, strings, divideByZero,
-   divideWraps, nan, convert, deferLifo, deferEarly, collectWhile, collectLeave, collectRefused, boundPrototype] ++
+   divideWraps, nan, convert, deferLifo, deferEarly, collectWhile, collectLeave, collectRefused, boundPrototype,
+   integerRoundTrip, neverExposed, nullFromZero, stackBuffer, stackBufferShort, stackBufferHuge] ++
   threads ++ atomics ++ rejects
 
 -- A function, not a constant, and kept out of closed-term extraction: a compiled program computes its constants when it starts, and these run every example.
