@@ -3166,6 +3166,7 @@ The choice is deliberate:
 The model is *axiomatic*: an execution is a graph of memory events and relations between them, and the model says which graphs are consistent.
 A program's behaviours are the outcomes of its consistent executions; if any consistent execution has a data race, the program's behaviour is undefined (DOIR calls this `[MEM-UB]`).
 An engine that records which write each read saw can be checked against the model by testing its one execution for consistency, which is cheap; enumerating every execution, as the litmus tests at the end do, is exponential and only for small programs.
+An engine that runs one event at a time, each read seeing the latest write, always passes that test: the last section proves every such interleaving consistent (`[MM-InterleavingSound]`).
 
 Two rules keep the model within what RC11 and its compilation proofs assume:
 
@@ -3391,6 +3392,161 @@ Under release/acquire the readers may disagree about which write came first; if 
 
 Two reads of one location by one thread never see its writes in reverse order.
 Two fetch-and-adds never lose an update: whichever runs second sees the first.
+
+### Soundness of interleavings
+
+A run that executes one memory event at a time, each read seeing the latest write to its location, is consistent with the model.
+The proofs below show it in two steps: `[MM-Ordered]` says that an execution whose base relations all follow one strict order is consistent, and `[MM-Interleaving]` says that the execution of an interleaving follows the order its events ran in.
+
+### **[MM-Closure] `closure` adds only pairs of the transitive closure.**
+
+Whatever transitive relation `P` contains `r` contains `r.closure`.
+
+```lean
+theorem closure_sound (r : Relation) (P : Nat → Nat → Prop)
+    (base : ∀ a b, r.get a b = true → P a b)
+    (transitive : ∀ a b c, P a b → P b c → P a c) :
+    ∀ a b, r.closure.get a b = true → P a b := by
+  unfold closure get
+  simp only
+  apply foldl_invariant (fun (m : Array (Array Bool)) => ∀ a b, (m.getD a #[]).getD b false = true → P a b)
+  · exact base
+  · intro m k ih
+    unfold closureStep
+    apply foldl_invariant (fun (m : Array (Array Bool)) => ∀ a b, (m.getD a #[]).getD b false = true → P a b)
+    · exact ih
+    · intro m a inv
+      split
+      · rename_i reachesK
+        intro a' b h
+        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_modify] at h
+        split at h
+        · rename_i e; subst e
+          cases hm : m[a]? with
+          | none => simp [hm] at h
+          | some rowA =>
+            simp only [hm, Option.map_some, Option.getD_some] at h
+            rcases addRow_sound _ _ _ _ (by simpa [Array.getD_eq_getD_getElem?] using h) with h | h
+            · exact inv a b (by simpa [Array.getD_eq_getD_getElem?, hm] using h)
+            · exact transitive _ _ _ (inv a k reachesK) (inv k b (by simpa [Array.getD_eq_getD_getElem?] using h))
+        · exact inv a' b (by simpa [Array.getD_eq_getD_getElem?] using h)
+      · exact inv
+```
+
+### **[MM-Acyclic] A relation contained in a strict order is acyclic.**
+
+The order need not be total: any irreflexive, transitive relation will do.
+
+```lean
+theorem isAcyclic_of_contained (r : Relation) (order : Nat → Nat → Prop)
+    (irreflexive : ∀ a, ¬ order a a) (transitive : ∀ a b c, order a b → order b c → order a c)
+    (contained : ∀ a b, r.get a b = true → order a b) : r.isAcyclic = true := by
+  unfold isAcyclic isIrreflexive
+  rw [List.all_eq_true]
+  intro a _
+  cases h : r.closure.get a a
+  · rfl
+  · exact absurd (closure_sound r order contained transitive a a h) (irreflexive a)
+```
+
+### **[MM-Ordered] An execution ordered by a strict order**
+
+: sequenced-before, reads-from, modification order and from-read all go forward in `order`, an irreflexive, transitive relation on event numbers.
+
+```lean
+structure Ordered (x : Execution) (order : Nat → Nat → Prop) : Prop where
+  irreflexive : ∀ a, ¬ order a a
+  transitive : ∀ a b c, order a b → order b c → order a c
+  sequencedBefore : ∀ a b, x.sequencedBefore.get a b = true → order a b
+  readsFrom : ∀ a b, x.readsFromRelation.get a b = true → order a b
+  modificationOrder : ∀ a b, x.modificationOrderRelation.get a b = true → order a b
+  fromRead : ∀ a b, x.fromRead.get a b = true → order a b
+```
+
+### **[MM-OrderedConsistent] An ordered, atomic execution is consistent.**
+
+If sequenced-before, reads-from, modification order and from-read all follow one strict order (`[MM-Ordered]`), happens-before, extended coherence and RC11's `psc` follow it too, so every acyclicity and irreflexivity axiom holds; atomicity is the one axiom an order cannot give.
+
+```lean
+theorem isConsistent_of_ordered (x : Execution) (order : Nat → Nat → Prop) (ordered : x.Ordered order)
+    (atomic : x.isAtomic = true) : x.isConsistent = true := by
+  unfold isConsistent
+  simp only [ordered.isCoherent, atomic, ordered.isSequentiallyConsistent, ordered.hasNoThinAir, Bool.and_self]
+```
+
+#### Interleavings
+
+### **[MM-InterleavingWellFormed] **
+
+Each initial write comes before every other write to its location, and every read comes after some write to its location.
+
+```lean
+structure WellFormed (events : Array Event) : Prop where
+  initialWrites : ∀ i, i < events.size → (events.getD i default).isInitial = true →
+    (events.getD i default).kind = .write ∧ ∀ j, j < i → writes events (events.getD i default).location j = false
+  readsHaveWrites : ∀ i, i < events.size → (events.getD i default).isRead = true →
+    ∃ j, j < i ∧ writes events (events.getD i default).location j = true
+```
+
+### **[MM-Interleaving] An interleaving**
+
+: memory events in the order they ran, one at a time.
+Each read reads the latest write to its location before it, and the writes to a location take effect in the order they ran.
+A location's initial write, by thread 0, is the first write to it.
+
+```lean
+structure Interleaving where
+  events : Array Event
+  wellFormed : Interleaving.WellFormed events
+```
+
+### **[MM-InterleavingAdd] Add an event**
+
+of thread `thread + 1` (thread 0 holds the initial writes).
+An access to a location no event has written yet gets the location's initial write first.
+
+```lean
+def add (s : Interleaving) (thread : Nat) (kind : Kind) (location : Nat) (ordering : Ordering) : Interleaving :=
+  let e : Event := { thread := thread + 1, kind, location, ordering, value := 0 }
+  if fresh : kind != .fence && !hasWrite s.events location then
+    let wellFormed := s.wellFormed.push (initialWrite location)
+      (.inr ⟨rfl, by simp only [Bool.and_eq_true, Bool.not_eq_true'] at fresh; exact fresh.2⟩)
+      (by simp [initialWrite, Event.isRead])
+    { events := (s.events.push (initialWrite location)).push e,
+      wellFormed := wellFormed.push e (.inl (by simp [e, Event.isInitial])) (fun _ => by
+        unfold hasWrite
+        apply List.any_eq_true.mpr
+        refine ⟨s.events.size, List.mem_range.mpr (by simp), ?_⟩
+        simp [writes, initialWrite, Event.isWrite, e]) }
+  else
+    { events := s.events.push e,
+      wellFormed := s.wellFormed.push e (.inl (by simp [e, Event.isInitial])) (fun read => by
+        simp only [Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_and, Bool.not_eq_false] at fresh
+        apply fresh
+        intro fence
+        simp [e, Event.isRead, fence] at read) }
+```
+
+### **[MM-InterleavingExecution] The execution of an interleaving.**
+
+```lean
+def execution (s : Interleaving) : Execution :=
+  { events := s.events,
+    readsFrom := fun r =>
+      if r < s.events.size && (s.events.getD r default).isRead then
+        latest (writes s.events (s.events.getD r default).location) r
+      else none,
+    modificationOrder := fun l => (List.range s.events.size).filter (writes s.events l) }
+```
+
+### **[MM-InterleavingSound] Every interleaving is consistent.**
+
+Its execution is ordered (`[MM-Ordered]`) by the order its events ran in, with the initial writes first, and atomic, since an update reads the latest write before it.
+
+```lean
+theorem isConsistent : s.execution.isConsistent = true :=
+  s.execution.isConsistent_of_ordered s.order s.ordered s.isAtomic
+```
 
 ## Operational Semantics
 
@@ -4313,6 +4469,32 @@ Bytes 8–11 hold `d a b c`, one byte each, and bytes 12–15 the immediate, a s
 `load_immediate` takes two slots: the second holds its 64-bit value in bytes 0–7.
 Return addresses are host pointers into this code, `codeBase + 16 × slot` (`[MZ-Call]`).
 
+### **[MZ-ScalarValid] A scalar the slot encoding can hold**
+
+: an integer of 1 to 64 bits, or a float.
+`Scalar.code` gives every other integer width a code that decodes to a different scalar.
+
+```lean
+def Scalar.valid : Scalar → Bool
+  | .integer width _ => 1 ≤ width && width ≤ 64
+  | .float _ => true
+```
+
+### **[MZ-ModifierValid] A modifier the slot encoding can hold**
+
+: its scalars valid (`[MZ-ScalarValid]`), and an alignment a power of two whose exponent fits the modifier's 16-bit field.
+The encoding stores an alignment as its base-two logarithm, so any other alignment, zero among them, decodes to a different one.
+
+```lean
+def Modifier.valid : Modifier → Bool
+  | .none => true
+  | .scalar s => s.valid
+  | .conversion source target => source.valid && target.valid
+  | .atomic s _ => s.valid
+  | .ordering _ => true
+  | .alignment bytes => 2 ^ Nat.log2 bytes == bytes && Nat.log2 bytes < 2 ^ 16
+```
+
 ## The Machine
 
 Mizu has nothing above the hardware level:
@@ -4324,6 +4506,7 @@ Mizu has nothing above the hardware level:
   Each thread's stack grows down from its own top (`threadStackTop`); the heap grows up from `heapBase`.
 - **Threads** share the memory and have their own registers and stack.
   They run one at a time and switch only where the reference semantics' threads do (`[MZ-Thread]`), so Lean Mizu is sequentially consistent: stronger than the memory model, which is a valid refinement of it.
+  A run can record its memory events as an execution of the memory model (`[MZ-Record]`), and every execution it records is consistent (`[MZ-Sound]`).
 
 Two kinds of code run here.
 *Slot code* (`SlotProgram`) is what production Mizu runs: one array of 16-byte slots (`[MZ-Slot]`), a program counter, and calls made of jumps and the calling convention.
@@ -4359,9 +4542,29 @@ inductive Event where
   deriving Repr, BEq, Inhabited
 ```
 
+### **[MZ-Record] A run as an execution of the memory model**
+
+, as DOIR's reference semantics records one (`[MEM-Record]`).
+
+Each memory access is an event of its thread (the model's thread `t + 1`, since the model's thread 0 holds the initial writes) at the address of its first byte.
+`load`, `store`, `copy`, `stack_push`, `stack_pop` and the volatile accesses are `nonAtomic` reads and writes; `fence` is a fence with its ordering.
+An atomic has its ordering: `atomic_load` is a read, `atomic_store` a write, and any other atomic an update, or a read when it writes nothing (a failed `atomic_compare_exchange`).
+`wait` is a sequentially consistent read of its address, and freeing or reallocating a heap block a plain write of its first byte.
+The thread operations become events on locations of their own (`startLocation`, `endLocation`, `hostLocation`): `fork` is a release write that the new thread's first event, an acquire read, reads; a thread's end is a release write that the join that takes its result reads with an acquire read; a `wake` is a release update of its address that each thread it wakes reads with an acquire read; and a host call is an acquire-release update of one location all host calls share.
+Recording starts when the second thread does, and `interleaving` makes each read read the latest write to its location (`[MM-Interleaving]`).
+`thread` is the running thread, which the scheduler sets before each step.
+
+```lean
+structure Recording where
+  interleaving : MemoryModel.Interleaving := .empty
+  thread : Nat := 0
+  threaded : Bool := false
+  deriving Inhabited
+```
+
 ### **[MZ-State] What the threads share**
 
-: memory, the live heap blocks (address and size in bytes), where the next heap block may start, and the events so far.
+: memory, the live heap blocks (address and size in bytes), where the next heap block may start, the events so far, and the execution so far when the run records one (`[MZ-Record]`).
 
 ```lean
 structure Shared where
@@ -4369,6 +4572,7 @@ structure Shared where
   heapBlocks : List (Nat × Nat) := []
   heapNext : Nat := heapBase
   events : Array Event := #[]
+  recording : Option Recording := none
   deriving Inhabited
 ```
 
@@ -4385,8 +4589,9 @@ def Shared.callPrototype (s : Shared) (host : Host) (p : Prototype) (words : Lis
   | "std.os.heap.allocate", [bits, alignment] =>
     let (s, block) := s.heapAllocate bits alignment
     pure (s, address block)
-  | "std.os.heap.free", [block] => pure (← s.heapFree block, none)
+  | "std.os.heap.free", [block] => pure (← (s.recordFree block).heapFree block, none)
   | "std.os.heap.reallocate", [block, bits, alignment] =>
+    let s := s.recordFree block
     if block == 0 then
       let (s, fresh) := s.heapAllocate bits alignment
       return (s, address fresh)
@@ -4400,6 +4605,7 @@ def Shared.callPrototype (s : Shared) (host : Host) (p : Prototype) (words : Lis
   | name, _ =>
     let some result := host name words
       | throw (.fault s!"nothing is bound to prototype `{name}`")
+    let s := s.record .update hostLocation .acquireRelease
     pure ({ s with events := s.events.push (.host name words result) }, result)
 ```
 
@@ -4416,7 +4622,7 @@ def Shared.callPrototype (s : Shared) (host : Host) (p : Prototype) (words : Lis
 - `load.w d a i` reads `w / 8` bytes at `a + i`, zero-extended; `store.w a b i` writes the low bytes of `b` at `a + i`.
   The volatile forms do the same at `a` and record an event.
   `copy d a i` copies `i` bytes from `a` to `d`.
-  `fence` does nothing here: Lean Mizu runs one thread at a time.
+  `fence` changes nothing here, since Lean Mizu runs one thread at a time, but is recorded (`[MZ-Record]`), as every memory access is.
 - `stack_allocate d i` moves the stack pointer down by `i` bytes and to a multiple of its alignment, and gives the new stack pointer; `stack_push`, `stack_pop` move eight bytes.
 - An atomic reads its location, writes what its base operation computes from the old value and `b` (or, for `atomic_compare_exchange`, writes `c` when the old value is `b`), and gives the old value.
 
@@ -4441,24 +4647,35 @@ def execute (i : Instruction) (read : Register → BitVec 64) (shared : Shared)
     done [(i.d, (← arithmetic i (read i.a) (read i.b)).1)]
   | .load =>
     let .scalar s := i.modifier | throw (.fault "load needs a size")
-    done [(i.d, BitVec.ofNat 64 (shared.readBytes (address i.a i.immediate) s.bytes))]
+    let a := address i.a i.immediate
+    pure { writes := [(i.d, BitVec.ofNat 64 (shared.readBytes a s.bytes))], shared := shared.record .read a .nonAtomic,
+           stackPointer }
   | .store =>
     let .scalar s := i.modifier | throw (.fault "store needs a size")
-    pure { shared := shared.writeBytes (address i.a i.immediate) s.bytes (read i.b).toNat, stackPointer }
+    let a := address i.a i.immediate
+    pure { shared := (shared.writeBytes a s.bytes (read i.b).toNat).record .write a .nonAtomic, stackPointer }
   | .loadVolatile =>
     let .scalar s := i.modifier | throw (.fault "a volatile load needs a type")
     let a := (read i.a).toNat
     let v := BitVec.ofNat 64 (shared.readBytes a s.bytes)
+    let shared := shared.record .read a .nonAtomic
     pure { writes := [(i.d, v)], shared := { shared with events := shared.events.push (.volatileLoad a s v) },
            stackPointer }
   | .storeVolatile =>
     let .scalar s := i.modifier | throw (.fault "a volatile store needs a type")
     let a := (read i.a).toNat
     let v := BitVec.ofNat 64 ((read i.b).toNat % 2 ^ s.width)
-    let shared := shared.writeBytes a s.bytes v.toNat
+    let shared := (shared.writeBytes a s.bytes v.toNat).record .write a .nonAtomic
     pure { shared := { shared with events := shared.events.push (.volatileStore a s v) }, stackPointer }
-  | .copy => pure { shared := shared.copy (read i.d).toNat (read i.a).toNat i.immediate.toNat, stackPointer }
-  | .fence => done []
+  | .copy =>
+    let (destination, source, count) := ((read i.d).toNat, (read i.a).toNat, i.immediate.toNat)
+    let shared := shared.copy destination source count
+    let shared := if count == 0 then shared
+      else (shared.record .read source .nonAtomic).record .write destination .nonAtomic
+    pure { shared, stackPointer }
+  | .fence =>
+    let ordering := match i.modifier with | .ordering o => o | _ => .sequentiallyConsistent
+    pure { shared := shared.record .fence 0 ordering, stackPointer }
   | .stackAllocate =>
     let alignment := match i.modifier with | .alignment n => max n 1 | _ => 1
     let pointer := (stackPointer - i.immediate.toNat) / alignment * alignment
@@ -4467,16 +4684,17 @@ def execute (i : Instruction) (read : Register → BitVec 64) (shared : Shared)
   | .stackPush =>
     if stackPointer < stackLimit + 8 then throw (.exhausted "the stack")
     let pointer := stackPointer - 8
-    pure { shared := shared.writeBytes pointer 8 (read i.a).toNat, stackPointer := pointer }
+    pure { shared := (shared.writeBytes pointer 8 (read i.a).toNat).record .write pointer .nonAtomic,
+           stackPointer := pointer }
   | .stackPop =>
-    pure { writes := [(i.d, BitVec.ofNat 64 (shared.readBytes stackPointer 8))], shared,
-           stackPointer := stackPointer + 8 }
+    pure { writes := [(i.d, BitVec.ofNat 64 (shared.readBytes stackPointer 8))],
+           shared := shared.record .read stackPointer .nonAtomic, stackPointer := stackPointer + 8 }
   | .readStackPointer => done [(i.d, BitVec.ofNat 64 stackPointer)]
   | .setStackPointer => pure { shared, stackPointer := (read i.a).toNat }
   | .atomicLoad | .atomicStore | .atomicAdd | .atomicSubtract | .atomicAnd | .atomicOr
   | .atomicXor | .atomicExchange | .atomicMinimum | .atomicMaximum | .atomicCompareExchange
   | .atomicFloatAdd | .atomicFloatSubtract =>
-    let .atomic s _ := i.modifier | throw (.fault "an atomic needs a type and an ordering")
+    let .atomic s ordering := i.modifier | throw (.fault "an atomic needs a type and an ordering")
     let location := (read i.a).toNat
     let old := BitVec.ofNat 64 (shared.readBytes location s.bytes)
     let operand := BitVec.ofNat 64 ((read i.b).toNat % 2 ^ s.width)
@@ -4488,6 +4706,12 @@ def execute (i : Instruction) (read : Register → BitVec 64) (shared : Shared)
     let shared := match written with
       | some v => shared.writeBytes location s.bytes v.toNat
       | none => shared
+    let kind : MemoryModel.Kind := match i.opcode, written with
+      | .atomicLoad, _ => .read
+      | .atomicStore, _ => .write
+      | _, some _ => .update
+      | _, none => .read
+    let shared := shared.record kind location ordering
     let flag := if i.c != zero && (i.opcode == .atomicAdd || i.opcode == .atomicSubtract)
       then [(i.c, truth overflowed)] else []
     pure { writes := (if i.opcode == .atomicStore then [] else [(i.d, old)]) ++ flag, shared, stackPointer }
@@ -4507,61 +4731,18 @@ A thread ends with `halt`, its result in `a0`; when the main thread, number 0, e
 Threads run one at a time.
 A thread runs until it forks, joins, waits, wakes or ends, or reaches an instruction that lets another thread run first (`Opcode.yieldsFirst`); then the schedule picks the next thread among the ready ones.
 These are the points where DOIR's reference semantics switches threads, in the same order, so under the same schedule the two interleave the same way (`[OS-Thread]`).
-Each loop of the scheduler is one step of the `fuel`.
+A recording run records the thread operations as `[MZ-Record]` says.
+Each loop of the scheduler (`Scheduler.step`) is one step of the `fuel`.
 
 ```lean
 def runScheduled {τ : Type} [Inhabited τ] (engine : Engine τ) (choose : Schedule) :
     Nat → Nat → Nat → Nat → Array (Status × τ) → Shared → Ending × Shared
-  | 0, _, _, _, _, shared => (.stopped (.exhausted "the step budget"), shared)
+  | 0, _, _, _, _, shared => (.stopped .outOfSteps, shared)
   | fuel + 1, picks, ticket, current, threads, shared =>
-    let (status, t) := threads[current]!
-    -- Taking the thread out leaves it unshared, so its step updates it in place.
-    let threads := threads.set! current (status, default)
-    let t := match status with
-      | .ready (some v) => engine.answer t v
-      | _ => t
-    let (shared, t, pause) := engine.step shared t
-    let threads := threads.set! current (.ready none, t)
-    let pick (threads : Array (Status × τ)) (ticket : Nat := ticket) : Ending × Shared :=
-      let ready := (List.range threads.size).filter fun k => (threads[k]!).1.isReady
-      if ready.isEmpty then (.stopped .deadlocked, shared)
-      else runScheduled engine choose fuel (picks + 1) ticket ready[choose picks % ready.length]! threads shared
-    let setStatus (threads : Array (Status × τ)) (k : Nat) (s : Status) :=
-      threads.modify k fun (_, u) => (s, u)
-    match pause with
-    | .run => runScheduled engine choose fuel picks ticket current threads shared
-    | .stop why => (.stopped why, shared)
-    | .yield => pick threads
-    | .finish result =>
-      if current == 0 then (.finished result, shared)
-      else
-        match (List.range threads.size).find? fun j => (threads[j]!).1.joins current with
-        | some j => pick (setStatus (setStatus threads j (.ready (some result))) current (.finished result true))
-        | none => pick (setStatus threads current (.finished result false))
-    | .fork child =>
-      if threads.size ≥ threadCapacity then pick (setStatus threads current (.ready (some 0)))
-      else
-        let n := threads.size
-        pick ((setStatus threads current (.ready (some (BitVec.ofNat 64 n)))).push (.ready none, child n))
-    | .join target =>
-      if target == 0 || target == current || target ≥ threads.size then
-        (.stopped (.undefined s!"joining thread {target}, which is the main thread, the caller or no thread"), shared)
-      else if threads.any fun (s, _) => s.joins target then
-        (.stopped (.undefined s!"joining thread {target}, which another thread is joining"), shared)
-      else
-        match (threads[target]!).1 with
-        | .finished _ true => (.stopped (.undefined s!"joining thread {target} twice"), shared)
-        | .finished r false =>
-          pick (setStatus (setStatus threads current (.ready (some r))) target (.finished r true))
-        | _ => pick (setStatus threads current (.joining target))
-    | .wait address => pick (setStatus threads current (.waiting address ticket)) (ticket + 1)
-    | .wake address count =>
-      let sleepers := ((List.range threads.size).filterMap fun j => match (threads[j]!).1 with
-        | .waiting a k => if a == address then some (k, j) else none
-        | _ => none).mergeSort (fun x y => x.1 ≤ y.1)
-      let woken := (sleepers.take count).map (·.2)
-      let threads := woken.foldl (fun ts j => setStatus ts j (.ready (some 0))) threads
-      pick (setStatus threads current (.ready (some (BitVec.ofNat 64 woken.length))))
+    match Scheduler.step engine choose { picks, ticket, current, threads, shared } with
+    | (after, some ending) => (ending, after.shared)
+    | ({ picks, ticket, current, threads, shared }, none) =>
+      runScheduled engine choose fuel picks ticket current threads shared
 ```
 
 ### Slot code
@@ -4639,15 +4820,17 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (shared : Shared) (t : Slot
   | .join => (shared, { t with pending := i.d }, .join (t.read i.a).toNat)
   | .wait =>
     let address := (t.read i.a).toNat
+    let shared := shared.record .read address .sequentiallyConsistent
     if shared.readBytes address 4 != (t.read i.b).toNat % 2 ^ 32 then
       (shared, { t.write i.d 1 with programCounter := next }, .run)
     else (shared, { t with pending := i.d }, .wait address)
   | .wake => (shared, { t with pending := i.d }, .wake (t.read i.a).toNat ((t.read i.b).toNat % 2 ^ 32))
   | _ =>
-    -- Only the events outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
+    -- Only the events and the recording outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
     let events := shared.events
+    let recording := shared.recording
     match execute i t.read shared t.stackPointer t.stackLimit with
-    | .error why => ({ events }, t, .stop why)
+    | .error why => ({ events, recording }, t, .stop why)
     | .ok effect =>
       let t := effect.writes.foldl (fun t (r, v) => t.write r v) t
       (effect.shared, { t with stackPointer := effect.stackPointer, programCounter := next }, .run)
@@ -4661,12 +4844,41 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (shared : Shared) (t : Slot
 def SlotProgram.run (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
     (stackPointer : Nat := stackTop) (fuel : Nat := 60000000) (host : Host := defaultHost)
     (schedule : Schedule := id) : Ending × Shared :=
-  let main : SlotThread :=
-    { registers := Array.replicate registerCount 0, programCounter := entry, stackPointer,
-      stackLimit := stackTop - stackBytes }
-  let main := (registers ++ [(returnAddress, BitVec.ofNat 64 codeBase)]).foldl (fun t (r, v) => t.write r v) main
-  runScheduled (p.engine host) schedule fuel 1 0 0 #[(.ready none, main)] (Shared.ofImage p.image)
+  runScheduled (p.engine host) schedule fuel 1 0 0 #[(.ready none, mainThread entry registers stackPointer)]
+    (Shared.ofImage p.image)
 ```
+
+### **[MZ-RunRecording] Running slot code, recording the execution**
+
+(`[MZ-Record]`): `run`, also giving the execution it recorded, or none for a run that never started a second thread.
+
+```lean
+def SlotProgram.runRecording (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
+    (stackPointer : Nat := stackTop) (fuel : Nat := 60000000) (host : Host := defaultHost)
+    (schedule : Schedule := id) : Ending × Shared × Option MemoryModel.Execution :=
+  let result := runScheduled (p.engine host) schedule fuel 1 0 0
+    #[(.ready none, mainThread entry registers stackPointer)] { Shared.ofImage p.image with recording := some {} }
+  (result.1, result.2, result.2.recorded)
+```
+
+### **[MZ-Sound] Every execution recorded from a run of slot code is consistent**
+
+(`[MM-Consistent]`), whatever the program, arguments, host, fuel and schedule.
+A recording is an interleaving (`[MM-Interleaving]`): Lean Mizu runs one thread at a time and records each event as it runs, so each read reads the latest write before it and the writes to a location take effect in the order they ran, and every interleaving is consistent (`[MM-InterleavingSound]`).
+What this does not prove is that the recording is faithful: that the value each load gives is the value of the write the recording says it reads.
+That holds only when accesses that overlap start at one address and have one width, as `[MM-Execution]` assumes, since an event's location is the address of its first byte and its value is not recorded.
+
+```lean
+theorem SlotProgram.runRecording_isConsistent (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
+    (stackPointer fuel : Nat) (host : Host) (schedule : Schedule) (x : MemoryModel.Execution)
+    (recorded : (p.runRecording entry registers stackPointer fuel host schedule).2.2 = some x) :
+    x.isConsistent = true :=
+  Shared.recorded_isConsistent _ _ recorded
+```
+
+#### Recorded runs
+
+Small threaded slot programs, run under several schedules: each recording is consistent, as `[MZ-Sound]` proves, and the model finds a race exactly in the program that has one.
 
 ### Virtual code
 
@@ -4808,15 +5020,17 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
   | .join => (shared, { t with pending := i.d }, .join (frame.read i.a).toNat)
   | .wait =>
     let address := (frame.read i.a).toNat
+    let shared := shared.record .read address .sequentiallyConsistent
     if shared.readBytes address 4 != (frame.read i.b).toNat % 2 ^ 32 then
       (shared, continueWith (frame.write i.d 1) t, .run)
     else (shared, { t with pending := i.d }, .wait address)
   | .wake => (shared, { t with pending := i.d }, .wake (frame.read i.a).toNat ((frame.read i.b).toNat % 2 ^ 32))
   | _ =>
-    -- Only the events outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
+    -- Only the events and the recording outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
     let events := shared.events
+    let recording := shared.recording
     match execute i frame.read shared t.stackPointer t.stackLimit with
-    | .error why => ({ events }, t, .stop why)
+    | .error why => ({ events, recording }, t, .stop why)
     | .ok effect =>
       let frame := effect.writes.foldl (fun f (r, v) => f.write r v) frame
       (effect.shared, continueWith frame { t with stackPointer := effect.stackPointer }, .run)
@@ -5490,7 +5704,7 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 ### Lockstep with the graph semantics
 
 **[MZ-Refine] Mizu refines the graph.**
-For every accepted worked program, under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
+For every accepted worked program, its slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`).
 
 ### The end goal

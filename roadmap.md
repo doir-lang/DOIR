@@ -114,6 +114,18 @@ flowchart TD
     - Lockstep: graph, virtual code and slot code under every listed schedule, threaded programs included; slot code must end exactly as virtual code does and refine the graph.
       Mutation-checked: atomic add lowered as subtract, `gt` without swapped operands, and a slot `wait` that never sleeps each fail.
     - Lean Mizu is sequentially consistent (one thread at a time), a valid refinement of the memory model.
+  - **Lean Mizu is a verified abstract machine: done** (Mizu's `05_Valid` and `Proofs/`, no `sorry`, no axioms).
+    - Validator `[MZ-Valid]`: `SlotProgram.valid` checks register fields, modifier shapes, jump and fork targets, data slots, fall-through, trap codes, host indices and entries.
+      Every program the lockstep compiles is checked valid.
+      `slotAt` now reports an address naming a data slot as undefined behaviour instead of faulting.
+    - Safety `[MZ-Safe]`: valid code on a host that binds its prototypes never ends in a fault, step by step and for whole runs (`SlotProgram.run_not_fault`).
+    - Encoding `[MZ-SlotRoundTrip]`: decoding an encoded slot gives it back, for instructions that fit and have valid modifiers.
+    - Fuel `[MZ-Fuel]`: a run that ends with some fuel ends the same way with more; running out of steps is now `Stop.outOfSteps`, separate from stack exhaustion.
+    - Invariants: `x0` stays zero and the register file keeps its size (`[MZ-Zero]`); scheduler validity is preserved (`[MZ-SchedulerValid]`), the thread array never exceeds its capacity, a thread is joined at most once, `wake` wakes the earliest sleepers, and deadlock is reported exactly when no thread can run.
+      Join-once and the deadlock equivalence assume a valid scheduler.
+    - Memory-model soundness `[MZ-Sound]`: every execution a slot-code run records is consistent (`[MM-Closure]`, `[MM-Acyclic]`, `[MM-Ordered]`, `[MM-InterleavingSound]`).
+      Not yet proved: that the recording matches the values the run actually read.
+    - Open decision: whether `Instruction.fits` should include `Modifier.valid`, so the round trip needs a single hypothesis.
 - **First pass (2026-12-20):** the modules are numbered in reading order (`00_Philosophy` … `14_Borrow`) and include the surface language (`03_Surface`), the machine tier (`10_Machine`) and Lean Mizu (`11_Mizu`).
   `lake exe specification-gate` and `lake exe grammar-check` pass (Lean executables); `doir-reference --self-test` prints its progress and takes about 17 seconds.
   - **Lean Mizu** (`11_Mizu`), DOIR's abstract machine:

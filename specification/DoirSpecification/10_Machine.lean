@@ -552,6 +552,7 @@ def outcomeOf (m : Module) (function : Function) (resultAddress : Nat)
   | .stopped (.undefined reason) => (.undefined reason, events)
   | .stopped (.fault reason) => (.stuck reason, events)
   | .stopped (.exhausted _) => (.outOfFuel, events)
+  | .stopped .outOfSteps => (.outOfFuel, events)
   | .stopped .deadlocked => (.deadlocked, events)
 
 /-- **[M-Run] Running machine code**: the Mizu virtual code of `[M-Lower]`, run by `[MZ-VirtualStep]` under the schedule, its results and events read back as graph values. -/

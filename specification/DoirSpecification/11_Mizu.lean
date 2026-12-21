@@ -1,5 +1,5 @@
 import DoirSpecification.«10_Machine»
-import MizuSpecification.«04_Target»
+import MizuSpecification.«05_Valid»
 
 /-!
 # Mizu, DOIR's Abstract Machine
@@ -53,7 +53,7 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 /-! ## Lockstep with the graph semantics
 
 **[MZ-Refine] Mizu refines the graph.**
-For every accepted worked program, under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
+For every accepted worked program, its slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`). -/
 
 def lockstepCase (c : Programs.Case) : Option String :=
@@ -65,6 +65,7 @@ def lockstepCase (c : Programs.Case) : Option String :=
       match ofLowered { module := m, table := {}, machine := [] } >>= fun p => do pure (p, ← compile p) with
       | .error d => some s!"{c.tag}.{c.name}: no Mizu code: {d}"
       | .ok (machineProgram, program) =>
+        if !program.slots.valid then some s!"{c.tag}.{c.name}: the slot code is not valid (`[MZ-Valid]`)" else
         c.schedules.findSome? fun schedule =>
           let specification := Doir.run m f c.arguments (schedule := schedule)
           let virtual := runMachine machineProgram f c.arguments (schedule := schedule)
@@ -82,6 +83,7 @@ def machineCase (c : Machine.Case) : Option String :=
     match Machine.checkSource c.source >>= compile with
     | .error d => some s!"T-Machine.{c.name}: no Mizu code: {d}"
     | .ok p =>
+      if !p.slots.valid then some s!"T-Machine.{c.name}: the slot code is not valid (`[MZ-Valid]`)" else
       match p.module.functions.findIdx? (·.name == c.entry) with
       | none => some s!"T-Machine.{c.name}: no function `{c.entry}`"
       | some f =>
