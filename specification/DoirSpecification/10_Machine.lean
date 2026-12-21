@@ -520,11 +520,14 @@ def lower (p : MProgram) : Check _root_.Mizu.VirtualProgram := do
 
 /-! ## Running machine code -/
 
-/-- A DOIR host as a Mizu host: the words are read as the prototype's parameter types. -/
-def mizuHost (m : Module) (host : String → List Value → Option (Option Value)) : _root_.Mizu.Host :=
+/-- A DOIR host as a Mizu host: the words are read as the prototype's parameter types, and an unwind stays an unwind (`[H-Unwind]`, `[MZ-Unwind]`). -/
+def mizuHost (m : Module) (host : Host) : _root_.Mizu.Host :=
   fun name words =>
     match m.functions.find? (·.name == name) with
-    | some function => (host name ((function.params.zip words).map fun (t, w) => valueOf t w)).map (·.map bitsOf)
+    | some function =>
+      (host name ((function.params.zip words).map fun (t, w) => valueOf t w)).map fun
+        | .returned result => .returned (result.map bitsOf)
+        | .unwound => .unwound
     | none => none
 
 /-- A Mizu event as a graph event. -/
@@ -587,7 +590,7 @@ def outcomeOf (m : Module) (function : Function) (resultAddress : Nat)
 
 /-- **[M-Run] Running machine code**: the Mizu virtual code of `[M-Lower]`, run by `[MZ-VirtualStep]` under the schedule, its results and events read back as graph values. -/
 def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 8000000)
-    (host : String → List Value → Option (Option Value) := defaultHost)
+    (host : Host := defaultHost)
     (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let m := p.module
   match lower p, m.function? f with
@@ -1113,9 +1116,12 @@ def lockstepCase (c : Programs.Case) : Option String :=
       | .ok p =>
         -- Under each schedule the case lists, the same schedule on both (`[H-Det]`).
         c.schedules.findSome? fun schedule =>
-          let specification := Doir.run m f c.arguments (schedule := schedule)
-          let impl := runMachine p f c.arguments (schedule := schedule)
-          if refines (impl.1, impl.2.toList) (specification.1, specification.2.toList) then none
+          let specification := Doir.run m f c.arguments (host := c.host) (schedule := schedule)
+          let impl := runMachine p f c.arguments (host := c.host) (schedule := schedule)
+          -- `[Refine]` accepts running out of fuel against a run that overflowed, so a case stating an overflow checks the engine overflows too (`[H-Stack]`).
+          if c.outcome == some (.trapped .stackOverflow) && impl.1 != .trapped .stackOverflow then
+            some s!"{c.tag}.{c.name}: machine {impl.1.render}, expected a stack overflow"
+          else if refines (impl.1, impl.2.toList) (specification.1, specification.2.toList) then none
           else some s!"{c.tag}.{c.name}: machine {impl.1.render}, graph {specification.1.render}"
   | _, _ => none
 

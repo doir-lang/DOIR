@@ -3721,6 +3721,19 @@ partial def encodeValue (m : Module) (t : Ty) (v : Value) : Exec (List MemByte) 
 
 ### The machine state
 
+### **[H-Unwind] An unwind reaching DOIR code traps.**
+
+A host call (`I-Extern`) either returns, with its result if it has one, or unwinds, as a foreign exception or a `longjmp` past it does.
+An unwind that reaches DOIR code that does not handle it traps `foreignUnwind`; DOIR has no call that handles one yet, so every unwind that reaches DOIR code traps there.
+The call that unwound is no event (`[H-Event]`): it did not return, and the trap is what the run shows.
+
+```lean
+inductive HostAnswer where
+  | returned (result : Option Value)
+  | unwound
+  deriving Repr, BEq
+```
+
 ### **[MEM-Record] A run as an execution of the memory model.**
 
 A threaded run can record its memory accesses as an execution of Mizu's memory model (`[MM-Execution]`), so an engine's run and the model can be compared (`[Refine-Threads]`).
@@ -3797,8 +3810,8 @@ A count may be 0, which gives a block with no bytes, so a pointer to it may be c
 
 A thread's stack holds at most `threadStackBytes` bytes, 16 MiB, the size of a thread's stack in Mizu (`stackBytes`, `03_Machine`).
 An `alloca` larger than that traps `stackOverflow`, whatever the count, so a count whose byte size does not even fit 64 bits traps rather than wrapping.
-A smaller `alloca` that does not fit what is left of an engine's stack ends the run there as a deep recursion does, Mizu's running out of the stack, read as running out of fuel (`[M-Run]`).
-The semantics has no frame sizes, so it does not model that limit, and `[Refine]` does not yet excuse it: the worked programs stay far below it.
+A smaller `alloca` that does not fit what is left of an engine's stack traps `stackOverflow` there, as a deep recursion does (`[H-Stack]`).
+The semantics has no frame sizes, so it bounds the stack by activations rather than bytes, and `[Refine]` lets an engine's stack overflow before the reference's does.
 
 ```lean
 def threadStackBytes : Nat := 2 ^ 24
@@ -4153,7 +4166,7 @@ These are the synchronizing operations, with Mizu's release and acquire edges (`
 - starting a thread releases, and the new thread begins by acquiring it;
 - a thread's end releases, and the join that gives its result acquires it;
 - a `wake` releases at its address, and each thread it wakes acquires there; `wait`'s read is a sequentially consistent atomic access of the `u32`, acquiring at the address;
-- every call to the host (`I-Extern`) acquires then releases one clock all host calls share, as if the host held a lock.
+- every call to the host (`I-Extern`) that returns acquires then releases one clock all host calls share, as if the host held a lock.
 
 A thread pauses before each synchronizing operation and the scheduler picks which thread runs next (`[IR-Run]`); between them a thread runs alone.
 For a program without data races (`[MEM-Race]`) that loses nothing: an access that is not synchronizing cannot tell whether another thread ran in between.
@@ -4161,10 +4174,22 @@ For a program without data races (`[MEM-Race]`) that loses nothing: an access th
 The program ends when the main thread returns, whatever the other threads are doing.
 A trap or undefined operation in any thread ends the whole program.
 When every thread waits, the program is `deadlocked`.
-The reference system holds `threadCapacity` threads, counting finished ones, and refuses to start more.
+The reference system holds `threadCapacity` threads, counting finished ones, and refuses to start more, so a program can test what it does when the system refuses.
+A target may refuse at another count; a program must not depend on when it does.
 
 ```lean
 def threadCapacity : Nat := 64
+```
+
+### **[H-Stack] The stack is bounded, and overflowing it traps.**
+
+Each call of a definition that has not returned holds an activation on its thread's stack; a tail call reuses its caller's (`[B-Tail]`), and a prototype's call holds none.
+The reference stack holds `stackCapacity` activations per thread, and a call that would need one more traps `stackOverflow`.
+A target's stack may overflow at another depth, deeper or shallower, as its frames and stack size make it; a program must not depend on where, only on overflowing being a trap rather than undefined behaviour.
+So an engine's run that traps `stackOverflow` refines any run of the specification it agrees with so far, as one that runs out of fuel does, and a specification's run that overflowed says nothing about the program, beyond its events (`[Refine]`).
+
+```lean
+def stackCapacity : Nat := 1024
 ```
 
 ### **[RV-Eval-Region] A region.**
@@ -4253,7 +4278,7 @@ def evalNode (context : Context) (functionIndex : FuncId) (fuel : Nat) (n : Node
 
 ### **[RV-Call] A call.**
 
-Calling a prototype runs the heap (`[OS-Heap]`), or asks the host (`I-Extern`) and records the event; calling a definition evaluates its region on the arguments and the state, with fresh values, and frees the stack blocks it allocated when it returns.
+Calling a prototype runs the heap (`[OS-Heap]`), or asks the host (`I-Extern`) and records the event; calling a definition takes an activation of the stack (`[H-Stack]`), evaluates its region on the arguments and the state, with fresh values, and frees the stack blocks it allocated when it returns.
 A tail call frees them and continues with the callee in the same activation, so a chain of tail calls runs in constant space (`[B-Tail]`).
 
 ```lean
@@ -4273,15 +4298,16 @@ def callFunction (context : Context) (fuel : Nat) (f : FuncId) (arguments : List
       match function.body with
       | none =>
         let r ← callPrototype context function xs
-        modify fun s => { s with environment := saved.environment, allocas := saved.allocas }
+        modify fun s => { s with environment := saved.environment, allocas := saved.allocas, depth := saved.depth }
         return r
       | some body =>
-        modify fun s => { s with environment := {}, allocas := [] }
+        if saved.depth ≥ stackCapacity then throw (.trapped .stackOverflow)
+        modify fun s => { s with environment := {}, allocas := [], depth := saved.depth + 1 }
         let exit ← evalRegion context g fuel body (xs ++ [.state])
         modify fun s => { s with memory := freeBlocks s.memory s.allocas, allocas := [] }
         match exit with
         | .results values =>
-          modify fun s => { s with environment := saved.environment, allocas := saved.allocas }
+          modify fun s => { s with environment := saved.environment, allocas := saved.allocas, depth := saved.depth }
           return if function.result == .void then none else values.head?
         | .tail h ys => current := (h, ys)
     throw .outOfFuel
@@ -4300,7 +4326,7 @@ A program's behaviours are those of every schedule, and more: Mizu's memory mode
 
 ```lean
 def run (m : Module) (f : FuncId) (arguments : List Value) (fuel : Nat := 1000000)
-    (host : String → List Value → Option (Option Value) := defaultHost)
+    (host : Host := defaultHost)
     (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let context : Context := { m, varTys := (m.functions.map (functionVarTys m)).toArray, host }
   match initialMemory m with
@@ -4318,15 +4344,20 @@ An execution engine's run `impl` refines the specification's run `specification`
 - `specification` is undefined: `impl` produced at least the events `specification` produced before the undefined operation, and then anything at all;
 - `specification` ran out of fuel: `impl`'s events so far are consistent with `specification`'s;
 - `specification` deadlocked: `impl` deadlocked with the same events, or ran out of fuel with a prefix of them;
+- `specification` overflowed its stack: as when it ran out of fuel, since a target's stack may be deeper (`[H-Stack]`);
 - otherwise: `impl` has the same outcome and the same events, comparing floats modulo NaN payload.
+
+Whatever `specification` is, unless stuck, an `impl` that overflowed its stack with a prefix of `specification`'s events refines it, since a target's stack may be shallower (`[H-Stack]`).
+That makes a target that overflows at once a refinement of every program: how deep a target's stack goes is a quality of the target, not of its correctness.
 
 The interpreter, the native x86-64 backend, and every optimization pass validated by `doir-tv` must refine this semantics.
 
 ```lean
 def refines (impl specification : Outcome × List Event) : Bool :=
+  (!(specification.1 matches .stuck _) && impl.1 == .trapped .stackOverflow && isPrefix impl.2 specification.2) ||
   match specification.1 with
   | .undefined _ => isPrefix specification.2 impl.2
-  | .outOfFuel => isPrefix specification.2 impl.2 || isPrefix impl.2 specification.2
+  | .outOfFuel | .trapped .stackOverflow => isPrefix specification.2 impl.2 || isPrefix impl.2 specification.2
   | .stuck _ => false
   | .deadlocked =>
     (impl.1 == .deadlocked && eventsAgree impl.2 specification.2) ||
@@ -4739,6 +4770,18 @@ inductive Event where
   deriving Repr, BEq, Inhabited
 ```
 
+### **[MZ-Unwind] How a host call ends**
+
+: it returned, with its result word if it has one, or it unwound, as a foreign exception does.
+Mizu code handles no unwind, so a call that unwinds traps `foreignUnwind` (`[MZ-Host]`).
+
+```lean
+inductive HostAnswer where
+  | returned (result : Option (BitVec 64))
+  | unwound
+  deriving Repr, BEq, Inhabited
+```
+
 ### **[MZ-Record] A run as an execution of the memory model**
 
 , as DOIR's reference semantics records one (`[MEM-Record]`).
@@ -4777,6 +4820,7 @@ structure Shared where
 
 on argument words.
 The heap's functions run on Mizu's memory; any other prototype asks the host and records the event.
+A call the host unwinds traps `foreignUnwind` and records nothing (`[MZ-Unwind]`).
 
 ```lean
 def Shared.callPrototype (s : Shared) (host : Host) (p : Prototype) (words : List (BitVec 64)) (limits : Limits) :
@@ -4800,8 +4844,10 @@ def Shared.callPrototype (s : Shared) (host : Host) (p : Prototype) (words : Lis
     let copied := grown.copy fresh block (min oldBytes ((bits + 7) / 8))
     pure (← copied.heapFree block, address fresh)
   | name, _ =>
-    let some result := host name words
+    let some answer := host name words
       | throw (.fault s!"nothing is bound to prototype `{name}`")
+    let .returned result := answer
+      | throw (.trapped .foreignUnwind)
     let s := s.record .update hostLocation .acquireRelease
     pure ({ s with events := s.events.push (.host name words result) }, result)
 ```
@@ -5501,7 +5547,7 @@ def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
 
 ```lean
 def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 8000000)
-    (host : String → List Value → Option (Option Value) := defaultHost)
+    (host : Host := defaultHost)
     (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let m := p.module
   match lower p, m.function? f with
@@ -5891,7 +5937,7 @@ The ending reads back as `[M-Run]` reads the virtual code's.
 
 ```lean
 def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat := 60000000)
-    (host : String → List Value → Option (Option Value) := defaultHost)
+    (host : Host := defaultHost)
     (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let m := program.module
   match m.function? f with
@@ -5912,12 +5958,13 @@ For every accepted worked program, its virtual code is well formed (`[MZ-Virtual
 The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`).
 A program the graph says is undefined is exempt from the identical-ending check: slot code and virtual code lay out stack frames differently, so an access outside its block can trap `outOfBounds` in one and land in a frame in the other, and both refine undefined behaviour; the lockstep then checks each against the graph on its own.
+A program whose stated outcome is a stack overflow must overflow on Mizu too (`[H-Stack]`), since `[Refine]` alone would accept running out of fuel there.
 
 ### **[MZ-RefineChain] The lockstep's links compose.**
 
 Slot code that ends exactly as virtual code does (`identicalRuns`, which is equality by `identicalRuns_iff`) refines the graph exactly when the virtual code does.
 So when the lockstep finds the slot code identical to the virtual code and refining the graph, the virtual code, which is the machine tier (`[M-Lower]`), refines the graph too, and conversely a virtual run that refines the graph makes every identical slot run refine it.
-Threaded runs compose the same way (`refinesThreaded_identical`), and a chain through a run that returned or trapped, or through runs none of which ran out of fuel, composes by `[Refine-Order]`.
+Threaded runs compose the same way (`refinesThreaded_identical`), and a chain through a run that returned or trapped other than by overflowing its stack, or through runs none of which ran out of fuel or, past the first, overflowed, composes by `[Refine-Order]`.
 
 ```lean
 theorem refineChain (slots virtual graph : Outcome × List Event) (same : identicalRuns slots virtual = true) :
@@ -6396,9 +6443,9 @@ def checkCfg (b : Body) : Option Diagnostic := Id.run do
 ## Refinement Composes
 
 `refines` (`[Refine]`) is how every engine is checked against the semantics, and the Mizu lockstep (`[MZ-Refine]`) chains it: graph, machine tier, virtual code, slot code.
-This file proves what that chaining relies on: refinement is reflexive and, among runs that did not run out of fuel, transitive (`[Refine-Order]`), and `identicalRuns` is equality, so a run identical to one that refines the semantics refines it too (`[MZ-RefineChain]`).
+This file proves what that chaining relies on: refinement is reflexive and, among runs that did not run out of fuel or overflow their stacks, transitive (`[Refine-Order]`), and `identicalRuns` is equality, so a run identical to one that refines the semantics refines it too (`[MZ-RefineChain]`).
 
-It is not transitive in general, and the counterexamples below say why: a run that ran out of fuel tells only what it did so far, so a chain through one loses what the next link needs.
+It is not transitive in general, and the counterexamples below say why: a run that ran out of fuel or overflowed its stack (`[H-Stack]`) tells only what it did so far, so a chain through one loses what the next link needs.
 
 ### Event sequences
 
@@ -6406,22 +6453,27 @@ It is not transitive in general, and the counterexamples below say why: a run th
 
 ### Order
 
-### **[Refine-Order] Refinement is reflexive except on stuck runs, and composes along chains no run of which ran out of fuel.**
+### **[Refine-Order] Refinement is reflexive except on stuck runs, and composes along chains whose specifications did not stop at a limit.**
 
 Every run refines itself, unless it is stuck: nothing refines a stuck run (`refines_stuck`), which is an ill-formed program rather than a meaning.
-A chain of refinements composes when no run in it ran out of fuel (`refines_trans`), and, whatever the other two runs, when the middle run returned or trapped (`refines_trans_through_final`).
-Neither weakening can be dropped: a run that ran out of fuel says only what it did so far, so a chain through one is not a refinement in general (the `#guard`s below give one counterexample for each position).
+A chain of refinements composes when no run in it ran out of fuel and neither of its last two runs overflowed its stack (`refines_trans`), and, whatever the other two runs, when the middle run returned or trapped other than by overflowing (`refines_trans_through_final`).
+The first run may overflow: an engine whose stack is shallower refines whatever the next run refines.
+Neither weakening can be dropped: a run that ran out of fuel or overflowed its stack says only what it did so far, so a chain through one is not a refinement in general (the `#guard`s below give counterexamples).
 
 ```lean
 theorem refines_refl (x : Outcome × List Event) (notStuck : ∀ r, x.1 ≠ .stuck r) : refines x x = true := by
   obtain ⟨o, es⟩ := x
+  have same := isPrefix_of_eventsAgree (eventsAgree_refl es)
   cases o with
-  | undefined r => rw [refines_undefined]; exact isPrefix_of_eventsAgree (eventsAgree_refl es)
-  | outOfFuel => simp [refines_outOfFuel, isPrefix_of_eventsAgree (eventsAgree_refl es)]
+  | undefined r => exact (refines_undefined _ _ _ _).2 (Or.inl same)
+  | outOfFuel => simp [refines_outOfFuel, same]
   | stuck r => exact absurd rfl (notStuck r)
   | deadlocked => exact (refines_deadlocked _ _ _).2 (Or.inl ⟨rfl, eventsAgree_refl es⟩)
-  | returned v => exact (refines_returned _ _ _ _).2 ⟨eventsAgree_refl es, v, rfl, optionAgrees_refl v⟩
-  | trapped t => exact (refines_trapped _ _ _ _).2 ⟨eventsAgree_refl es, rfl⟩
+  | returned v => exact (refines_returned _ _ _ _).2 (Or.inl ⟨eventsAgree_refl es, v, rfl, optionAgrees_refl v⟩)
+  | trapped t =>
+    by_cases overflow : t = .stackOverflow
+    · subst overflow; exact refines_of_stackOverflow es es notStuck same
+    · exact (refines_trapped _ _ _ _ overflow).2 (Or.inl ⟨eventsAgree_refl es, rfl⟩)
 ```
 
 ### Identical runs

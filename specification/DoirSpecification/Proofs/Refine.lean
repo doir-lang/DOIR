@@ -4,9 +4,9 @@ import DoirSpecification.«09_Semantics»
 # Refinement Composes
 
 `refines` (`[Refine]`) is how every engine is checked against the semantics, and the Mizu lockstep (`[MZ-Refine]`) chains it: graph, machine tier, virtual code, slot code.
-This file proves what that chaining relies on: refinement is reflexive and, among runs that did not run out of fuel, transitive (`[Refine-Order]`), and `identicalRuns` is equality, so a run identical to one that refines the semantics refines it too (`[MZ-RefineChain]`).
+This file proves what that chaining relies on: refinement is reflexive and, among runs that did not run out of fuel or overflow their stacks, transitive (`[Refine-Order]`), and `identicalRuns` is equality, so a run identical to one that refines the semantics refines it too (`[MZ-RefineChain]`).
 
-It is not transitive in general, and the counterexamples below say why: a run that ran out of fuel tells only what it did so far, so a chain through one loses what the next link needs.
+It is not transitive in general, and the counterexamples below say why: a run that ran out of fuel or overflowed its stack (`[H-Stack]`) tells only what it did so far, so a chain through one loses what the next link needs.
 -/
 
 namespace Doir
@@ -272,6 +272,19 @@ theorem isPrefix_of_agrees_left : ∀ {ps qs rs : List Event}, eventsAgree ps qs
     isPrefix qs rs = true → isPrefix ps rs = true
   | _, _, _, h, h' => isPrefix_trans (isPrefix_of_eventsAgree h) h'
 
+/-- Two prefixes of one sequence are comparable: one is a prefix of the other. -/
+theorem isPrefix_comparable : ∀ {ps qs rs : List Event}, isPrefix ps rs = true → isPrefix qs rs = true →
+    isPrefix ps qs = true ∨ isPrefix qs ps = true
+  | [], _, _, _, _ => Or.inl (isPrefix_nil _)
+  | _ :: _, [], _, _, _ => Or.inr (isPrefix_nil _)
+  | _ :: _, _ :: _, [], h, _ => by simp at h
+  | _ :: _, _ :: _, _ :: _, h, h' => by
+    simp only [isPrefix_cons_cons, Bool.and_eq_true] at h h' ⊢
+    have agree := eventAgrees_trans _ _ _ h.1 (eventAgrees_symm _ _ h'.1)
+    rcases isPrefix_comparable h.2 h'.2 with rest | rest
+    · exact Or.inl ⟨agree, rest⟩
+    · exact Or.inr ⟨eventAgrees_symm _ _ agree, rest⟩
+
 /-! ## The cases of `refines` -/
 
 /-- Whether a run's outcome is `deadlocked`, as `refines` tests it. -/
@@ -292,137 +305,265 @@ theorem beq_outOfFuel : ∀ o : Outcome, (o == .outOfFuel) = true ↔ o = .outOf
   | .stuck r => by rw [show (Outcome.stuck r == .outOfFuel) = false from rfl]; simp
   | .deadlocked => by rw [show (Outcome.deadlocked == .outOfFuel) = false from rfl]; simp
 
+/-- Whether a run's outcome is a stack overflow (`[H-Stack]`), as `refines` tests it. -/
+theorem beq_stackOverflow : ∀ o : Outcome, (o == .trapped .stackOverflow) = true ↔ o = .trapped .stackOverflow
+  | .trapped t => by
+    cases t
+    all_goals first
+      | exact ⟨fun _ => rfl, fun _ => rfl⟩
+      | exact ⟨fun h => absurd h (by decide), fun h => by injection h with h; cases h⟩
+  | .returned v => by rw [show (Outcome.returned v == .trapped .stackOverflow) = false from rfl]; simp
+  | .undefined r => by rw [show (Outcome.undefined r == .trapped .stackOverflow) = false from rfl]; simp
+  | .stuck r => by rw [show (Outcome.stuck r == .trapped .stackOverflow) = false from rfl]; simp
+  | .outOfFuel => by rw [show (Outcome.outOfFuel == .trapped .stackOverflow) = false from rfl]; simp
+  | .deadlocked => by rw [show (Outcome.deadlocked == .trapped .stackOverflow) = false from rfl]; simp
+
 section
 variable (o : Outcome) (es fs : List Event)
 
-theorem refines_undefined (r : String) : refines (o, es) (.undefined r, fs) = isPrefix fs es := rfl
+/-- An engine's run that overflowed its stack with a prefix of the specification's events refines it, unless the specification is stuck (`[H-Stack]`). -/
+theorem refines_of_stackOverflow {specification : Outcome} (notStuck : ∀ r, specification ≠ .stuck r)
+    (prefix_ : isPrefix es fs = true) : refines (.trapped .stackOverflow, es) (specification, fs) = true := by
+  cases specification with
+  | stuck r => exact absurd rfl (notStuck r)
+  | _ => simp [refines, prefix_, beq_stackOverflow]
 
-theorem refines_outOfFuel : refines (o, es) (.outOfFuel, fs) = (isPrefix fs es || isPrefix es fs) := rfl
+theorem refines_undefined (r : String) : refines (o, es) (.undefined r, fs) = true ↔
+    isPrefix fs es = true ∨ (o = .trapped .stackOverflow ∧ isPrefix es fs = true) := by
+  simp only [refines, Bool.or_eq_true, Bool.and_eq_true, beq_stackOverflow, Bool.not_false, true_and]
+  exact Or.comm
+
+theorem refines_outOfFuel : refines (o, es) (.outOfFuel, fs) = (isPrefix fs es || isPrefix es fs) := by
+  simp only [refines, Bool.not_false, Bool.true_and]
+  cases isPrefix es fs <;> simp
+
+/-- A specification that overflowed its stack says what one that ran out of fuel says: only its events so far (`[H-Stack]`). -/
+theorem refines_stackOverflow :
+    refines (o, es) (.trapped .stackOverflow, fs) = (isPrefix fs es || isPrefix es fs) := by
+  simp only [refines, Bool.not_false, Bool.true_and]
+  cases isPrefix es fs <;> simp
 
 /-- Nothing refines a stuck run: a stuck specification is an ill-formed program, not a meaning. -/
 @[simp] theorem refines_stuck (r : String) : refines (o, es) (.stuck r, fs) = false := rfl
 
 theorem refines_deadlocked : refines (o, es) (.deadlocked, fs) = true ↔
-    (o = .deadlocked ∧ eventsAgree es fs = true) ∨ (o = .outOfFuel ∧ isPrefix es fs = true) := by
-  simp only [refines, Bool.or_eq_true, Bool.and_eq_true, beq_deadlocked, beq_outOfFuel]
+    (o = .deadlocked ∧ eventsAgree es fs = true) ∨
+      ((o = .outOfFuel ∨ o = .trapped .stackOverflow) ∧ isPrefix es fs = true) := by
+  simp only [refines, Bool.or_eq_true, Bool.and_eq_true, beq_deadlocked, beq_outOfFuel, beq_stackOverflow,
+    Bool.not_false, true_and]
+  constructor
+  · rintro (h | h | h)
+    · exact Or.inr ⟨Or.inr h.1, h.2⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨Or.inl h.1, h.2⟩
+  · rintro (h | ⟨h | h, p⟩)
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr ⟨h, p⟩)
+    · exact Or.inl ⟨h, p⟩
 
 theorem refines_returned (v : Option Value) : refines (o, es) (.returned v, fs) = true ↔
-    eventsAgree es fs = true ∧ ∃ w, o = .returned w ∧ optionAgrees w v = true := by
+    (eventsAgree es fs = true ∧ ∃ w, o = .returned w ∧ optionAgrees w v = true) ∨
+      (o = .trapped .stackOverflow ∧ isPrefix es fs = true) := by
   cases o with
-  | returned w => cases v <;> cases w <;> simp [refines, optionAgrees]
-  | _ => simp [refines]
+  | returned w => cases v <;> cases w <;> simp [refines, optionAgrees, beq_stackOverflow]
+  | trapped t => cases t <;> simp [refines, beq_stackOverflow]
+  | _ => simp [refines, beq_stackOverflow]
 
-theorem refines_trapped (t : _root_.Mizu.Trap) : refines (o, es) (.trapped t, fs) = true ↔
-    eventsAgree es fs = true ∧ o = .trapped t := by
+/-- A specification that trapped other than by overflowing its stack. -/
+theorem refines_trapped (t : _root_.Mizu.Trap) (whole : t ≠ .stackOverflow) :
+    refines (o, es) (.trapped t, fs) = true ↔
+      (eventsAgree es fs = true ∧ o = .trapped t) ∨ (o = .trapped .stackOverflow ∧ isPrefix es fs = true) := by
   cases o with
-  | trapped t' => simp [refines]; exact fun _ => ⟨fun h => h.symm, fun h => h.symm⟩
-  | _ => simp [refines]
+  | trapped t' => cases t <;> cases t' <;> simp_all [refines, beq_stackOverflow]
+  | _ => cases t <;> simp_all [refines, beq_stackOverflow]
 end
 
 /-! ## Order -/
 
-/-- Whether a run ended with a result: it returned or trapped. -/
+/-- Whether a run ended with a result: it returned, or trapped other than by overflowing its stack, which says no more than running out of fuel does (`[H-Stack]`). -/
 def Outcome.isFinal : Outcome → Bool
-  | .returned _ | .trapped _ => true
+  | .returned _ => true
+  | .trapped t => t != .stackOverflow
   | _ => false
 
-/-- **[Refine-Order] Refinement is reflexive except on stuck runs, and composes along chains no run of which ran out of fuel.**
+/-- **[Refine-Order] Refinement is reflexive except on stuck runs, and composes along chains whose specifications did not stop at a limit.**
 
 Every run refines itself, unless it is stuck: nothing refines a stuck run (`refines_stuck`), which is an ill-formed program rather than a meaning.
-A chain of refinements composes when no run in it ran out of fuel (`refines_trans`), and, whatever the other two runs, when the middle run returned or trapped (`refines_trans_through_final`).
-Neither weakening can be dropped: a run that ran out of fuel says only what it did so far, so a chain through one is not a refinement in general (the `#guard`s below give one counterexample for each position). -/
+A chain of refinements composes when no run in it ran out of fuel and neither of its last two runs overflowed its stack (`refines_trans`), and, whatever the other two runs, when the middle run returned or trapped other than by overflowing (`refines_trans_through_final`).
+The first run may overflow: an engine whose stack is shallower refines whatever the next run refines.
+Neither weakening can be dropped: a run that ran out of fuel or overflowed its stack says only what it did so far, so a chain through one is not a refinement in general (the `#guard`s below give counterexamples). -/
 theorem refines_refl (x : Outcome × List Event) (notStuck : ∀ r, x.1 ≠ .stuck r) : refines x x = true := by
   obtain ⟨o, es⟩ := x
+  have same := isPrefix_of_eventsAgree (eventsAgree_refl es)
   cases o with
-  | undefined r => rw [refines_undefined]; exact isPrefix_of_eventsAgree (eventsAgree_refl es)
-  | outOfFuel => simp [refines_outOfFuel, isPrefix_of_eventsAgree (eventsAgree_refl es)]
+  | undefined r => exact (refines_undefined _ _ _ _).2 (Or.inl same)
+  | outOfFuel => simp [refines_outOfFuel, same]
   | stuck r => exact absurd rfl (notStuck r)
   | deadlocked => exact (refines_deadlocked _ _ _).2 (Or.inl ⟨rfl, eventsAgree_refl es⟩)
-  | returned v => exact (refines_returned _ _ _ _).2 ⟨eventsAgree_refl es, v, rfl, optionAgrees_refl v⟩
-  | trapped t => exact (refines_trapped _ _ _ _).2 ⟨eventsAgree_refl es, rfl⟩
+  | returned v => exact (refines_returned _ _ _ _).2 (Or.inl ⟨eventsAgree_refl es, v, rfl, optionAgrees_refl v⟩)
+  | trapped t =>
+    by_cases overflow : t = .stackOverflow
+    · subst overflow; exact refines_of_stackOverflow es es notStuck same
+    · exact (refines_trapped _ _ _ _ overflow).2 (Or.inl ⟨eventsAgree_refl es, rfl⟩)
 
-/-- `[Refine-Order]`: refinement composes along a chain in which no run ran out of fuel. -/
+/-- A run that overflowed with a prefix of a sequence the undefined run's events are a prefix of refines it. -/
+private theorem overflow_refines_undefined {ae be ce : List Event} (r : String)
+    (first : isPrefix ae be = true) (last : isPrefix ce be = true) :
+    refines (.trapped .stackOverflow, ae) (.undefined r, ce) = true :=
+  (refines_undefined _ _ _ _).2 ((isPrefix_comparable first last).symm.imp id fun p => ⟨rfl, p⟩)
+
+/-- `[Refine-Order]`: refinement composes along a chain in which no run ran out of fuel and neither specification overflowed its stack. -/
 theorem refines_trans (a b c : Outcome × List Event)
     (aFinished : a.1 ≠ .outOfFuel) (bFinished : b.1 ≠ .outOfFuel) (cFinished : c.1 ≠ .outOfFuel)
+    (bWhole : b.1 ≠ .trapped .stackOverflow) (cWhole : c.1 ≠ .trapped .stackOverflow)
     (h : refines a b = true) (h' : refines b c = true) : refines a c = true := by
   obtain ⟨ao, ae⟩ := a
   obtain ⟨bo, be⟩ := b
   obtain ⟨co, ce⟩ := c
-  simp only at aFinished bFinished cFinished
+  simp only at aFinished bFinished cFinished bWhole cWhole
   cases co with
   | outOfFuel => exact absurd rfl cFinished
   | stuck r => simp at h'
   | undefined r =>
-    rw [refines_undefined] at h' ⊢
+    have last : isPrefix ce be = true := by
+      rcases (refines_undefined _ _ _ _).1 h' with p | ⟨overflow, _⟩
+      · exact p
+      · exact absurd overflow bWhole
     cases bo with
-    | undefined => rw [refines_undefined] at h; exact isPrefix_trans h' h
-    | returned v => exact isPrefix_of_agrees_right h' ((refines_returned _ _ _ _).1 h).1
-    | trapped t => exact isPrefix_of_agrees_right h' ((refines_trapped _ _ _ _).1 h).1
+    | undefined =>
+      rcases (refines_undefined _ _ _ _).1 h with p | ⟨rfl, p⟩
+      · exact (refines_undefined _ _ _ _).2 (Or.inl (isPrefix_trans last p))
+      · exact overflow_refines_undefined r p last
+    | returned v =>
+      rcases (refines_returned _ _ _ _).1 h with ⟨agree, _⟩ | ⟨rfl, p⟩
+      · exact (refines_undefined _ _ _ _).2 (Or.inl (isPrefix_of_agrees_right last agree))
+      · exact overflow_refines_undefined r p last
+    | trapped t =>
+      have whole : t ≠ .stackOverflow := fun e => bWhole (e ▸ rfl)
+      rcases (refines_trapped _ _ _ _ whole).1 h with ⟨agree, _⟩ | ⟨rfl, p⟩
+      · exact (refines_undefined _ _ _ _).2 (Or.inl (isPrefix_of_agrees_right last agree))
+      · exact overflow_refines_undefined r p last
     | deadlocked =>
-      rcases (refines_deadlocked _ _ _).1 h with ⟨_, agree⟩ | ⟨outOfFuel, _⟩
-      · exact isPrefix_of_agrees_right h' agree
+      rcases (refines_deadlocked _ _ _).1 h with ⟨_, agree⟩ | ⟨outOfFuel | rfl, p⟩
+      · exact (refines_undefined _ _ _ _).2 (Or.inl (isPrefix_of_agrees_right last agree))
       · exact absurd outOfFuel aFinished
+      · exact overflow_refines_undefined r p last
     | stuck r => simp at h
     | outOfFuel => exact absurd rfl bFinished
   | deadlocked =>
-    rcases (refines_deadlocked _ _ _).1 h' with ⟨rfl, agree'⟩ | ⟨outOfFuel, _⟩
-    · rcases (refines_deadlocked _ _ _).1 h with ⟨rfl, agree⟩ | ⟨outOfFuel, _⟩
+    rcases (refines_deadlocked _ _ _).1 h' with ⟨rfl, agree'⟩ | ⟨outOfFuel | overflow, _⟩
+    · rcases (refines_deadlocked _ _ _).1 h with ⟨rfl, agree⟩ | ⟨outOfFuel | rfl, p⟩
       · exact (refines_deadlocked _ _ _).2 (Or.inl ⟨rfl, eventsAgree_trans agree agree'⟩)
       · exact absurd outOfFuel aFinished
+      · exact (refines_deadlocked _ _ _).2 (Or.inr ⟨Or.inr rfl, isPrefix_trans p (isPrefix_of_eventsAgree agree')⟩)
     · exact absurd outOfFuel bFinished
+    · exact absurd overflow bWhole
   | returned v =>
-    obtain ⟨agree', w, rfl, valueAgree'⟩ := (refines_returned _ _ _ _).1 h'
-    obtain ⟨agree, u, rfl, valueAgree⟩ := (refines_returned _ _ _ _).1 h
-    exact (refines_returned _ _ _ _).2 ⟨eventsAgree_trans agree agree', u, rfl, optionAgrees_trans _ _ _ valueAgree valueAgree'⟩
+    rcases (refines_returned _ _ _ _).1 h' with ⟨agree', w, rfl, valueAgree'⟩ | ⟨overflow, _⟩
+    · rcases (refines_returned _ _ _ _).1 h with ⟨agree, u, rfl, valueAgree⟩ | ⟨rfl, p⟩
+      · exact (refines_returned _ _ _ _).2
+          (Or.inl ⟨eventsAgree_trans agree agree', u, rfl, optionAgrees_trans _ _ _ valueAgree valueAgree'⟩)
+      · exact (refines_returned _ _ _ _).2 (Or.inr ⟨rfl, isPrefix_trans p (isPrefix_of_eventsAgree agree')⟩)
+    · exact absurd overflow bWhole
   | trapped t =>
-    obtain ⟨agree', rfl⟩ := (refines_trapped _ _ _ _).1 h'
-    obtain ⟨agree, rfl⟩ := (refines_trapped _ _ _ _).1 h
-    exact (refines_trapped _ _ _ _).2 ⟨eventsAgree_trans agree agree', rfl⟩
+    have whole : t ≠ .stackOverflow := fun e => cWhole (e ▸ rfl)
+    rcases (refines_trapped _ _ _ _ whole).1 h' with ⟨agree', rfl⟩ | ⟨overflow, _⟩
+    · rcases (refines_trapped _ _ _ _ whole).1 h with ⟨agree, rfl⟩ | ⟨rfl, p⟩
+      · exact (refines_trapped _ _ _ _ whole).2 (Or.inl ⟨eventsAgree_trans agree agree', rfl⟩)
+      · exact (refines_trapped _ _ _ _ whole).2 (Or.inr ⟨rfl, isPrefix_trans p (isPrefix_of_eventsAgree agree')⟩)
+    · exact absurd overflow bWhole
 
-/-- A run that refines one that returned or trapped ended the same way, with agreeing events. -/
+/-- A run that refines one that returned or trapped, other than by overflowing, ended the same way with agreeing events, or overflowed its stack with a prefix of them. -/
 theorem refines_final {a b : Outcome × List Event} (final : b.1.isFinal = true) (h : refines a b = true) :
-    eventsAgree a.2 b.2 = true ∧
+    (eventsAgree a.2 b.2 = true ∧
       ((∃ v w, a.1 = .returned w ∧ b.1 = .returned v ∧ optionAgrees w v = true) ∨
-        ∃ t, a.1 = .trapped t ∧ b.1 = .trapped t) := by
+        ∃ t, a.1 = .trapped t ∧ b.1 = .trapped t)) ∨
+      (a.1 = .trapped .stackOverflow ∧ isPrefix a.2 b.2 = true) := by
   obtain ⟨ao, ae⟩ := a
   obtain ⟨bo, be⟩ := b
   cases bo with
   | returned v =>
-    obtain ⟨agree, w, rfl, valueAgree⟩ := (refines_returned _ _ _ _).1 h
-    exact ⟨agree, Or.inl ⟨v, w, rfl, rfl, valueAgree⟩⟩
+    rcases (refines_returned _ _ _ _).1 h with ⟨agree, w, rfl, valueAgree⟩ | overflow
+    · exact Or.inl ⟨agree, Or.inl ⟨v, w, rfl, rfl, valueAgree⟩⟩
+    · exact Or.inr overflow
   | trapped t =>
-    obtain ⟨agree, rfl⟩ := (refines_trapped _ _ _ _).1 h
-    exact ⟨agree, Or.inr ⟨t, rfl, rfl⟩⟩
+    have whole : t ≠ .stackOverflow := by simpa [Outcome.isFinal] using final
+    rcases (refines_trapped _ _ _ _ whole).1 h with ⟨agree, rfl⟩ | overflow
+    · exact Or.inl ⟨agree, Or.inr ⟨t, rfl, rfl⟩⟩
+    · exact Or.inr overflow
   | _ => simp [Outcome.isFinal] at final
 
-/-- `[Refine-Order]`: a chain whose middle run returned or trapped composes, whatever the other two runs. -/
+/-- `[Refine-Order]`: a chain whose middle run returned or trapped, other than by overflowing, composes, whatever the other two runs. -/
 theorem refines_trans_through_final (a b c : Outcome × List Event) (final : b.1.isFinal = true)
     (h : refines a b = true) (h' : refines b c = true) : refines a c = true := by
-  obtain ⟨agree, same⟩ := refines_final final h
   obtain ⟨ao, ae⟩ := a
   obtain ⟨bo, be⟩ := b
   obtain ⟨co, ce⟩ := c
-  simp only at agree same
-  cases co with
-  | undefined r =>
-    rw [refines_undefined] at h' ⊢
-    exact isPrefix_of_agrees_right h' agree
-  | outOfFuel =>
-    rw [refines_outOfFuel, Bool.or_eq_true] at h' ⊢
-    rcases h' with h' | h'
-    · exact Or.inl (isPrefix_of_agrees_right h' agree)
-    · exact Or.inr (isPrefix_of_agrees_left agree h')
-  | stuck r => simp at h'
-  | deadlocked =>
-    rcases (refines_deadlocked _ _ _).1 h' with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp [Outcome.isFinal] at final
-  | returned v =>
-    obtain ⟨agree', w, rfl, valueAgree'⟩ := (refines_returned _ _ _ _).1 h'
-    obtain ⟨agree, u, rfl, valueAgree⟩ := (refines_returned _ _ _ _).1 h
-    exact (refines_returned _ _ _ _).2 ⟨eventsAgree_trans agree agree', u, rfl, optionAgrees_trans _ _ _ valueAgree valueAgree'⟩
-  | trapped t =>
-    obtain ⟨agree', rfl⟩ := (refines_trapped _ _ _ _).1 h'
-    obtain ⟨agree, rfl⟩ := (refines_trapped _ _ _ _).1 h
-    exact (refines_trapped _ _ _ _).2 ⟨eventsAgree_trans agree agree', rfl⟩
+  have bWhole : bo ≠ .trapped .stackOverflow := by rintro rfl; simp [Outcome.isFinal] at final
+  rcases refines_final final h with ⟨agree, same⟩ | ⟨rfl, p⟩
+  · simp only at agree same
+    cases co with
+    | undefined r =>
+      rcases (refines_undefined _ _ _ _).1 h' with last | ⟨overflow, _⟩
+      · exact (refines_undefined _ _ _ _).2 (Or.inl (isPrefix_of_agrees_right last agree))
+      · exact absurd overflow bWhole
+    | outOfFuel =>
+      rw [refines_outOfFuel, Bool.or_eq_true] at h' ⊢
+      rcases h' with h' | h'
+      · exact Or.inl (isPrefix_of_agrees_right h' agree)
+      · exact Or.inr (isPrefix_of_agrees_left agree h')
+    | stuck r => simp at h'
+    | deadlocked =>
+      rcases (refines_deadlocked _ _ _).1 h' with ⟨rfl, _⟩ | ⟨rfl | rfl, _⟩ <;> simp [Outcome.isFinal] at final
+    | returned v =>
+      rcases (refines_returned _ _ _ _).1 h' with ⟨agree', w, rfl, valueAgree'⟩ | ⟨overflow, _⟩
+      · rcases (refines_returned _ _ _ _).1 h with ⟨_, u, rfl, valueAgree⟩ | ⟨rfl, _⟩
+        · exact (refines_returned _ _ _ _).2
+            (Or.inl ⟨eventsAgree_trans agree agree', u, rfl, optionAgrees_trans _ _ _ valueAgree valueAgree'⟩)
+        · rcases same with ⟨_, _, h, _⟩ | ⟨_, _, h⟩ <;> cases h
+      · exact absurd overflow bWhole
+    | trapped t =>
+      by_cases overflow : t = .stackOverflow
+      · subst overflow
+        rw [refines_stackOverflow, Bool.or_eq_true] at h' ⊢
+        rcases h' with h' | h'
+        · exact Or.inl (isPrefix_of_agrees_right h' agree)
+        · exact Or.inr (isPrefix_of_agrees_left agree h')
+      · rcases (refines_trapped _ _ _ _ overflow).1 h' with ⟨agree', rfl⟩ | ⟨overflow', _⟩
+        · rcases same with ⟨_, _, _, differ, _⟩ | ⟨_, rfl, same⟩
+          · cases differ
+          · obtain rfl := Outcome.trapped.inj same
+            exact (refines_trapped _ _ _ _ overflow).2 (Or.inl ⟨eventsAgree_trans agree agree', rfl⟩)
+        · exact absurd overflow' bWhole
+  · -- The first run overflowed with a prefix of the middle run's events.
+    simp only at p
+    cases co with
+    | undefined r =>
+      rcases (refines_undefined _ _ _ _).1 h' with last | ⟨overflow, _⟩
+      · exact overflow_refines_undefined r p last
+      · exact absurd overflow bWhole
+    | outOfFuel =>
+      rw [refines_outOfFuel, Bool.or_eq_true] at h' ⊢
+      rcases h' with last | h'
+      · exact (isPrefix_comparable p last).symm
+      · exact Or.inr (isPrefix_trans p h')
+    | stuck r => simp at h'
+    | deadlocked =>
+      rcases (refines_deadlocked _ _ _).1 h' with ⟨rfl, _⟩ | ⟨rfl | rfl, _⟩ <;> simp [Outcome.isFinal] at final
+    | returned v =>
+      rcases (refines_returned _ _ _ _).1 h' with ⟨agree', _⟩ | ⟨overflow, _⟩
+      · exact refines_of_stackOverflow ae ce (by simp) (isPrefix_trans p (isPrefix_of_eventsAgree agree'))
+      · exact absurd overflow bWhole
+    | trapped t =>
+      by_cases overflow : t = .stackOverflow
+      · subst overflow
+        rw [refines_stackOverflow, Bool.or_eq_true] at h' ⊢
+        rcases h' with last | h'
+        · exact (isPrefix_comparable p last).symm
+        · exact Or.inr (isPrefix_trans p h')
+      · rcases (refines_trapped _ _ _ _ overflow).1 h' with ⟨agree', _⟩ | ⟨overflow', _⟩
+        · exact refines_of_stackOverflow ae ce (by simp) (isPrefix_trans p (isPrefix_of_eventsAgree agree'))
+        · exact absurd overflow' bWhole
 
 /-- Two events that do not agree, for the counterexamples. -/
 def counterexampleEvents : Event × Event :=
@@ -438,8 +579,16 @@ def breaksTransitivity (a b c : Outcome × List Event) : Bool :=
 #guard breaksTransitivity (.outOfFuel, []) (.deadlocked, [counterexampleEvents.1]) (.undefined "", [counterexampleEvents.1])
 -- The last run ran out of fuel, and the first run's events and its disagree after the middle run's undefined operation.
 #guard breaksTransitivity (.returned none, [counterexampleEvents.2]) (.undefined "", []) (.outOfFuel, [counterexampleEvents.1])
+-- The middle run overflowed its stack before any event, so it refines and is refined by runs whose events disagree.
+#guard breaksTransitivity (.returned none, [counterexampleEvents.2]) (.trapped .stackOverflow, [])
+  (.returned none, [counterexampleEvents.1])
+-- The last run overflowed its stack, and the first run's events and its disagree after the middle run's undefined operation.
+#guard breaksTransitivity (.returned none, [counterexampleEvents.2]) (.undefined "", [])
+  (.trapped .stackOverflow, [counterexampleEvents.1])
 -- A stuck run does not refine itself.
 #guard !refines (.stuck "", []) (.stuck "", [])
+-- A first run that overflowed composes: an engine whose stack overflows at once refines a run that returned.
+#guard refines (.trapped .stackOverflow, []) (.returned none, [counterexampleEvents.1])
 
 /-! ## Identical runs -/
 
@@ -549,17 +698,20 @@ theorem refinesThreaded_through_final {middle : Outcome × List Event} (final : 
   · exact ⟨consistent, Or.inl race⟩
   · exact ⟨consistent, Or.inr ⟨x, listed, refines_trans_through_final _ _ _ final h refined⟩⟩
 
-/-- `refinesThreaded_through_final` for a chain in which no run ran out of fuel. -/
+/-- `refinesThreaded_through_final` for a chain in which no run ran out of fuel and neither the middle run nor any specification overflowed its stack. -/
 theorem refinesThreaded_trans {middle : Outcome × List Event}
     (implFinished : impl.1 ≠ .outOfFuel) (middleFinished : middle.1 ≠ .outOfFuel)
     (specificationsFinished : ∀ x ∈ specifications, x.1 ≠ .outOfFuel)
+    (middleWhole : middle.1 ≠ .trapped .stackOverflow)
+    (specificationsWhole : ∀ x ∈ specifications, x.1 ≠ .trapped .stackOverflow)
     (h : refines impl middle = true) (h' : refinesThreaded recorded middle specifications = true) :
     refinesThreaded recorded impl specifications = true := by
   simp only [refinesThreaded, Bool.and_eq_true, Bool.or_eq_true, List.any_eq_true] at h' ⊢
   rcases h' with ⟨consistent, race | ⟨x, listed, refined⟩⟩
   · exact ⟨consistent, Or.inl race⟩
   · exact ⟨consistent, Or.inr ⟨x, listed,
-      refines_trans _ _ _ implFinished middleFinished (specificationsFinished x listed) h refined⟩⟩
+      refines_trans _ _ _ implFinished middleFinished (specificationsFinished x listed) middleWhole
+        (specificationsWhole x listed) h refined⟩⟩
 
 /-- Runs that end exactly alike refine the memory model alike. -/
 theorem refinesThreaded_identical {other : Outcome × List Event} (same : identicalRuns impl other = true) :

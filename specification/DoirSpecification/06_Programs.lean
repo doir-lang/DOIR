@@ -27,12 +27,14 @@ structure Case where
   events : List Event := []
   /-- The schedules the outcome must hold under (`[IR-Run]`); a single-threaded program never consults its schedule. -/
   schedules : List Schedule := [roundRobin]
+  /-- The host the program's prototypes call (`I-Extern`). -/
+  host : Doir.Host := defaultHost
 
 def Case.verdict (c : Case) : Except Diag Module := Lower.checkSource c.source
 
 def Case.run (c : Case) (m : Module) (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   match m.functions.findIdx? (·.name == c.entry) with
-  | some f => Doir.run m f c.arguments (schedule := schedule)
+  | some f => Doir.run m f c.arguments (host := c.host) (schedule := schedule)
   | none => (.stuck s!"no function `{c.entry}`", #[])
 
 def Case.passes (c : Case) : Bool :=
@@ -44,6 +46,10 @@ def Case.passes (c : Case) : Bool :=
     c.schedules.all fun schedule =>
     match c.outcome with
     | some (.stuck r) => (c.run m schedule).1 == .stuck r
+    -- `[Refine]` lets anything refine an overflow, so a case that overflows checks its outcome exactly.
+    | some (.trapped .stackOverflow) =>
+      let (o', evs) := c.run m schedule
+      o' == .trapped .stackOverflow && eventsAgree evs.toList c.events
     | some o =>
       let (o', evs) := c.run m schedule
       refines (o', evs.toList) (o, c.events) && refines (o, c.events) (o', evs.toList)
@@ -252,6 +258,26 @@ def recursion : Case :=
   { tag := "IR-Call", name := "recursive_sum", source := recursionSource, entry := "sum",
     arguments := [u 32 100], outcome := some (.returned (some (u 32 5050))) }
 
+/-- A recursion that never ends overflows the stack, a defined trap (`[H-Stack]`): the reference's at `stackCapacity` activations, Mizu's when its 16 MiB stack runs out, which each activation's 8 KiB buffer makes about two thousand activations deep.
+The two overflow at different depths, and the program does not depend on where. -/
+def overflowSource : String := "
+deeper : (number: std.u32) -> std.u32 = {
+    count_constant : std.u64 = 1024
+    count : std.u64 = compiler.stages.comptime_to_runtime(count_constant)
+    _ : _ = std.stack.allocate(std.u64, count)
+    one_constant : std.u32 = 1
+    one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
+    next : std.u32 = std.integer.add(number, one)
+    below : std.u32 = deeper(next)
+    total : std.u32 = std.integer.add(number, below)
+    _ : _ = compiler.return(total)
+}
+"
+
+def overflow : Case :=
+  { tag := "H-Stack", name := "endless_recursion_overflows_the_stack", source := overflowSource,
+    entry := "deeper", arguments := [u 32 0], outcome := some (.trapped .stackOverflow) }
+
 def countdownSource : String := "
 count : (remaining: std.u64, accumulator: std.u64) -> std.u64 = {
     zero_constant : std.u64 = 0
@@ -380,6 +406,34 @@ def externTrace : Case :=
   { tag := "I-Extern", name := "prototype_calls_are_observable", source := externSource,
     outcome := some (.returned none),
     events := [.extern "doir.trace" [u 64 1] none, .extern "doir.trace" [u 64 2] none] }
+
+/-- A host call that unwinds traps `foreignUnwind` where it reaches DOIR code (`[H-Unwind]`): the trace before it is an event, the unwound call and everything after it are not. -/
+def unwindSource : String := "
+doir : namespace = {
+    trace : (value: std.u64) -> void
+    unwind : (value: std.u64) -> void
+}
+main : () -> void = {
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : void = doir.trace(one)
+    two_constant : std.u64 = 2
+    two : std.u64 = compiler.stages.comptime_to_runtime(two_constant)
+    _ : void = doir.unwind(two)
+    _ : void = doir.trace(two)
+    _ : _ = compiler.return(nothing)
+}
+"
+
+/-- The reference host, with `doir.unwind` bound to a host function that unwinds. -/
+def unwindingHost : Doir.Host
+  | "doir.unwind", _ => some .unwound
+  | name, arguments => defaultHost name arguments
+
+def unwind : Case :=
+  { tag := "H-Unwind", name := "a_host_call_that_unwinds_traps", source := unwindSource,
+    host := unwindingHost, outcome := some (.trapped .foreignUnwind),
+    events := [.extern "doir.trace" [u 64 1] none] }
 
 /-! ## Compile time
 
@@ -2043,8 +2097,8 @@ main : () -> void = {
 "]
 
 def all : List Case :=
-  [factorial, factorialZero, ifValue, guardTaken, guardSkipped, loopReturn, forArray, recursion,
-   countdown, threaded, defaults, indirect, externTrace, fold, generic, assertDeduce, packs, spliceReturn,
+  [factorial, factorialZero, ifValue, guardTaken, guardSkipped, loopReturn, forArray, recursion, overflow,
+   countdown, threaded, defaults, indirect, externTrace, unwind, fold, generic, assertDeduce, packs, spliceReturn,
    spliceFallThrough, staticIf, runtimeAssert, script, aggregate, packed, strings, divideByZero,
    divideWraps, nan, convert, deferLifo, deferEarly, collectWhile, collectLeave, collectRefused, boundPrototype,
    integerRoundTrip, neverExposed, nullFromZero, stackBuffer, stackBufferShort, stackBufferHuge] ++

@@ -296,11 +296,24 @@ partial def decodeValue (m : Module) (t : Ty) (bs : List MemByte) : Exec Value :
 
 /-! ## The machine state -/
 
+/-- **[H-Unwind] An unwind reaching DOIR code traps.**
+
+A host call (`I-Extern`) either returns, with its result if it has one, or unwinds, as a foreign exception or a `longjmp` past it does.
+An unwind that reaches DOIR code that does not handle it traps `foreignUnwind`; DOIR has no call that handles one yet, so every unwind that reaches DOIR code traps there.
+The call that unwound is no event (`[H-Event]`): it did not return, and the trap is what the run shows. -/
+inductive HostAnswer where
+  | returned (result : Option Value)
+  | unwound
+  deriving Repr, BEq
+
+/-- A host: how the prototypes a program calls (`I-Extern`) answer, or `none` for a prototype nothing is bound to. -/
+abbrev Host := String → List Value → Option HostAnswer
+
 /-- The context a run is evaluated in: the module, each function's value types (`[WF-Result]`), and the host's definitions of prototypes (`I-Extern`). -/
 structure Context where
   m : Module
   varTys : Array (Std.HashMap VarId Ty)
-  host : String → List Value → Option (Option Value)
+  host : Host
 
 /-- The value types of a function's values, by `[WF-Result]`. -/
 def functionVarTys (m : Module) (function : Function) : Std.HashMap VarId Ty :=
@@ -378,7 +391,7 @@ def Recording.execution (r : Recording) : MemoryModel.Execution :=
   { events := r.events, readsFrom := fun i => r.readsFrom[i]?,
     modificationOrder := fun l => (r.order[l]?.getD #[]).toList }
 
-/-- The machine: memory, the events so far, the remaining step budget, and the running thread: its number, its current function's values, the stack blocks that function owns, and its clock.
+/-- The machine: memory, the events so far, the remaining step budget, and the running thread: its number, its current function's values, the stack blocks that function owns, how many activations its stack holds (`[H-Stack]`), and its clock.
 Once a second thread has started (`threaded`), it also keeps what race detection needs: the accesses each byte has had, the clock released by host calls, the clock released at each atomic location and each address threads wait on (`[OS-Thread]`, `[MEM-Atomic]`), and each thread's fence clocks. -/
 structure Machine where
   memory : Memory
@@ -386,6 +399,7 @@ structure Machine where
   steps : Nat
   environment : Std.HashMap VarId Value
   allocas : List Nat
+  depth : Nat := 0
   thread : Nat := 0
   clock : Clock := #[1]
   threaded : Bool := false
@@ -469,8 +483,8 @@ def tick : Eval Unit := do
   set { s with steps := s.steps - 1 }
 
 /-- The reference host: `doir.trace` records its arguments and returns nothing. -/
-def defaultHost : String → List Value → Option (Option Value)
-  | "doir.trace", _ => some none
+def defaultHost : Host
+  | "doir.trace", _ => some (.returned none)
   | _, _ => none
 
 /-- The block index of function `f`'s code, of global `g`, in the initial memory. -/
@@ -559,8 +573,8 @@ A count may be 0, which gives a block with no bytes, so a pointer to it may be c
 
 A thread's stack holds at most `threadStackBytes` bytes, 16 MiB, the size of a thread's stack in Mizu (`stackBytes`, `03_Machine`).
 An `alloca` larger than that traps `stackOverflow`, whatever the count, so a count whose byte size does not even fit 64 bits traps rather than wrapping.
-A smaller `alloca` that does not fit what is left of an engine's stack ends the run there as a deep recursion does, Mizu's running out of the stack, read as running out of fuel (`[M-Run]`).
-The semantics has no frame sizes, so it does not model that limit, and `[Refine]` does not yet excuse it: the worked programs stay far below it. -/
+A smaller `alloca` that does not fit what is left of an engine's stack traps `stackOverflow` there, as a deep recursion does (`[H-Stack]`).
+The semantics has no frame sizes, so it bounds the stack by activations rather than bytes, and `[Refine]` lets an engine's stack overflow before the reference's does. -/
 def threadStackBytes : Nat := 2 ^ 24
 
 /-! ## Instructions -/
@@ -1044,7 +1058,7 @@ These are the synchronizing operations, with Mizu's release and acquire edges (`
 - starting a thread releases, and the new thread begins by acquiring it;
 - a thread's end releases, and the join that gives its result acquires it;
 - a `wake` releases at its address, and each thread it wakes acquires there; `wait`'s read is a sequentially consistent atomic access of the `u32`, acquiring at the address;
-- every call to the host (`I-Extern`) acquires then releases one clock all host calls share, as if the host held a lock.
+- every call to the host (`I-Extern`) that returns acquires then releases one clock all host calls share, as if the host held a lock.
 
 A thread pauses before each synchronizing operation and the scheduler picks which thread runs next (`[IR-Run]`); between them a thread runs alone.
 For a program without data races (`[MEM-Race]`) that loses nothing: an access that is not synchronizing cannot tell whether another thread ran in between.
@@ -1052,7 +1066,8 @@ For a program without data races (`[MEM-Race]`) that loses nothing: an access th
 The program ends when the main thread returns, whatever the other threads are doing.
 A trap or undefined operation in any thread ends the whole program.
 When every thread waits, the program is `deadlocked`.
-The reference system holds `threadCapacity` threads, counting finished ones, and refuses to start more. -/
+The reference system holds `threadCapacity` threads, counting finished ones, and refuses to start more, so a program can test what it does when the system refuses.
+A target may refuse at another count; a program must not depend on when it does. -/
 def threadCapacity : Nat := 64
 
 /-- Thread `t` releases at a clock: the clock learns what `t` knows, and `t` starts a new epoch. -/
@@ -1119,7 +1134,7 @@ def recordFree (name : String) (arguments : List Value) : Eval Unit := do
       recordAccess ⟨p.block, 0⟩ size true false
   | _, _ => pure ()
 
-/-- Call a prototype: the heap (`[OS-Heap]`), a thread function (`[OS-Thread]`), or the host, recording the event (`I-Extern`). -/
+/-- Call a prototype: the heap (`[OS-Heap]`), a thread function (`[OS-Thread]`), or the host, recording the event (`I-Extern`), or trapping when the host unwinds (`[H-Unwind]`). -/
 def callPrototype (context : Context) (function : Function) (xs : List Value) : Eval (Option Value) := do
   if let some k := heapCall (← get).memory function.name xs then
     recordFree function.name xs
@@ -1127,9 +1142,10 @@ def callPrototype (context : Context) (function : Function) (xs : List Value) : 
     modify fun s => { s with memory }
     return r
   if let some r ← threadCall context function.name xs then return r
-  let some r := context.host function.name xs
+  let some answer := context.host function.name xs
     | throw (.stuck s!"[I-Extern] nothing is bound to prototype `{function.name}`")
   discard <| request .yield
+  let .returned r := answer | throw (.trapped .foreignUnwind)
   synchronizeWithHost
   modify (·.record .update hostLocation .acquireRelease)
   modify fun s => { s with events := s.events.push (.extern function.name xs r) }
@@ -1154,6 +1170,14 @@ def gammaBranch (cases : List Int) (predicate : Value) : Exec Nat :=
   match predicate with
   | .int w x => pure ((cases.findIdx? fun c => BitVec.ofInt w c == x).getD cases.length)
   | _ => stuck "[RV-Node] a gamma predicate is an integer"
+
+/-- **[H-Stack] The stack is bounded, and overflowing it traps.**
+
+Each call of a definition that has not returned holds an activation on its thread's stack; a tail call reuses its caller's (`[B-Tail]`), and a prototype's call holds none.
+The reference stack holds `stackCapacity` activations per thread, and a call that would need one more traps `stackOverflow`.
+A target's stack may overflow at another depth, deeper or shallower, as its frames and stack size make it; a program must not depend on where, only on overflowing being a trap rather than undefined behaviour.
+So an engine's run that traps `stackOverflow` refines any run of the specification it agrees with so far, as one that runs out of fuel does, and a specification's run that overflowed says nothing about the program, beyond its events (`[Refine]`). -/
+def stackCapacity : Nat := 1024
 
 mutual
 /-- **[RV-Eval-Region] A region.**
@@ -1236,7 +1260,7 @@ def evalNode (context : Context) (functionIndex : FuncId) (fuel : Nat) (n : Node
 
 /-- **[RV-Call] A call.**
 
-Calling a prototype runs the heap (`[OS-Heap]`), or asks the host (`I-Extern`) and records the event; calling a definition evaluates its region on the arguments and the state, with fresh values, and frees the stack blocks it allocated when it returns.
+Calling a prototype runs the heap (`[OS-Heap]`), or asks the host (`I-Extern`) and records the event; calling a definition takes an activation of the stack (`[H-Stack]`), evaluates its region on the arguments and the state, with fresh values, and frees the stack blocks it allocated when it returns.
 A tail call frees them and continues with the callee in the same activation, so a chain of tail calls runs in constant space (`[B-Tail]`). -/
 def callFunction (context : Context) (fuel : Nat) (f : FuncId) (arguments : List Value) :
     Eval (Option Value) :=
@@ -1254,15 +1278,16 @@ def callFunction (context : Context) (fuel : Nat) (f : FuncId) (arguments : List
       match function.body with
       | none =>
         let r ← callPrototype context function xs
-        modify fun s => { s with environment := saved.environment, allocas := saved.allocas }
+        modify fun s => { s with environment := saved.environment, allocas := saved.allocas, depth := saved.depth }
         return r
       | some body =>
-        modify fun s => { s with environment := {}, allocas := [] }
+        if saved.depth ≥ stackCapacity then throw (.trapped .stackOverflow)
+        modify fun s => { s with environment := {}, allocas := [], depth := saved.depth + 1 }
         let exit ← evalRegion context g fuel body (xs ++ [.state])
         modify fun s => { s with memory := freeBlocks s.memory s.allocas, allocas := [] }
         match exit with
         | .results values =>
-          modify fun s => { s with environment := saved.environment, allocas := saved.allocas }
+          modify fun s => { s with environment := saved.environment, allocas := saved.allocas, depth := saved.depth }
           return if function.result == .void then none else values.head?
         | .tail h ys => current := (h, ys)
     throw .outOfFuel
@@ -1284,6 +1309,7 @@ structure Thread where
   resume : Option Value → Machine → Step (Option Value)
   environment : Std.HashMap VarId Value := {}
   allocas : List Nat := []
+  depth : Nat := 0
   clock : Clock
   deriving Inhabited
 
@@ -1317,9 +1343,9 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
     let thread := threads[t]!
     let answer := match thread.state with | .ready a => a | _ => none
     let s := { s with thread := t, environment := thread.environment, allocas := thread.allocas,
-                      clock := thread.clock }
+                      depth := thread.depth, clock := thread.clock }
     let park (s : Machine) (state : ThreadState) (resume : Option Value → Machine → Step (Option Value)) : Thread :=
-      { state, resume, environment := s.environment, allocas := s.allocas, clock := s.clock }
+      { state, resume, environment := s.environment, allocas := s.allocas, depth := s.depth, clock := s.clock }
     let proceed (threads : Array Thread) (s : Machine) (ticket : Nat := ticket) :=
       schedule callEntry choose fuel (picks + 1) ticket threads s
     match thread.resume answer s with
@@ -1401,7 +1427,7 @@ A run that has not finished when the fuel runs out is `outOfFuel`, which says no
 Whenever a thread pauses (`[OS-Thread]`), `schedule` picks which ready thread runs next; by default the ready threads take turns.
 A program's behaviours are those of every schedule, and more: Mizu's memory model also allows outcomes no interleaving gives, which an engine on weakly ordered hardware may show. -/
 def run (m : Module) (f : FuncId) (arguments : List Value) (fuel : Nat := 1000000)
-    (host : String → List Value → Option (Option Value) := defaultHost)
+    (host : Host := defaultHost)
     (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let context : Context := { m, varTys := (m.functions.map (functionVarTys m)).toArray, host }
   match initialMemory m with
@@ -1411,7 +1437,7 @@ def run (m : Module) (f : FuncId) (arguments : List Value) (fuel : Nat := 100000
 
 /-- `run`, also giving the execution it recorded (`[MEM-Record]`), or none for a run that never started a second thread. -/
 def runRecording (m : Module) (f : FuncId) (arguments : List Value) (fuel : Nat := 1000000)
-    (host : String → List Value → Option (Option Value) := defaultHost)
+    (host : Host := defaultHost)
     (schedule : Schedule := roundRobin) : Outcome × Array Event × Option MemoryModel.Execution :=
   let context : Context := { m, varTys := (m.functions.map (functionVarTys m)).toArray, host }
   match initialMemory m with
@@ -1503,13 +1529,18 @@ An execution engine's run `impl` refines the specification's run `specification`
 - `specification` is undefined: `impl` produced at least the events `specification` produced before the undefined operation, and then anything at all;
 - `specification` ran out of fuel: `impl`'s events so far are consistent with `specification`'s;
 - `specification` deadlocked: `impl` deadlocked with the same events, or ran out of fuel with a prefix of them;
+- `specification` overflowed its stack: as when it ran out of fuel, since a target's stack may be deeper (`[H-Stack]`);
 - otherwise: `impl` has the same outcome and the same events, comparing floats modulo NaN payload.
+
+Whatever `specification` is, unless stuck, an `impl` that overflowed its stack with a prefix of `specification`'s events refines it, since a target's stack may be shallower (`[H-Stack]`).
+That makes a target that overflows at once a refinement of every program: how deep a target's stack goes is a quality of the target, not of its correctness.
 
 The interpreter, the native x86-64 backend, and every optimization pass validated by `doir-tv` must refine this semantics. -/
 def refines (impl specification : Outcome × List Event) : Bool :=
+  (!(specification.1 matches .stuck _) && impl.1 == .trapped .stackOverflow && isPrefix impl.2 specification.2) ||
   match specification.1 with
   | .undefined _ => isPrefix specification.2 impl.2
-  | .outOfFuel => isPrefix specification.2 impl.2 || isPrefix impl.2 specification.2
+  | .outOfFuel | .trapped .stackOverflow => isPrefix specification.2 impl.2 || isPrefix impl.2 specification.2
   | .stuck _ => false
   | .deadlocked =>
     (impl.1 == .deadlocked && eventsAgree impl.2 specification.2) ||

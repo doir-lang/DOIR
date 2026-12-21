@@ -38,7 +38,7 @@ def compile (p : MProgram) : Check Program := do
 Its arguments go in `a0`, `a1`, …; a function returning an aggregate is given, before them, the address of space for it below the stack (`[M-Lower]`).
 The ending reads back as `[M-Run]` reads the virtual code's. -/
 def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat := 60000000)
-    (host : String → List Value → Option (Option Value) := defaultHost)
+    (host : Host := defaultHost)
     (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let m := program.module
   match m.function? f with
@@ -57,7 +57,8 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 For every accepted worked program, its virtual code is well formed (`[MZ-VirtualWellFormed]`), so its slot code is valid by `[MZ-TargetValid]` and a trusted runtime may skip validating it; the lockstep still checks that the slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
 The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`).
-A program the graph says is undefined is exempt from the identical-ending check: slot code and virtual code lay out stack frames differently, so an access outside its block can trap `outOfBounds` in one and land in a frame in the other, and both refine undefined behaviour; the lockstep then checks each against the graph on its own. -/
+A program the graph says is undefined is exempt from the identical-ending check: slot code and virtual code lay out stack frames differently, so an access outside its block can trap `outOfBounds` in one and land in a frame in the other, and both refine undefined behaviour; the lockstep then checks each against the graph on its own.
+A program whose stated outcome is a stack overflow must overflow on Mizu too (`[H-Stack]`), since `[Refine]` alone would accept running out of fuel there. -/
 
 def lockstepCase (c : Programs.Case) : Option String :=
   match c.verdict, c.rejectRule with
@@ -71,12 +72,14 @@ def lockstepCase (c : Programs.Case) : Option String :=
         if !program.virtual.wellFormed then some s!"{c.tag}.{c.name}: the virtual code is not well formed (`[MZ-VirtualWellFormed]`)" else
         if !program.slots.valid then some s!"{c.tag}.{c.name}: the slot code is not valid (`[MZ-Valid]`)" else
         c.schedules.findSome? fun schedule =>
-          let specification := Doir.run m f c.arguments (schedule := schedule)
-          let virtual := runMachine machineProgram f c.arguments (schedule := schedule)
-          let slots := run program f c.arguments (schedule := schedule)
+          let specification := Doir.run m f c.arguments (host := c.host) (schedule := schedule)
+          let virtual := runMachine machineProgram f c.arguments (host := c.host) (schedule := schedule)
+          let slots := run program f c.arguments (host := c.host) (schedule := schedule)
           let graphUndefined := match specification.1 with | .undefined _ => true | _ => false
           if !graphUndefined && !identicalRuns (slots.1, slots.2.toList) (virtual.1, virtual.2.toList) then
             some s!"{c.tag}.{c.name}: slot code {slots.1.render}, virtual code {virtual.1.render}"
+          else if c.outcome == some (.trapped .stackOverflow) && slots.1 != .trapped .stackOverflow then
+            some s!"{c.tag}.{c.name}: Mizu {slots.1.render}, expected a stack overflow (`[H-Stack]`)"
           else if !refines (virtual.1, virtual.2.toList) (specification.1, specification.2.toList) then
             some s!"{c.tag}.{c.name}: virtual code {virtual.1.render}, graph {specification.1.render}"
           else if refines (slots.1, slots.2.toList) (specification.1, specification.2.toList) then none
@@ -86,7 +89,7 @@ def lockstepCase (c : Programs.Case) : Option String :=
 /-- **[MZ-RefineChain] The lockstep's links compose.**
 Slot code that ends exactly as virtual code does (`identicalRuns`, which is equality by `identicalRuns_iff`) refines the graph exactly when the virtual code does.
 So when the lockstep finds the slot code identical to the virtual code and refining the graph, the virtual code, which is the machine tier (`[M-Lower]`), refines the graph too, and conversely a virtual run that refines the graph makes every identical slot run refine it.
-Threaded runs compose the same way (`refinesThreaded_identical`), and a chain through a run that returned or trapped, or through runs none of which ran out of fuel, composes by `[Refine-Order]`. -/
+Threaded runs compose the same way (`refinesThreaded_identical`), and a chain through a run that returned or trapped other than by overflowing its stack, or through runs none of which ran out of fuel or, past the first, overflowed, composes by `[Refine-Order]`. -/
 theorem refineChain (slots virtual graph : Outcome × List Event) (same : identicalRuns slots virtual = true) :
     refines slots graph = refines virtual graph := by
   rw [(identicalRuns_iff _ _).1 same]
@@ -122,9 +125,6 @@ def machineCase (c : Machine.Case) : Option String :=
 `roadmap.md` §4.1 states what certified DOIR will prove: for any `.ir.doir` program, every binary `bin/doir --certified` emits refines the Lean specification's meaning of that program.
 This section states it as a Lean proposition with no proof yet.
 Later designs are checked against it: a choice that would make it false, or unprovable, is a design error now rather than a surprise in the certification phase. -/
-
-/-- A host: what the prototypes a program calls (`I-Extern`) return. -/
-abbrev Host := String → List Value → Option (Option Value)
 
 /-- **[Goal-Meaning] What a program means.**
 The specification's run of function `f` of the program `source` on `arguments` with `fuel` steps and `host`, as `doir-reference` runs it: on the graph semantics, or on the machine tier when the program has machine-tier code (`[M-Run]`).
