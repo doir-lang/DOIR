@@ -1386,6 +1386,71 @@ def hostEdge : Case :=
     events := [.extern "doir.trace" [u 64 1] none, .extern "doir.trace" [u 64 2] none],
     schedules := [fun _ => 0] }
 
+/-- Two threads collect into heap buffers at once: each element's atomic add lets the other thread run (`[OS-Thread]`), so under a fair schedule their buffers grow, move and are freed interleaved, sharing one heap (`[OS-Heap]`).
+A heap call is not a synchronizing operation, so no thread switches inside one; each thread gives 20 × 1000 plus its last element, 29, and the shared count is 40.
+Each buffer starts with room for four elements, so it moves three times (`[B-Collect]`).
+It is not among `threads`, whose runs are also checked against the memory model: its hundreds of heap accesses make an execution too large to check for consistency at build time. -/
+def heapThreadsSource : String := threadTypes ++ "
+collect_counting : (shared: u64_pointer) -> std.u64 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    ten_constant : std.u64 = 10
+    ten : std.u64 = compiler.stages.comptime_to_runtime(ten_constant)
+    many_constant : std.u64 = 20
+    many : std.u64 = compiler.stages.comptime_to_runtime(many_constant)
+    counter : u64_pointer = std.stack.allocate(std.u64)
+    _ : void = std.pointers.store(counter, zero)
+    condition : block = {
+        current : std.u64 = std.pointers.load(counter)
+        more : std.u1 = std.integer.is_less(current, many)
+        _ : _ = compiler.block_result(more)
+    }
+    body : block = {
+        current : std.u64 = std.pointers.load(counter)
+        next : std.u64 = std.integer.add(current, one)
+        _ : void = std.pointers.store(counter, next)
+        _ : std.u64 = std.atomics.add(shared, one, std.atomics.sequentially_consistent)
+        value : std.u64 = std.integer.add(current, ten)
+        _ : _ = compiler.block_result(value)
+    }
+    items : u64_pointer = std.collect_while(condition, body)
+    count : std.u64 = std.fat_pointers.size(items)
+    last_offset_constant : std.i64 = 152
+    last_offset : std.i64 = compiler.stages.comptime_to_runtime(last_offset_constant)
+    last_at : u64_pointer = std.pointers.offset(items, last_offset)
+    last : std.u64 = std.pointers.load(last_at)
+    _ : void = std.fat_pointers.free(items)
+    thousand_constant : std.u64 = 1000
+    thousand : std.u64 = compiler.stages.comptime_to_runtime(thousand_constant)
+    scaled : std.u64 = std.integer.multiply(count, thousand)
+    result : std.u64 = std.integer.add(scaled, last)
+    _ : _ = compiler.return(result)
+}
+worker_type : type = (shared: u64_pointer) -> std.u64
+worker_pointer : type = compiler.types.function_pointer(worker_type)
+main : () -> std.u64 = {
+    shared : u64_pointer = std.stack.allocate(std.u64)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(shared, zero)
+    address : worker_pointer = std.functions.address(collect_counting)
+    entry : worker_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, shared)
+    mine : std.u64 = collect_counting(shared)
+    theirs : std.u64 = std.os.threads.join(thread)
+    counted : std.u64 = std.pointers.load(shared)
+    both : std.u64 = std.integer.add(mine, theirs)
+    result : std.u64 = std.integer.add(both, counted)
+    _ : _ = compiler.return(result)
+}
+"
+
+def heapThreads : Case :=
+  { tag := "OS-Heap", name := "two_threads_collect_on_one_heap", source := heapThreadsSource,
+    outcome := some (.returned (some (u 64 40098))), schedules := everySchedule }
+
 def threads : List Case :=
   [startJoin, race, raceWithEarlierReader, waitChanged, deadlock, wake, mainEnds, joinTwice, hostEdge]
 
@@ -2101,7 +2166,7 @@ def all : List Case :=
    countdown, threaded, defaults, indirect, externTrace, unwind, fold, generic, assertDeduce, packs, spliceReturn,
    spliceFallThrough, staticIf, runtimeAssert, script, aggregate, packed, strings, divideByZero,
    divideWraps, nan, convert, deferLifo, deferEarly, collectWhile, collectLeave, collectRefused, boundPrototype,
-   integerRoundTrip, neverExposed, nullFromZero, stackBuffer, stackBufferShort, stackBufferHuge] ++
+   heapThreads, integerRoundTrip, neverExposed, nullFromZero, stackBuffer, stackBufferShort, stackBufferHuge] ++
   threads ++ atomics ++ rejects
 
 -- A function, not a constant, and kept out of closed-term extraction: a compiled program computes its constants when it starts, and these run every example.

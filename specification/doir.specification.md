@@ -4832,7 +4832,8 @@ Mizu has nothing above the hardware level:
 - **Memory** is one flat, little-endian array of `memorySize` bytes (`[MZ-Limits]`).
   It has no blocks, no provenance and no undefined bytes: a byte never written reads as 0.
   An access that touches any byte outside it traps with `outOfBounds` (`[MZ-Bounds]`).
-  Each thread's stack grows down from its own top (`Limits.threadStackTop`), and running past its bottom traps with `stackOverflow`; the heap grows up from `heapBase`.
+  Each thread's stack grows down from its own top (`Limits.threadStackTop`), and running past its bottom traps with `stackOverflow`; the region a program allocates in grows up from `memoryBase` when it calls `mizu.memory.grow` (`[MZ-Grow]`).
+  Mizu has no heap of its own: an allocator, such as the one DOIR's backend links into its programs, is ordinary code that gets its memory from `mizu.memory.grow`.
 - **Threads** share the memory and have their own registers and stack.
   They run one at a time and switch only where the reference semantics' threads do (`[MZ-Thread]`), so Lean Mizu is sequentially consistent: stronger than the memory model, which is a valid refinement of it.
   A run can record its memory events as an execution of the memory model (`[MZ-Record]`), and every execution it records is consistent (`[MZ-Sound]`).
@@ -4844,7 +4845,7 @@ Both use one meaning for each instruction (`execute`) and one scheduler (`runSch
 
 Undefined behaviour is the source language's to define.
 Mizu does not detect it: an access through a dangling pointer reads whatever the flat memory holds, and traps only when it leaves the memory (`outOfBounds`).
-Mizu reports undefined behaviour only from the heap's own checks and misused threads; a jump or call to an address that is no legal code target traps (`invalidCodeAddress`).
+Mizu reports undefined behaviour only from misused threads; a jump or call to an address that is no legal code target traps (`invalidCodeAddress`).
 
 ### Registers of slot code
 
@@ -4857,14 +4858,14 @@ def argument (i : Nat) : Register := returnAddress + 1 + i
 def argumentCount : Nat := registerCount - returnAddress - 1
 ```
 
-### Memory, the heap and the host
+### Memory and the host
 
 ### **[MZ-Limits] The limits a machine runs under**
 
-: the bytes of its memory, the bytes of each thread's stack, the threads it holds (counting finished ones), and the bytes its heap holds at once.
+: the bytes of its memory, the bytes of each thread's stack, the threads it holds (counting finished ones), and the bytes the program's growable region may hold (`[MZ-Grow]`).
 
 The semantics is stated over any limits.
-Memory is the addresses `[0, memorySize)`: thread `n`'s stack is the `stackBytes` bytes below `memorySize - n × stackBytes`, so the stacks of all `threadCapacity` threads sit at the top of memory, and the heap grows up from `heapBase` below them.
+Memory is the addresses `[0, memorySize)`: thread `n`'s stack is the `stackBytes` bytes below `memorySize - n × stackBytes`, so the stacks of all `threadCapacity` threads sit at the top of memory, and the region `mizu.memory.grow` extends grows up from `memoryBase` below them.
 A thread whose stack would start below address 0 gets the part of it that fits, which may be nothing.
 A sandboxed runtime picks limits to fit what it was given; a trusted one, whose bounds cover everything, is the case `memorySize = 2 ^ 64`.
 
@@ -4873,7 +4874,7 @@ structure Limits where
   memorySize : Nat
   stackBytes : Nat
   threadCapacity : Nat
-  heapCapacity : Nat
+  growCapacity : Nat
   deriving Repr, BEq, Inhabited
 ```
 
@@ -4917,7 +4918,7 @@ inductive HostAnswer where
 Each memory access is an event of its thread (the model's thread `t + 1`, since the model's thread 0 holds the initial writes) at the address of its first byte.
 `load`, `store`, `copy`, `stack_push`, `stack_pop` and the volatile accesses are `nonAtomic` reads and writes; `fence` is a fence with its ordering.
 An atomic has its ordering: `atomic_load` is a read, `atomic_store` a write, and any other atomic an update, or a read when it writes nothing (a failed `atomic_compare_exchange`).
-`wait` is a sequentially consistent read of its address, and freeing or reallocating a heap block a plain write of its first byte.
+`wait` is a sequentially consistent read of its address.
 The thread operations become events on locations of their own (`startLocation`, `endLocation`, `hostLocation`): `fork` is a release write that the new thread's first event, an acquire read, reads; a thread's end is a release write that the join that takes its result reads with an acquire read; a `wake` is a release update of its address that each thread it wakes reads with an acquire read; and a host call is an acquire-release update of one location all host calls share.
 Recording starts when the second thread does, and `interleaving` makes each read read the latest write to its location (`[MM-Interleaving]`).
 `thread` is the running thread, which the scheduler sets before each step.
@@ -4932,45 +4933,49 @@ structure Recording where
 
 ### **[MZ-State] What the threads share**
 
-: memory, the live heap blocks (address and size in bytes), where the next heap block may start, the events so far, and the execution so far when the run records one (`[MZ-Record]`).
+: memory, the end of the region the program may allocate in (`[MZ-Grow]`), the events so far, and the execution so far when the run records one (`[MZ-Record]`).
 
 ```lean
 structure Shared where
   memory : Std.HashMap Nat UInt8 := {}
-  heapBlocks : List (Nat × Nat) := []
-  heapNext : Nat := heapBase
+  memoryEnd : Nat := memoryBase
   events : Array Event := #[]
   recording : Option Recording := none
   deriving Inhabited
 ```
 
+### **[MZ-Grow] Growing the program's memory.**
+
+`mizu.memory.grow(bytes) -> address` extends the region the program may allocate in by `bytes` bytes and gives the region's old end, where the new bytes start.
+When the region would then hold more than `Limits.growCapacity` bytes, or reach the threads' stacks (`Limits.stacksBottom`), it gives `growRefused` and leaves the region as it was, so every byte of the region is in memory.
+`mizu.memory.grow(0)` gives the region's end.
+The region starts at `memoryBase`, empty, and its bytes read as 0 until written, as all of Mizu's memory does.
+
+This is Mizu's one binding of its own, which every Mizu runs without asking the host: a program declares it as a prototype of one parameter that returns a word.
+Mizu has no heap; a source language's allocator is ordinary code that gets its memory here, as DOIR's is (`[M-Heap]`).
+Growing acts only on Mizu's own state, so it is not an event (`[MZ-Event]`) and not a synchronizing operation: it does not let another thread run first (`[MZ-Thread]`) and a recording does not record it (`[MZ-Record]`).
+The region bounds what an allocator is given, not what a program may touch: an access outside it but inside memory is no trap (`[MZ-Bounds]`).
+
+```lean
+def Shared.grow (s : Shared) (bytes : Nat) (limits : Limits) : Shared × BitVec 64 :=
+  let newEnd := s.memoryEnd + bytes
+  if newEnd > memoryBase + limits.growCapacity || newEnd > limits.stacksBottom then (s, growRefused)
+  else ({ s with memoryEnd := s.memoryEnd + bytes }, BitVec.ofNat 64 s.memoryEnd)
+```
+
 ### **[MZ-Host] Calling a prototype**
 
 on argument words.
-The heap's functions run on Mizu's memory; any other prototype asks the host and records the event.
+`mizu.memory.grow` grows the program's memory (`[MZ-Grow]`); any other prototype asks the host and records the event.
 A call the host unwinds traps `foreignUnwind` and records nothing (`[MZ-Unwind]`).
 
 ```lean
 def Shared.callPrototype (s : Shared) (host : Host) (p : Prototype) (words : List (BitVec 64)) (limits : Limits) :
     Except Stop (Shared × Option (BitVec 64)) := do
-  let address (n : Nat) : Option (BitVec 64) := some (BitVec.ofNat 64 n)
-  match p.name, words.map (·.toNat) with
-  | "std.os.heap.allocate", [bits, alignment] =>
-    let (s, block) := s.heapAllocate bits alignment limits
-    pure (s, address block)
-  | "std.os.heap.free", [block] => pure (← (s.recordFree block).heapFree block, none)
-  | "std.os.heap.reallocate", [block, bits, alignment] =>
-    let s := s.recordFree block
-    if block == 0 then
-      let (s, fresh) := s.heapAllocate bits alignment limits
-      return (s, address fresh)
-    let some oldBytes := s.heapBlocks.lookup block
-      | throw (.undefined "reallocating a pointer that is not the start of a live heap block")
-    -- A refused allocation leaves the state as it was, so `grown` serves both cases.
-    let (grown, fresh) := s.heapAllocate bits alignment limits
-    if fresh == 0 then return (grown, address 0)
-    let copied := grown.copy fresh block (min oldBytes ((bits + 7) / 8))
-    pure (← copied.heapFree block, address fresh)
+  match p.name, words with
+  | "mizu.memory.grow", [bytes] =>
+    let (s, oldEnd) := s.grow bytes.toNat limits
+    pure (s, some oldEnd)
   | name, _ =>
     let some answer := host name words
       | throw (.fault s!"nothing is bound to prototype `{name}`")
@@ -5108,7 +5113,7 @@ A thread ends with `halt`, its result in `a0`; when the main thread, number 0, e
 `wake d a b` wakes up to `b` of the threads sleeping on `a`, those that slept first first, and gives how many it woke.
 
 Threads run one at a time.
-A thread runs until it forks, joins, waits, wakes or ends, or reaches an instruction that lets another thread run first (`Opcode.yieldsFirst`); then the schedule picks the next thread among the ready ones.
+A thread runs until it forks, joins, waits, wakes or ends, or reaches an instruction that lets another thread run first (`Opcode.yieldsFirst`), except a call of one of Mizu's own bindings (`[MZ-Grow]`); then the schedule picks the next thread among the ready ones.
 These are the points where DOIR's reference semantics switches threads, in the same order, so under the same schedule the two interleave the same way (`[OS-Thread]`).
 A recording run records the thread operations as `[MZ-Record]` says.
 Each loop of the scheduler (`Scheduler.step`) is one step of the `fuel`.
@@ -5174,7 +5179,7 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
   | some (.data _) => stop (.fault s!"slot {t.programCounter} holds data, not an instruction")
   | some (.instruction i) =>
   let prototype : Option Prototype := if i.opcode == .host then p.prototypes[i.immediate.toNat]? else none
-  let yields := i.opcode.yieldsFirst && !(prototype.map (·.isHeap)).getD false
+  let yields := i.opcode.yieldsFirst && !(prototype.map (·.isMizuBinding)).getD false
   if yields && !t.yielded then (shared, { t with yielded := true }, .yield)
   else
   let t := { t with yielded := false }
@@ -5281,6 +5286,10 @@ theorem SlotProgram.runRecording_isConsistent (p : SlotProgram) (entry : Nat) (r
 
 Small threaded slot programs, run under several schedules: each recording is consistent, as `[MZ-Sound]` proves, and the model finds a race exactly in the program that has one.
 
+#### Growing memory
+
+`mizu.memory.grow` gives the old end of the region, refuses past `Limits.growCapacity` or the stacks, leaving the region as it was, records no event, and does not let another thread run first (`[MZ-Grow]`).
+
 ### Virtual code
 
 ### **[MZ-Virtual] Virtual code**
@@ -5323,7 +5332,7 @@ structure VirtualProgram where
 ### **[MZ-VirtualStep] One step of virtual code.**
 
 A call of a definition pushes a frame; `ret` pops it, restores the stack pointer to what it was at the call, and gives the caller the result; the thread ends when its first call returns.
-A call of a prototype is the host's, after letting another thread run unless it is the heap's, as `host` does.
+A call of a prototype is the host's, after letting another thread run unless it is one of Mizu's own bindings, as `host` does.
 
 ```lean
 def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Nat)) (host : Host) (limits : Limits)
@@ -5353,7 +5362,7 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
       Shared × VirtualThread × Pause VirtualThread :=
     match p.functions[f]? with
     | some (.prototype q) =>
-      if !q.isHeap && !t.yielded then (shared, { t with yielded := true }, .yield)
+      if !q.isMizuBinding && !t.yielded then (shared, { t with yielded := true }, .yield)
       else
       let t := { t with yielded := false }
       match shared.callPrototype host q arguments limits with
@@ -5665,6 +5674,32 @@ def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
     let t ← c.typeOf d
     if isAggregate t then c.copy t (virtual d) (virtual s)
     else emitMizu { opcode := .add, modifier := wordModifier, d := virtual d, a := virtual s }
+```
+
+### The heap on Mizu
+
+### **[M-Heap] The heap on Mizu.**
+
+Mizu has no heap of its own (`[MZ-Grow]`), so DOIR's Mizu backend links the reference heap (`[OS-Heap]`) into every Mizu program that declares one of its functions: `std.os.heap.allocate`, `free` and `reallocate` become Mizu virtual code, and the program gains Mizu's `mizu.memory.grow` and the heap's own functions after the module's.
+The heap keeps its state in five words past the module's statics, where the graph semantics' memory would put its first stack block, which Mizu's memory keeps elsewhere.
+
+- It refuses exactly when the reference heap does: when the bytes of the live blocks, counting the old block of a `reallocate`, would pass `heapCapacity`.
+  A target may refuse elsewhere too; this heap also refuses when the region cannot grow or an address would overflow, which no worked program reaches.
+- A block is the next multiple of its alignment past a word holding its size in bytes, at the end of what the heap has used, which it grows the region past with `mizu.memory.grow` when it must.
+  Freeing the last live block starts the region over, so a program that frees everything it allocates never runs out of the region.
+- Freeing, or reallocating, what the heap did not give is undefined (`[OS-Heap]`), and this heap does not detect it.
+- Neither the heap's code nor `mizu.memory.grow` lets another thread run first, so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
+  That is also what makes the heap safe with threads on Lean Mizu, which switches threads only there; an engine that runs threads in parallel must run a heap call as one step, as if under a lock.
+- Its accesses to its state are plain accesses of the thread that calls it, so a recording (`[MZ-Record]`) of two threads using the heap shows them racing on its state, a race the reference heap does not have.
+
+A prototype of the heap with other arguments stays the host's, as the reference semantics leaves it.
+
+```lean
+def heapLibrary (state : Nat) (functions : HeapFunctions) : List _root_.Mizu.VirtualEntry :=
+  [.prototype { name := "mizu.memory.grow", parameters := 1, returns := true },
+   .definition (heapAllocateFunction state functions),
+   .definition (heapFreeFunction state),
+   .definition (heapReallocateFunction functions)]
 ```
 
 ### Running machine code

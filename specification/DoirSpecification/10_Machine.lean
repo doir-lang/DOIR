@@ -503,20 +503,217 @@ def layoutStatics (m : Module) : Check (Array Nat × Array Nat × List (Nat × U
     | _ => []
   pure (functionAddresses, globalAddresses, image)
 
-/-- The Mizu virtual program of a machine program (`[M-Lower]`). -/
+/-! ## The heap on Mizu -/
+
+/-- The words of the heap's state, at their offsets from where it is: where the next block may start, the end of the region it has grown, the bytes its live blocks hold, where the region starts, and how many blocks are live. -/
+def heapNextOffset : Int := 0
+def heapEndOffset : Int := 8
+def heapInUseOffset : Int := 16
+def heapStartOffset : Int := 24
+def heapLiveOffset : Int := 32
+
+/-- Where the heap's functions are in a Mizu program whose module has `first` functions: Mizu's `mizu.memory.grow` (`[MZ-Grow]`), then allocate, free and reallocate. -/
+structure HeapFunctions where
+  grow : Nat
+  allocate : Nat
+  free : Nat
+  reallocate : Nat
+
+def HeapFunctions.after (first : Nat) : HeapFunctions :=
+  { grow := first, allocate := first + 1, free := first + 2, reallocate := first + 3 }
+
+/-- Which of the heap's functions a prototype is, when it has the name and the parameters the reference heap answers (`[OS-Heap]`): integers for sizes and alignments, a pointer for a block. -/
+def HeapFunctions.of? (functions : HeapFunctions) (name : String) (parameters : List Ty) : Option Nat :=
+  let integer : Ty → Bool := fun | .int .. => true | _ => false
+  match name, parameters with
+  | "std.os.heap.allocate", [bits, alignment] => if integer bits && integer alignment then some functions.allocate else none
+  | "std.os.heap.free", [.ptr] => some functions.free
+  | "std.os.heap.reallocate", [.ptr, bits, alignment] =>
+    if integer bits && integer alignment then some functions.reallocate else none
+  | _, _ => none
+
+/-- An instruction on words. -/
+private def onWords (opcode : _root_.Mizu.Opcode) (d a b : MizuRegister) (c : MizuRegister := _root_.Mizu.zero) :
+    _root_.Mizu.Virtual :=
+  .instruction { opcode, modifier := wordModifier, d, a, b, c }
+
+private def constant (d : MizuRegister) (value : Int) : _root_.Mizu.Virtual :=
+  .instruction { opcode := .loadImmediate, d, immediate := value }
+
+private def loadAt (s : _root_.Mizu.Scalar) (d address : MizuRegister) (offset : Int := 0) : _root_.Mizu.Virtual :=
+  .instruction { opcode := .load, modifier := .scalar s, d, a := address, immediate := offset }
+
+private def storeAt (s : _root_.Mizu.Scalar) (address value : MizuRegister) (offset : Int := 0) : _root_.Mizu.Virtual :=
+  .instruction { opcode := .store, modifier := .scalar s, a := address, b := value, immediate := offset }
+
+private def jumpTo (label : Nat) : _root_.Mizu.Virtual := .instruction { opcode := .jump, immediate := label }
+
+private def jumpWhen (condition : MizuRegister) (label : Nat) : _root_.Mizu.Virtual :=
+  .instruction { opcode := .jumpIf, a := condition, immediate := label }
+
+private def jumpUnless (condition : MizuRegister) (label : Nat) : _root_.Mizu.Virtual :=
+  .instruction { opcode := .jumpIfNot, a := condition, immediate := label }
+
+private def byte : _root_.Mizu.Scalar := .integer 8 false
+
+/-- `std.os.heap.allocate(bits, alignment)`, its state at `state`. -/
+def heapAllocateFunction (state : Nat) (functions : HeapFunctions) : _root_.Mizu.VirtualFunction :=
+  let (bits, alignmentBits, stateAt, one, three, seven, eight, capacity, refusedWord) := (1, 2, 3, 4, 5, 6, 7, 8, 9)
+  let (bytes, leftoverBits, inUse, room, tooMany, alignment, alignmentZero, regionEnd, started) := (10, 11, 12, 13, 14, 15, 16, 17, 18)
+  let (regionStart, refused, next, address, overflowed, size, empty, newNext, fits, needed, grown, live) :=
+    (19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30)
+  let (ready, place, refuse) := (0, 1, 2)
+  { parameters := [bits, alignmentBits],
+    code := #[
+      constant stateAt state, constant one 1, constant three 3, constant seven 7, constant eight 8,
+      constant capacity (Doir.heapCapacity : Int), constant refusedWord (-1),
+      -- The block's bytes: the bits rounded up to whole bytes, without overflow.
+      onWords .shiftRight bytes bits three, onWords .and leftoverBits bits seven, onWords .notEqual leftoverBits leftoverBits _root_.Mizu.zero,
+      onWords .add bytes bytes leftoverBits,
+      -- Refuse what would make the live blocks hold more than the reference heap's capacity.
+      loadAt .word inUse stateAt heapInUseOffset, onWords .subtract room capacity inUse,
+      onWords .less tooMany room bytes, jumpWhen tooMany refuse,
+      -- The alignment in bytes, at least one.
+      onWords .shiftRight alignment alignmentBits three, onWords .equal alignmentZero alignment _root_.Mizu.zero,
+      .instruction { opcode := .select, d := alignment, a := one, b := alignment, c := alignmentZero },
+      -- The first call finds where the region ends, which is where the heap starts.
+      loadAt .word regionEnd stateAt heapEndOffset, onWords .notEqual started regionEnd _root_.Mizu.zero,
+      jumpWhen started ready,
+      .call functions.grow [_root_.Mizu.zero] (some regionStart),
+      onWords .equal refused regionStart refusedWord, jumpWhen refused refuse,
+      storeAt .word stateAt regionStart heapNextOffset, storeAt .word stateAt regionStart heapEndOffset,
+      storeAt .word stateAt regionStart heapStartOffset, onWords .add regionEnd regionStart _root_.Mizu.zero,
+      .label ready,
+      -- The block starts at the first multiple of the alignment past a word for its size; any overflow refuses.
+      loadAt .word next stateAt heapNextOffset,
+      onWords .add address next eight overflowed, jumpWhen overflowed refuse,
+      onWords .add address address alignment overflowed, jumpWhen overflowed refuse,
+      onWords .subtract address address one, onWords .divide address address alignment,
+      onWords .multiply address address alignment,
+      onWords .equal empty bytes _root_.Mizu.zero,
+      .instruction { opcode := .select, d := size, a := one, b := bytes, c := empty },
+      onWords .add newNext address size overflowed, jumpWhen overflowed refuse,
+      -- Grow the region when the block passes its end.
+      onWords .lessEqual fits newNext regionEnd, jumpWhen fits place,
+      onWords .subtract needed newNext regionEnd,
+      .call functions.grow [needed] (some grown),
+      onWords .equal refused grown refusedWord, jumpWhen refused refuse,
+      storeAt .word stateAt newNext heapEndOffset,
+      .label place,
+      storeAt .word stateAt newNext heapNextOffset, storeAt .word address bytes (-8),
+      onWords .add inUse inUse bytes, storeAt .word stateAt inUse heapInUseOffset,
+      loadAt .word live stateAt heapLiveOffset, onWords .add live live one, storeAt .word stateAt live heapLiveOffset,
+      .ret (some address),
+      .label refuse,
+      .ret (some _root_.Mizu.zero)] }
+
+/-- `std.os.heap.free(block)`, its state at `state`. -/
+def heapFreeFunction (state : Nat) : _root_.Mizu.VirtualFunction :=
+  let (block, isNull, stateAt, one, size, inUse, live, someLive, regionStart) := (1, 2, 3, 4, 5, 6, 7, 8, 9)
+  let done := 0
+  { parameters := [block],
+    code := #[
+      onWords .equal isNull block _root_.Mizu.zero, jumpWhen isNull done,
+      constant stateAt state, constant one 1,
+      loadAt .word size block (-8),
+      loadAt .word inUse stateAt heapInUseOffset, onWords .subtract inUse inUse size,
+      storeAt .word stateAt inUse heapInUseOffset,
+      -- With no block left live, the region is reused from its start.
+      loadAt .word live stateAt heapLiveOffset, onWords .subtract live live one,
+      storeAt .word stateAt live heapLiveOffset,
+      onWords .notEqual someLive live _root_.Mizu.zero, jumpWhen someLive done,
+      loadAt .word regionStart stateAt heapStartOffset, storeAt .word stateAt regionStart heapNextOffset,
+      .label done,
+      .ret none] }
+
+/-- `std.os.heap.reallocate(block, bits, alignment)`. -/
+def heapReallocateFunction (functions : HeapFunctions) : _root_.Mizu.VirtualFunction :=
+  let (block, bits, alignmentBits, isNull, oldBytes, fresh, refused, newBytes, smaller, count) :=
+    (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+  let (copied, one, eight, afterWord, wordFits, source, destination, value, more) := (11, 12, 13, 14, 15, 16, 17, 18, 19)
+  let (existing, words, bytes, done, give) := (0, 1, 2, 3, 4)
+  { parameters := [block, bits, alignmentBits],
+    code := #[
+      onWords .equal isNull block _root_.Mizu.zero, jumpUnless isNull existing,
+      .tailCall functions.allocate [bits, alignmentBits],
+      .label existing,
+      loadAt .word oldBytes block (-8),
+      -- The old block stays live while the new one is allocated, as the reference heap counts it.
+      .call functions.allocate [bits, alignmentBits] (some fresh),
+      onWords .equal refused fresh _root_.Mizu.zero, jumpWhen refused give,
+      loadAt .word newBytes fresh (-8),
+      onWords .less smaller newBytes oldBytes,
+      .instruction { opcode := .select, d := count, a := newBytes, b := oldBytes, c := smaller },
+      -- Copy a word at a time while a whole word is left, then a byte at a time.
+      constant copied 0, constant one 1, constant eight 8,
+      .label words,
+      onWords .add afterWord copied eight, onWords .lessEqual wordFits afterWord count, jumpUnless wordFits bytes,
+      onWords .add source block copied, onWords .add destination fresh copied,
+      loadAt .word value source, storeAt .word destination value,
+      onWords .add copied afterWord _root_.Mizu.zero, jumpTo words,
+      .label bytes,
+      onWords .less more copied count, jumpUnless more done,
+      onWords .add source block copied, onWords .add destination fresh copied,
+      loadAt byte value source, storeAt byte destination value,
+      onWords .add copied copied one, jumpTo bytes,
+      .label done,
+      .call functions.free [block] none,
+      .label give,
+      .ret (some fresh)] }
+
+/-- **[M-Heap] The heap on Mizu.**
+Mizu has no heap of its own (`[MZ-Grow]`), so DOIR's Mizu backend links the reference heap (`[OS-Heap]`) into every Mizu program that declares one of its functions: `std.os.heap.allocate`, `free` and `reallocate` become Mizu virtual code, and the program gains Mizu's `mizu.memory.grow` and the heap's own functions after the module's.
+The heap keeps its state in five words past the module's statics, where the graph semantics' memory would put its first stack block, which Mizu's memory keeps elsewhere.
+
+- It refuses exactly when the reference heap does: when the bytes of the live blocks, counting the old block of a `reallocate`, would pass `heapCapacity`.
+  A target may refuse elsewhere too; this heap also refuses when the region cannot grow or an address would overflow, which no worked program reaches.
+- A block is the next multiple of its alignment past a word holding its size in bytes, at the end of what the heap has used, which it grows the region past with `mizu.memory.grow` when it must.
+  Freeing the last live block starts the region over, so a program that frees everything it allocates never runs out of the region.
+- Freeing, or reallocating, what the heap did not give is undefined (`[OS-Heap]`), and this heap does not detect it.
+- Neither the heap's code nor `mizu.memory.grow` lets another thread run first, so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
+  That is also what makes the heap safe with threads on Lean Mizu, which switches threads only there; an engine that runs threads in parallel must run a heap call as one step, as if under a lock.
+- Its accesses to its state are plain accesses of the thread that calls it, so a recording (`[MZ-Record]`) of two threads using the heap shows them racing on its state, a race the reference heap does not have.
+
+A prototype of the heap with other arguments stays the host's, as the reference semantics leaves it. -/
+def heapLibrary (state : Nat) (functions : HeapFunctions) : List _root_.Mizu.VirtualEntry :=
+  [.prototype { name := "mizu.memory.grow", parameters := 1, returns := true },
+   .definition (heapAllocateFunction state functions),
+   .definition (heapFreeFunction state),
+   .definition (heapReallocateFunction functions)]
+
+/-- Where the heap's state goes: past the module's statics, a multiple of 16. -/
+def heapState (m : Module) : Check Nat := do
+  match initialMemory m with
+  | .ok memory => pure (alignUp memory.nextAddress 16)
+  | .error o => fail "M-Lower" s!"the statics do not lay out: {o.render}"
+
+/-- The Mizu virtual program of a machine program (`[M-Lower]`), with the heap linked in when the module declares one of its functions (`[M-Heap]`). -/
 def lower (p : MProgram) : Check _root_.Mizu.VirtualProgram := do
   let m := p.module
   let (functionAddresses, globalAddresses, image) ← layoutStatics m
+  let state ← heapState m
+  let heap := HeapFunctions.after p.code.size
   let mut functions : Array _root_.Mizu.VirtualEntry := #[]
+  let mut usesHeap := false
   for (machineFunction?, f) in p.code.toList.zipIdx do
     let some signature := m.function? f | fail "M-Lower" s!"there is no function {f}"
     match machineFunction? with
     | some machineFunction =>
       functions := functions.push (.definition (← (lowerFunction m functionAddresses globalAddresses signature machineFunction).inFunc f))
     | none =>
-      functions := functions.push (.prototype
-        { name := signature.name, parameters := signature.params.length, returns := signature.result != .void })
-  pure { functions, addresses := functionAddresses, image }
+      let parameters := signature.params.length
+      match heap.of? signature.name signature.params with
+      | some target =>
+        usesHeap := true
+        let arguments := (List.range parameters).map (· + 1)
+        functions := functions.push (.definition { parameters := arguments, code := #[.tailCall target arguments] })
+      | none =>
+        functions := functions.push (.prototype
+          { name := signature.name, parameters, returns := signature.result != .void })
+  if !usesHeap then return { functions, addresses := functionAddresses, image }
+  -- The heap's functions have addresses no function or static of the module has: one byte each past its state.
+  let heapAddresses := (List.range 4).toArray.map fun k => state + 40 + k
+  pure { functions := functions ++ (heapLibrary state heap).toArray, addresses := functionAddresses ++ heapAddresses, image }
 
 /-! ## Running machine code -/
 
