@@ -2261,6 +2261,14 @@ inductive Trap where
   | unreachable
   /-- A float-to-integer conversion of NaN, an infinity, or an out-of-range value. -/
   | invalidConversion
+  /-- A memory access outside the memory the program may reach. -/
+  | outOfBounds
+  /-- A computed jump or indirect call to an address that is no legal code target. -/
+  | invalidCodeAddress
+  /-- A call or stack allocation needed more stack than the target gives a thread. -/
+  | stackOverflow
+  /-- An unwind reached code that does not handle it, such as one thrown by a host call. -/
+  | foreignUnwind
   deriving DecidableEq, Repr, Inhabited
 ```
 
@@ -4515,7 +4523,7 @@ Both use one meaning for each instruction (`execute`) and one scheduler (`runSch
 
 Undefined behaviour is the source language's to define.
 Mizu does not detect it: an access through a dangling pointer reads whatever the flat memory holds.
-Mizu reports undefined behaviour only from the heap's own checks, an indirect call through an address that is no function's, and misused threads.
+Mizu reports undefined behaviour only from the heap's own checks and misused threads; a jump or call to an address that is no legal code target traps (`invalidCodeAddress`).
 
 ### Registers of slot code
 
@@ -4761,9 +4769,29 @@ structure SlotProgram where
   deriving Inhabited
 ```
 
+### **[MZ-CodeTarget] The legal targets of indirect control.**
+
+Slot `slot` is one when it is slot 0, the `halt` the main function returns to; a function's first slot (`entries`); or a return point (`SlotProgram.isReturnPoint`).
+A `fork` starts its thread at its immediate, which `[MZ-Valid]` checks, so a thread's start is no target of its own.
+
+```lean
+def SlotProgram.isCodeTarget (p : SlotProgram) (slot : Nat) : Bool :=
+  slot == 0 || p.entries.any (·.2 == slot) || p.isReturnPoint slot
+```
+
+### **[MZ-CodeTargets] The code-target bitmap**
+
+: bit `slot` says whether slot `slot` is a legal target of indirect control (`[MZ-CodeTarget]`).
+It is computed once from the code, as a production loader builds it when it loads a program; `SlotProgram.slotAt` asks the same question of one slot at a time (`SlotProgram.codeTargets_getElem?`).
+
+```lean
+def SlotProgram.codeTargets (p : SlotProgram) : Array Bool :=
+  (Array.range p.code.size).map p.isCodeTarget
+```
+
 ### **[MZ-Step] One step of slot code.**
 
-`jump d i` continues at slot `i`, writing the return address of the next slot to `d`; `jump_if a i` and `jump_if_not a i` jump when `a` is, or is not, 1; `jump_register d a` jumps to the code address in `a`, a return address or a function's address, writing the return address to `d`.
+`jump d i` continues at slot `i`, writing the return address of the next slot to `d`; `jump_if a i` and `jump_if_not a i` jump when `a` is, or is not, 1; `jump_register d a` jumps to the code address in `a`, a return address or a function's address, writing the return address to `d`, and traps `invalidCodeAddress` at any other address (`SlotProgram.slotAt`).
 `host i` calls prototype `i` on the argument registers and puts its result in `a0`; `halt` ends the thread with `a0`; `trap` stops with its trap.
 
 ```lean
