@@ -4503,6 +4503,58 @@ def Modifier.valid : Modifier → Bool
   | .alignment bytes => 2 ^ Nat.log2 bytes == bytes && Nat.log2 bytes < 2 ^ 16
 ```
 
+### **[MZ-VectorReserved] Modifier codes from `2 ^ 23` to `2 ^ 24` are kept for vector shapes.**
+
+A modifier code's kind is its byte above the low 16 bits (`Modifier.code`).
+Kinds 0 to 5 are in use; kinds 128 to 255, the codes this names, are kept for vector shapes, SIMD as groups of registers: a lane type, a scalar's code, and a lane count.
+Their layout is fixed by the module format version that brings them in (`[MZ-Module]`).
+Until then no modifier has such a code (`Modifier.code_lt_vectorReserved` in `Proofs/Encoding`), and a module holding one is rejected with its own error, never read as another modifier.
+
+```lean
+def Modifier.isVectorReserved (code : Nat) : Bool :=
+  2 ^ 23 ≤ code && code < 2 ^ 24
+```
+
+### Modules
+
+**[MZ-Module] A module is slot code as a file.**
+It is a magic, the bytes `MIZU`, then the module format version as 4 little-endian bytes, then four tables, each its length in 4 bytes followed by its items:
+
+- the code, 16 bytes a slot (`[MZ-Slot]`), the data slot of a `load_immediate` right after it, with its 8 high bytes zero;
+- the prototypes `host` names by index (`[MZ-Host]` in `03_Machine`), each a name as a length in 4 bytes and UTF-8, its parameter count in 4 bytes, and 1 if it returns a value or 0 if not;
+- the entries, each a function's address in 8 bytes and its first slot in 4;
+- the image, the initial contents of memory, each an address in 8 bytes and its byte.
+
+These are the parts of a slot program (`[MZ-Program]` in `03_Machine`), so a module is what a loader needs to run one.
+Decoding takes no byte on trust: a wrong magic, a version this Mizu does not read, an opcode or modifier code with no meaning, a reserved vector code (`[MZ-VectorReserved]`), a table that runs past the end and bytes after the last table are each an error, never a misread.
+Encoding then decoding gives the module back (`[MZ-ModuleRoundTrip]` in `Proofs/Encoding`).
+
+### **[MZ-Freeze] Opcode codes are frozen per module format version.**
+
+`frozenOpcodes v` lists the opcodes of format version `v` in code order, written out a second time so that changing `Opcode.all` alone fails `lake build`.
+A module records its version, so changing an opcode's code, adding an opcode or removing one means adding a version here with its list and making it `moduleFormatVersion`; a decoder then never reads one version's codes as another's.
+The freeze is of the codes, not the mnemonics (`[MZ-Mnemonic]`), which are text and may be renamed without a new version.
+
+```lean
+def frozenOpcodes : Nat → Option (List Opcode)
+  | 1 => some
+    [.loadImmediate, .addImmediate, .select,
+     .add, .subtract, .multiply, .divide, .remainder, .and, .or, .xor, .not, .shiftLeft,
+     .shiftRight, .rotateLeft, .rotateRight, .equal, .notEqual, .less, .lessEqual, .extend,
+     .floatAdd, .floatSubtract, .floatMultiply, .floatDivide, .floatNegate, .floatSquareRoot,
+     .floatEqual, .floatNotEqual, .floatLess, .floatLessEqual, .floatToInteger, .integerToFloat,
+     .floatConvert,
+     .load, .store, .loadVolatile, .storeVolatile, .copy, .fence,
+     .stackAllocate, .stackPush, .stackPop, .readStackPointer, .setStackPointer,
+     .jump, .jumpIf, .jumpIfNot, .jumpRegister,
+     .trap, .halt, .host,
+     .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
+     .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
+     .atomicFloatAdd, .atomicFloatSubtract,
+     .fork, .join, .wait, .wake]
+  | _ => none
+```
+
 ## The Machine
 
 Mizu has nothing above the hardware level:
