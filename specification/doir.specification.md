@@ -5733,7 +5733,20 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 
 **[MZ-Refine] Mizu refines the graph.**
 For every accepted worked program, its slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
+The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`).
+
+### **[MZ-RefineChain] The lockstep's links compose.**
+
+Slot code that ends exactly as virtual code does (`identicalRuns`, which is equality by `identicalRuns_iff`) refines the graph exactly when the virtual code does.
+So when the lockstep finds the slot code identical to the virtual code and refining the graph, the virtual code, which is the machine tier (`[M-Lower]`), refines the graph too, and conversely a virtual run that refines the graph makes every identical slot run refine it.
+Threaded runs compose the same way (`refinesThreaded_identical`), and a chain through a run that returned or trapped, or through runs none of which ran out of fuel, composes by `[Refine-Order]`.
+
+```lean
+theorem refineChain (slots virtual graph : Outcome × List Event) (same : identicalRuns slots virtual = true) :
+    refines slots graph = refines virtual graph := by
+  rw [(identicalRuns_iff _ _).1 same]
+```
 
 ### The end goal
 
@@ -6188,3 +6201,38 @@ def checkCfg (b : Body) : Option Diagnostic := Id.run do
   "blocks": [ { "stmts": [["borrow", 1, "shared", [1]], ["use", 1], ["move", [1]]],
                 "succ": [] } ] }
 ```
+
+## Refinement Composes
+
+`refines` (`[Refine]`) is how every engine is checked against the semantics, and the Mizu lockstep (`[MZ-Refine]`) chains it: graph, machine tier, virtual code, slot code.
+This file proves what that chaining relies on: refinement is reflexive and, among runs that did not run out of fuel, transitive (`[Refine-Order]`), and `identicalRuns` is equality, so a run identical to one that refines the semantics refines it too (`[MZ-RefineChain]`).
+
+It is not transitive in general, and the counterexamples below say why: a run that ran out of fuel tells only what it did so far, so a chain through one loses what the next link needs.
+
+### Event sequences
+
+### The cases of `refines`
+
+### Order
+
+### **[Refine-Order] Refinement is reflexive except on stuck runs, and composes along chains no run of which ran out of fuel.**
+
+Every run refines itself, unless it is stuck: nothing refines a stuck run (`refines_stuck`), which is an ill-formed program rather than a meaning.
+A chain of refinements composes when no run in it ran out of fuel (`refines_trans`), and, whatever the other two runs, when the middle run returned or trapped (`refines_trans_through_final`).
+Neither weakening can be dropped: a run that ran out of fuel says only what it did so far, so a chain through one is not a refinement in general (the `#guard`s below give one counterexample for each position).
+
+```lean
+theorem refines_refl (x : Outcome × List Event) (notStuck : ∀ r, x.1 ≠ .stuck r) : refines x x = true := by
+  obtain ⟨o, es⟩ := x
+  cases o with
+  | undefined r => rw [refines_undefined]; exact isPrefix_of_eventsAgree (eventsAgree_refl es)
+  | outOfFuel => simp [refines_outOfFuel, isPrefix_of_eventsAgree (eventsAgree_refl es)]
+  | stuck r => exact absurd rfl (notStuck r)
+  | deadlocked => exact (refines_deadlocked _ _ _).2 (Or.inl ⟨rfl, eventsAgree_refl es⟩)
+  | returned v => exact (refines_returned _ _ _ _).2 ⟨eventsAgree_refl es, v, rfl, optionAgrees_refl v⟩
+  | trapped t => exact (refines_trapped _ _ _ _).2 ⟨eventsAgree_refl es, rfl⟩
+```
+
+### Identical runs
+
+### Threaded runs

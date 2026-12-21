@@ -1364,6 +1364,49 @@ def eventsAgree (xs ys : List Event) : Bool :=
 
 def isPrefix (pre xs : List Event) : Bool := eventsAgree pre (xs.take pre.length)
 
+/-- Whether two values are the same value, bit for bit: unlike `valueAgrees`, NaN payloads and pointers' blocks and offsets must match too.
+It is the test derived `==` makes, written by structural recursion: derived `==` on a nested inductive such as `Value` is opaque, so no theorem can use it, while this one is proved to be equality (`[MZ-RefineChain]`). -/
+def Value.identical : Value → Value → Bool
+  | .int w a, .int w' b => w == w' && a.toNat == b.toNat
+  | .float f a, .float f' b => f == f' && a.toNat == b.toNat
+  | .ptr p, .ptr q => p == q
+  | .agg xs, .agg ys => fieldsIdentical xs ys
+  | .state, .state => true
+  | _, _ => false
+where
+  fieldsIdentical : List Value → List Value → Bool
+    | [], [] => true
+    | x :: xs, y :: ys => Value.identical x y && fieldsIdentical xs ys
+    | _, _ => false
+
+/-- Whether two optional values are both absent or both present and identical. -/
+def Value.identicalOption : Option Value → Option Value → Bool
+  | none, none => true
+  | some x, some y => x.identical y
+  | _, _ => false
+
+/-- Whether two events are the same event, bit for bit. -/
+def Event.identical : Event → Event → Bool
+  | .extern n a r, .extern n' a' r' =>
+    n == n' && Value.identical.fieldsIdentical a a' && Value.identicalOption r r'
+  | .volatileLoad a v, .volatileLoad a' v' => a == a' && v.identical v'
+  | .volatileStore a v, .volatileStore a' v' => a == a' && v.identical v'
+  | _, _ => false
+
+/-- Whether two outcomes are the same outcome, bit for bit. -/
+def Outcome.identical : Outcome → Outcome → Bool
+  | .returned v, .returned w => Value.identicalOption v w
+  | .trapped t, .trapped t' => t == t'
+  | .undefined r, .undefined r' => r == r'
+  | .stuck r, .stuck r' => r == r'
+  | .outOfFuel, .outOfFuel => true
+  | .deadlocked, .deadlocked => true
+  | _, _ => false
+
+/-- Whether two runs end exactly alike: identical outcomes and identical event sequences. -/
+def identicalRuns (x y : Outcome × List Event) : Bool :=
+  x.1.identical y.1 && x.2.length == y.2.length && (x.2.zip y.2).all fun (e, e') => e.identical e'
+
 /-- **[Refine] An engine refines the semantics.**
 
 An execution engine's run `impl` refines the specification's run `specification` of the same program on the same inputs when:

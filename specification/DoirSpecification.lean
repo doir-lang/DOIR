@@ -19,3 +19,4 @@ import DoirSpecification.«12_Codec»
 import DoirSpecification.Proofs.Codec
 import DoirSpecification.«13_Examples»
 import DoirSpecification.«14_Borrow»
+import DoirSpecification.Proofs.Refine

@@ -1,4 +1,5 @@
 import DoirSpecification.«10_Machine»
+import DoirSpecification.Proofs.Refine
 import MizuSpecification.«05_Valid»
 
 /-!
@@ -54,6 +55,7 @@ def run (program : Program) (f : FuncId) (arguments : List Value) (fuel : Nat :=
 
 **[MZ-Refine] Mizu refines the graph.**
 For every accepted worked program, its slot code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, the slot code of its `[M-Select]` machine code ends as its virtual code does (`[MZ-TargetRefines]`), with the same events, and so refines running the graph (`[Refine]`, with `[M-Refine]`).
+The lockstep checks two links, slot code identical to virtual code and slot code refining the graph, and `[MZ-RefineChain]` proves they give the third, virtual code refining the graph, so the chain graph → machine tier → virtual code → slot code composes.
 Threaded programs included: slot code pauses where virtual code and the graph semantics do (`[MZ-Thread]`). -/
 
 def lockstepCase (c : Programs.Case) : Option String :=
@@ -70,11 +72,26 @@ def lockstepCase (c : Programs.Case) : Option String :=
           let specification := Doir.run m f c.arguments (schedule := schedule)
           let virtual := runMachine machineProgram f c.arguments (schedule := schedule)
           let slots := run program f c.arguments (schedule := schedule)
-          if slots.1 != virtual.1 || slots.2 != virtual.2 then
+          if !identicalRuns (slots.1, slots.2.toList) (virtual.1, virtual.2.toList) then
             some s!"{c.tag}.{c.name}: slot code {slots.1.render}, virtual code {virtual.1.render}"
           else if refines (slots.1, slots.2.toList) (specification.1, specification.2.toList) then none
           else some s!"{c.tag}.{c.name}: Mizu {slots.1.render}, graph {specification.1.render}"
   | _, _ => none
+
+/-- **[MZ-RefineChain] The lockstep's links compose.**
+Slot code that ends exactly as virtual code does (`identicalRuns`, which is equality by `identicalRuns_iff`) refines the graph exactly when the virtual code does.
+So when the lockstep finds the slot code identical to the virtual code and refining the graph, the virtual code, which is the machine tier (`[M-Lower]`), refines the graph too, and conversely a virtual run that refines the graph makes every identical slot run refine it.
+Threaded runs compose the same way (`refinesThreaded_identical`), and a chain through a run that returned or trapped, or through runs none of which ran out of fuel, composes by `[Refine-Order]`. -/
+theorem refineChain (slots virtual graph : Outcome × List Event) (same : identicalRuns slots virtual = true) :
+    refines slots graph = refines virtual graph := by
+  rw [(identicalRuns_iff _ _).1 same]
+
+/-- `[MZ-RefineChain]`, as the lockstep uses it: its two checks on a schedule give the virtual code's refinement of the graph. -/
+theorem lockstepRefines {slots virtual graph : Outcome × List Event}
+    (checked : (identicalRuns slots virtual && refines slots graph) = true) :
+    refines virtual graph = true ∧ refines slots graph = true := by
+  simp only [Bool.and_eq_true] at checked
+  exact ⟨refineChain slots virtual graph checked.1 ▸ checked.2, checked.2⟩
 
 /-- Machine-tier programs run on Mizu's slot code with the outcome they state. -/
 def machineCase (c : Machine.Case) : Option String :=
