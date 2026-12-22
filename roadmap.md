@@ -150,6 +150,17 @@ flowchart TD
       - `[H-Fuel]`: a run that ends ends the same way with more fuel.
     - The lockstep requires slot code and virtual code to end identically only for programs with a defined meaning; for undefined ones, their stack layouts differ, and each is checked against the graph alone.
     - Known gaps: Mizu's heap state is accessed with plain accesses, so a recording of two threads using the heap shows a race the reference heap does not have; recordings are proved faithful only for uniform accesses (`[MZ-Faithful]`); type safety (progress and preservation) is next, after the `partial` definitions are made total.
+- **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
+  - Six target simplifications, none changing what a DOIR program means:
+    - a call with no result returns to an `add x0` of its own code;
+    - tail calls share the return's frame teardown and fetch in `callIndirect`'s order;
+    - slot code runs `load_immediate` through `execute`;
+    - one fork trampoline after slot 0 (`headSlots`) replaces a stub per fork site;
+    - prototypes are generated definitions (`[MZ-HostFunction]`), so a host call takes a frame, which `[Refine]` allows;
+    - an explicit `yield` instruction (module format version 2, 70 instructions) replaces the implicit yield before atomics, fences, `wait`, `wake` and host calls; DOIR's lowering emits it, so every program keeps its scheduling points.
+  - The proofs were then tightened by hand, file group by file group, without changing any statement another file uses.
+  - Moving virtual code's registers into slot memory was considered and rejected: it saves about 800 lines but needs a return-address table, operands saved at yields and a new answer path.
+  - Open: no corpus program depends on where threads switch around a host call, so the `yield` in a generated host function is untested.
 - **Budget pass (2026-12-21):** the specification is 8,062 Lean lines, not counting doc comments, with no change to what a program means.
   - The worked programs are files of `tests/programs` (`<Tag>.<case>.<accept|reject>.ir.doir`, or `.doir` for surface DOIR), each with its verdict in its leading `//` lines; `doir-reference --self-test` checks all 132, and the 16 hand-built graphs of `13_Examples`.
   - The executables moved to `tools/specification` (`doir-reference`, `emit-schema`, `render-specification`, `grammar-check`, `specification-gate`); run them from `specification/` as `lake -d ../tools/specification exe NAME`.
