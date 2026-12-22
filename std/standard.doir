@@ -6,16 +6,10 @@ integer_path : std.byte_pointer = "standard.integer.doir"
 
 export std : namespace = {
     // The larger of two values, the left one when neither is larger.
-    maximum := (T: deduced type, left: T, right: T) -> T = {
-        larger : T = std.if(left `std.is_less` right, { right }, { left })
-        larger
-    }
+    maximum := (T: deduced type, left: T, right: T) -> T => std.if(left `std.is_less` right, { right }, { left })
 
     // The smaller of two values, the left one when neither is smaller.
-    minimum := (T: deduced type, left: T, right: T) -> T = {
-        smaller : T = std.if(right `std.is_less` left, { right }, { left })
-        smaller
-    }
+    minimum := (T: deduced type, left: T, right: T) -> T => std.if(right `std.is_less` left, { right }, { left })
 
     // The value of `lowest` to `highest` nearest to `value`.
     clamp := (T: deduced type, value: T, lowest: T, highest: T) -> T => value |> maximum(lowest) |> minimum(highest)

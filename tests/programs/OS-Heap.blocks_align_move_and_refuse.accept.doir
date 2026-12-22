@@ -22,10 +22,7 @@ std : namespace = {
 }
 
 // `value` when `holds`, and otherwise 0.
-score := (holds: std.u1, value: word) -> word = {
-    given : word = std.if(holds, { value }, { zero })
-    given
-}
+score := (holds: std.u1, value: word) -> word => std.if(holds, { value }, { 0 })
 
 at := (allocation: std.byte_pointer, index: word) -> word_pointer = {
     cell : word_pointer = std.reinterpret_bits(std.pointers.offset(allocation, index `std.multiply` eight))

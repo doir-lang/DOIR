@@ -1,0 +1,25 @@
+// A body's last expression has the type the program already names for it (`[S-Block]`): `=>` and `= { … }` give it the return type, and a `std.if` gives its own type to both branches, however deep.
+// So neither a `std.if` nor a constant needs a name with a type of its own.
+// outcome: returned 1237:u64
+
+limit : std.u64 = 100
+
+ten := () -> std.u64 => 10
+
+larger := (T: deduced type, left: T, right: T) -> T => std.if(left `std.is_less` right, { right }, { left })
+
+// The inner `std.if` is the outer one's value, so it has the outer one's type.
+grade := (value: std.u64) -> std.u64 => std.if(value `std.is_less` (10 : std.u64), { 1 }, { std.if(value `std.is_less` limit, { 2 }, { 3 }) })
+
+// A function declared with `:`, as in DOIR IR, returns its last expression too.
+early : (value: std.u64) -> std.u64 = {
+    std.if(value `std.is_equal` limit, { compiler.return(value) })
+    7
+}
+
+main := () -> std.u64 = {
+    hundreds : std.u64 = std.if(larger(limit, ten()) `std.is_equal` limit, { 1000 }, { 0 })
+    grades := grade((5 : std.u64)) `std.multiply` limit `std.add` (grade((50 : std.u64)) `std.multiply` ten()) `std.add` grade(limit)
+    // 1000 + 100 + 20 + 3 + 7 + 100, and 7 more.
+    hundreds `std.add` grades `std.add` early(ten()) `std.add` early(limit) `std.add` early(ten())
+}

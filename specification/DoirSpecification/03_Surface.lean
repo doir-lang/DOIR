@@ -17,7 +17,7 @@ A surface program means what its translation means.
 | `tail f(x)` | `compiler.calls.tail(f, x)` (`[B-Tail]`) |
 | `(3 : T)` | `t : T = 3` (`[S-Literal]`) |
 | `{ …; e }` | a block whose last line is `compiler.block_result(e)` (`[S-Block]`) |
-| `(x: T) -> R => e`, `(x: T) -> R = { … }` | a function: form 8, ending `compiler.return(e)` |
+| `f := (x: T) -> R => e`, `f := (x: T) -> R = { …; e }`, `f : (x: T) -> R = { …; e }` | a function: form 8, ending `compiler.return(e)` |
 | `std.if(c, { … })` | `std.if(c, { … }, { compiler.block_result(nothing) })` |
 | `p : compiler.types.pointer(T)` | `t : type = compiler.types.pointer(T)` then `p : t` |
 | `s <"f":L:C>` | `compiler.meta.set_location("f", L, C)` before `s` (`[S-Location]`) |
@@ -296,9 +296,15 @@ def isTerminator : SExpr → Bool
   | .call _ f _ => ["compiler.return", "compiler.block_result", "compiler.unreachable", "compiler.halt"].contains (toString f)
   | _ => false
 
-/-- How a body ends: a block yields its last expression, a function returns it. -/
+/-- How a body ends: a block yields its last expression, a function returns it.
+Each has the type its value is bound to, which is `_` when nothing names it; a function that gives nothing has none. -/
 inductive Ending where
-  | block | function (void : Bool)
+  | block (type : TypeExpr := .deduce) | function (type : Option TypeExpr)
+
+/-- How the body bound to a name of type `t` ends: a function's when `t` is a signature. -/
+def Ending.of : TypeExpr → Ending
+  | .function _ result => .function (result.filter (!·.isMarker "void"))
+  | t => .block t
 
 mutual
 /-- **[S-Type]** A surface type as a DOIR IR type: a type call is hoisted to a `t : type = …` line before the line that uses it. -/
@@ -325,25 +331,25 @@ partial def lowerSig (ps : List SParam) (r : Option SType) : D (List Decl × Typ
     | none => pure ([], none)
   pure (ds ++ dr, .function out.toList re)
 
-partial def atoms (es : List SExpr) : D (List Decl × List Path) := do
+partial def atoms (es : List SExpr) (yields : TypeExpr := .deduce) : D (List Decl × List Path) := do
   let mut ds : List Decl := []
   let mut ps : Array Path := #[]
   for e in es do
-    let (d, p) ← atom e
+    let (d, p) ← atom yields e
     ds := ds ++ d
     ps := ps.push p
   pure (ds, ps.toList)
 
 /-- **[S-Hoist] Nested expressions are hoisted.**
 An argument that is not a name is bound to a temporary on the line before, and the temporary is passed (`[WF-Arg]`).
-A block passed as an argument is a quoted block; a function literal is a local function. -/
-partial def atom : SExpr → D (List Decl × Path)
+A block passed as an argument is a quoted block, whose value has type `yields` (`[S-Block]`); a function literal is a local function. -/
+partial def atom (yields : TypeExpr := .deduce) : SExpr → D (List Decl × Path)
   | .path p => pure ([], p)
   | .lit _ =>
     dfail "S-Literal" "a constant passed as an argument needs its type written: `(3 : std.u32)`"
   | .block ss => do
     let n ← temp
-    let body ← stmts ss .block
+    let body ← stmts ss (.block yields)
     pure ([line n (named "block") (.block body)], ⟨[n]⟩)
   | e => do
     let n ← temp
@@ -360,10 +366,11 @@ partial def lineFor (name : Name) (ty : TypeExpr) : SExpr → D (List Decl)
     let (dt, te) ← lowerType t
     pure (dt ++ (← lineFor name te e))
   | .call m f arguments => do
-    let arguments := if toString f == "std.if" && arguments.length == 2 then
+    let selects := toString f == "std.if"
+    let arguments := if selects && arguments.length == 2 then
         arguments ++ [.block [.expr (.call .none ⟨["compiler", "block_result"]⟩ [.path nothingPath])]]
       else arguments
-    let (ds, ps) ← atoms arguments
+    let (ds, ps) ← atoms arguments (if selects && !ty.isMarker "void" then ty else .deduce)
     let v : Syntax.Value := match m with
       | .none => .call f ps
       | .tail => .call ⟨["compiler", "calls", "tail"]⟩ (f :: ps)
@@ -373,19 +380,15 @@ partial def lineFor (name : Name) (ty : TypeExpr) : SExpr → D (List Decl)
   | .block ss => do
     if ty.isMarker "namespace" || ty.isMarker "type" then
       pure [line name ty (.block (← declarations ss (fields := ty.isMarker "type")))]
-    else pure [line name ty (.block (← stmts ss .block))]
+    else pure [line name ty (.block (← stmts ss (.of ty)))]
   | .function ps r body => do
     unless ty == .deduce do
       dfail "S-Function" s!"`{name}` is a function: its type is its signature, `{name} := (…) -> R => …`"
     let (ds, sig) ← lowerSig ps r
-    let void := match r with
-      | none => true
-      | some (.path p) => toString p == "void"
-      | _ => false
     let ss := match body with
       | .block ss => ss
       | e => [.expr e]
-    pure (ds ++ [line name sig (.block (← stmts ss (.function void)))])
+    pure (ds ++ [line name sig (.block (← stmts ss (.of sig)))])
   | .ftype ps r => do
     let (ds, sig) ← lowerSig ps r
     pure (ds ++ [line name (if ty == .deduce then named "type" else ty) (.type sig)])
@@ -421,10 +424,13 @@ partial def locationLines (file : List UInt8) (l col : Nat) : D (List Decl) := d
         line "_" (named "void") (.call ⟨["compiler", "meta", "set_location"]⟩ [⟨[f]⟩, ⟨[ln]⟩, ⟨[cn]⟩])]
 
 /-- **[S-Block] A body's last expression is its value.**
-A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration, or a void function's body, yields `nothing`. -/
+A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration, or a void function's body, yields `nothing`.
+
+The value has the type the program already names for it: a function's return type, or the type of the line a block or a `std.if` is bound to, whose branches have it too.
+So a constant or a `std.if` can end a body without its type written again: `(x: std.u64) -> std.u64 => std.if(x `std.is_less` limit, { x }, { 0 })`. -/
 partial def stmts (ss : List SStmt) (ending : Ending) : D (List Decl) := do
   let finish (p : Path) : Decl := match ending with
-    | .block => line "_" .deduce (.call ⟨["compiler", "block_result"]⟩ [p])
+    | .block _ => line "_" .deduce (.call ⟨["compiler", "block_result"]⟩ [p])
     | .function _ => line "_" .deduce (.call ⟨["compiler", "return"]⟩ [p])
   let mut out : List Decl := []
   for s in ss.dropLast do
@@ -440,9 +446,13 @@ partial def stmts (ss : List SStmt) (ending : Ending) : D (List Decl) := do
   match last, ending with
   | some (.expr e), _ =>
     if isTerminator e then return out ++ (← lineFor "_" .deduce e)
-    if let .function true := ending then
-      return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
-    let (ds, p) ← atom e
+    let type ← match ending with
+      | .function none => return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
+      | .function (some t) | .block t => pure t
+    -- A name has its type already, and a function literal's is its signature.
+    let (ds, p) ← if e matches .path _ | .function .. then atom .deduce e else do
+      let n ← temp
+      pure (← lineFor n type e, ⟨[n]⟩)
     pure (out ++ ds ++ [finish p])
   | some s, _ => pure (out ++ (← statementLines s) ++ [finish nothingPath])
   | none, _ => pure [finish nothingPath]
