@@ -1,0 +1,26 @@
+// A generic function that chooses its body by asking whether a block is valid.
+// outcome: returned 1035:u32
+Point : type = { x : std.u32; y : std.u32 }
+
+// The larger by `<`, where the type has it, and otherwise the left one.
+larger : (T: deduced type, left: T, right: T) -> T = {
+    ordered := compiler.compiles({ left `std.is_less` right })
+    std.if(ordered, { std.maximum(left, right) }, { left })
+}
+
+main : () -> std.u32 = {
+    a := compiler.stages.comptime_to_runtime((10 : std.u32))
+    b := compiler.stages.comptime_to_runtime((25 : std.u32))
+    number := larger(a, b)
+    point := larger(Point(a, b), Point(b, a))
+    // Returning the wrong type is an error of the function around the block, and an unknown name is one of the block.
+    returns := compiler.compiles({ compiler.return(a) })
+    returns_wrong := compiler.compiles({ compiler.return(point) })
+    unknown := compiler.compiles({ no_such_function(a) })
+    // The error is in a function that only this block would use.
+    broken := compiler.compiles({ broken_for(a) })
+    bits : std.u32 = std.if(returns, { 1000 }, { 0 })
+    wrong : std.u32 = std.if(returns_wrong `std.logical_or` unknown `std.logical_or` broken, { 5000 }, { 0 })
+    number `std.add` std.extract_field(point, Point.x) `std.add` compiler.stages.comptime_to_runtime(bits) `std.add` compiler.stages.comptime_to_runtime(wrong)
+}
+broken_for : (T: deduced type, value: T) -> T => value `std.add` (1 : std.f64)

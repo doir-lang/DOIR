@@ -1,0 +1,4 @@
+// rejected: AT-Get
+Cold : type = { level : std.u32 }
+parse : () -> void => nothing
+_ := compiler.attributes.get(compiler.entities.of(parse), Cold)

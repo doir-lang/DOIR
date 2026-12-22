@@ -1,0 +1,25 @@
+// The `_` lines run before any function is translated, wherever they are, so `main` sees both marks, and replacing a mark leaves one.
+// The reason is a string the library's run read from the store: its first letter is `h`.
+// outcome: returned 1104:u32
+
+marks_path : std.byte_pointer = "marks.doir"
+marks : namespace = compiler.import(marks_path)
+
+main : () -> std.u32 = {
+    sum := marks.total() `std.multiply` (100 : std.u32)
+    letter : std.u32 = std.numbers.widen(first)
+    compiler.stages.comptime_to_runtime(sum) `std.add` letter
+}
+
+parse : () -> void => nothing
+draw : () -> void => nothing
+
+_ := marks.mark(compiler.entities.of(parse), (3 : std.u32), ("cold" : std.byte_pointer))
+_ := marks.mark(compiler.entities.of(draw), (2 : std.u32), ("late" : std.byte_pointer))
+_ := marks.mark(compiler.entities.of(parse), (8 : std.u32), ("hot" : std.byte_pointer))
+
+first : std.u8 = {
+    parsing := compiler.attributes.get(compiler.entities.of(parse), marks.Priority)
+    first_letter(std.extract_field(parsing, marks.Priority.reason))
+}
+first_letter : (text: std.byte_pointer) -> std.u8 => std.pointers.load(text)

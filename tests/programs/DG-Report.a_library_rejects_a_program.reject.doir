@@ -1,0 +1,13 @@
+// A library's check is an ordinary function, and its message can name a rule of the library's own.
+// rejected: Short-Names
+check_name : (e: compiler.entity) -> void = {
+    name := compiler.attributes.get(e, compiler.attributes.name) |> std.extract_field(compiler.attributes.name.text)
+    second := std.pointers.load(name |> std.pointers.offset((1 : std.i64)))
+    std.if(second `std.is_equal` (0 : std.u8), {
+        compiler.diagnostics.report(e, ("[Short-Names] a name has at least two letters" : std.byte_pointer))
+    })
+}
+ok : () -> void => nothing
+f : () -> void => nothing
+_ := check_name(compiler.entities.of(ok))
+_ := check_name(compiler.entities.of(f))

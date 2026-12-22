@@ -1,0 +1,34 @@
+// What `type_layout` and `type_of` say, which nobody attached.
+// outcome: returned 219296:u32
+Small : type = { a : std.u8; b : std.u32 }
+callback : (small: compiler.types.pointer(Small), count: std.u32) -> std.u8 => compiler.unreachable()
+
+size : (e: compiler.entity) -> std.u32 = {
+    std.numbers.truncate(compiler.attributes.get(e, compiler.attributes.type_layout) |> std.extract_field(compiler.attributes.type_layout.size_bits))
+}
+type_of : (e: compiler.entity) -> compiler.entity => compiler.attributes.get(e, compiler.attributes.type_of) |> std.extract_field(compiler.attributes.type_of.type_entity)
+
+// The size of what the first parameter of `f` points to, found by following entities: a pointer type is a call of `compiler.types.pointer`.
+pointed_size : (f: compiler.entity) -> std.u32 = {
+    signature := compiler.attributes.get(f, compiler.attributes.declared_type) |> std.extract_field(compiler.attributes.declared_type.written)
+    pointer := type_of(compiler.attributes.at(compiler.attributes.parameter, (0 : std.u32), signature))
+    argument := compiler.attributes.at(compiler.attributes.argument, (0 : std.u32), pointer)
+    size(compiler.attributes.get(argument, compiler.attributes.argument) |> std.extract_field(compiler.attributes.argument.value))
+}
+// The type of what a function returns.
+result_size : (f: compiler.entity) -> std.u32 = {
+    signature := compiler.attributes.get(f, compiler.attributes.declared_type) |> std.extract_field(compiler.attributes.declared_type.written)
+    size(type_of(signature))
+}
+
+pointed : std.u32 = pointed_size(compiler.entities.of(callback))
+result : std.u32 = result_size(compiler.entities.of(callback))
+// An entity that is a type can be used as one.
+Again : type = compiler.types.of(compiler.entities.of(Small))
+same : std.u1 = compiler.types.is_same_type(Again, Small)
+
+main : () -> std.u32 = {
+    scale := compiler.stages.comptime_to_runtime(pointed) `std.multiply` (3426 : std.u32)
+    std.if(compiler.stages.comptime_to_runtime(same), { compiler.return(scale `std.add` compiler.stages.comptime_to_runtime(result) `std.add` (24 : std.u32)) })
+    scale
+}

@@ -378,6 +378,8 @@ inductive Request where
   | join (thread : Nat)
   | wait (address : Int)
   | wake (address : Int) (count : Nat)
+  /-- Ask the compiler, which answers only a run it makes itself (`[C-Service]`). -/
+  | compiler (name : String) (arguments : List Value)
   deriving Repr
 
 /-- How far a thread's evaluation got: finished, with its result and the machine, or paused on a request, with what to do with the scheduler's answer. -/
@@ -1079,6 +1081,7 @@ def callPrototype (context : Context) (function : Function) (xs : List Value) : 
     modify fun s => { s with memory }
     return r
   if let some r ← threadCall context function.name xs then return r
+  if function.name.startsWith "compiler." then return ← request (.compiler function.name xs)
   let some answer := context.host function.name xs
     | throw (.stuck s!"[I-Extern] nothing is bound to prototype `{function.name}`")
   discard <| request .yield
@@ -1304,6 +1307,7 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
         proceed threads s ticket resumes
       match request with
       | .yield => proceed threads s
+      | .compiler name _ => (.stuck s!"[C-Service] `{name}` is answered only at compile time, by one thread", s)
       | .start f argument =>
         if threads.size ≥ threadCapacity then
           proceed (threads.modify t fun w => { w with state := .ready (some (.int 64 0)) }) s

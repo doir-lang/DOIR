@@ -31,6 +31,10 @@ inductive ValueKind where
 
 def ValueKind.all : List ValueKind := [.none, .constant, .block, .call, .path, .type]
 
+/-- The attributes that say how a declaration was written (`[E-Declaration]`). -/
+def structural : List String :=
+  ["name", "parent", "flags", "declared_type", "value", "argument", "signature", "parameter", "path", "constant"]
+
 /-! ## Writing -/
 
 structure Writing where

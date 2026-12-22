@@ -1,0 +1,7 @@
+// What a body reads would depend on which body was translated first.
+// rejected: AT-Set
+Cold : type = { level : std.u32 }
+parse : () -> void => nothing
+main : () -> void = {
+    compiler.attributes.set(compiler.entities.of(parse), Cold((1 : std.u32)))
+}

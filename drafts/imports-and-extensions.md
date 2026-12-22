@@ -261,6 +261,9 @@ Memory layout, and how an engine keeps and updates answers, are not described.
 
 ### 1. Entities and attributes
 
+*Done* (`[AT-Get]`, `[AT-Set]`, `[AT-Library]`, `[AT-Type]`, `[AT-Derived]`, `[C-Service]`).
+A declaration takes attributes only from the `_` lines of its own file, which run before any function is translated.
+
 - `compiler.entity` is a compile-time handle to a declaration, type, graph node or region.
   It never becomes a runtime value (`[C-Type]`), and handles can be compared only for equality.
 - `compiler.attributes.{has, get, set}` read and write one attribute of one entity.
@@ -282,6 +285,8 @@ Memory layout, and how an engine keeps and updates answers, are not described.
   That translation has another use: proving that the real store behaves as the map.
 
 ### 2. `compiler.compiles(block)`
+
+*Done* (`[C-Compiles]`).
 
 - It is 1 when the block would be accepted here and 0 otherwise, and leaves no trace either way.
 - In Lean this is little more than running the lowering of the block and discarding the result, because errors are already ordinary values there.
@@ -445,7 +450,7 @@ Most languages have functions that do capture, and they agree on what one is: co
 1. **Imports and pasting** (Part 1), with the alias fix. *Done.*
 2. **A small `standard.doir`:** the parts of `std` with ordinary bodies, such as `std.maximum`, read as the level below every program (`[STD-Source]`). *Done:* `std/standard.doir`, which pastes `std/standard.integer.doir`.
 3. **Attributes for reading, and `compiler.compiles`.**
-   Then `.bin.doir` files that hold every component, and importing them (`[BIN-Import]`); *that part is done.*
+   Then `.bin.doir` files that hold every component, and importing them (`[BIN-Import]`). *Done.*
 4. **Queries and the call hook**, with liveness and overload sets as their tests.
 5. **The declaration builder**, with a toy frontend and `std.closures` as its tests.
 6. **Levels, the graph builder and passes**, with constant folding as its test.
@@ -454,6 +459,6 @@ Each step ends with worked programs in the corpus, so the engines have an oracle
 Steps 1 to 5 are wanted before the Phase 2 core is designed; step 6 before its pass manager is.
 
 **Size.**
-The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 7,145.
+The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 7,494.
 Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the closures, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
 A step that does not fit is a question of what to cut, not of a larger budget.

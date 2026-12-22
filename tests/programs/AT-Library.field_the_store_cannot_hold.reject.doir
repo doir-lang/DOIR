@@ -1,0 +1,4 @@
+// rejected: AT-Library
+Bad : type = { weight : std.f64 }
+parse : () -> void => nothing
+_ := compiler.attributes.has(compiler.entities.of(parse), Bad)

@@ -1,0 +1,26 @@
+// A library's attribute, and the function that attaches it for whoever calls it.
+export Priority : type = {
+    level : std.u32
+    reason : std.byte_pointer
+}
+
+export mark : (e: compiler.entity, level: std.u32, reason: std.byte_pointer) -> void = {
+    compiler.attributes.set(e, Priority(level, reason))
+}
+
+// The sum of the levels of everything that is marked, which only the compiler can work out.
+Total : type = () -> std.u32
+_ : type = compiler.stages.always_comptime(Total)
+export total : Total = {
+    index := std.stack.allocate(std.u32)
+    sum := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    std.pointers.store(sum, (0 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` compiler.attributes.count(Priority) }, {
+        marked := compiler.attributes.at(Priority, std.pointers.load(index))
+        level := compiler.attributes.get(marked, Priority) |> std.extract_field(Priority.level)
+        std.pointers.store(sum, std.pointers.load(sum) `std.add` level)
+        std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
+    })
+    compiler.return(std.pointers.load(sum))
+}

@@ -178,6 +178,15 @@ flowchart TD
   - The schema is version 3, with seven more core attributes for what lines hold: written types, values, arguments, paths, constants, signatures and parameters.
   - `doir-reference --write-binary FILE OUTPUT.bin.doir` writes one.
   - The specification is 7,145 lines.
+- **Entities, attributes and `compiler.compiles` (2026-12-22):** compile-time code can read a program and attach facts to it.
+  - `compiler.entity` is a handle to a declaration, a part of one, or a type, which exists only at compile time and is compared only for equality (`[C-Type]`).
+  - `compiler.attributes.{has, get, set, remove, count, at}` work on core attributes, declared in `std/standard.doir`, and on a library's own, which are aggregate types (`[AT-Library]`).
+    A type and its parts are entities too (`[AT-Type]`), and `type_of` and `type_layout` are worked out when asked (`[AT-Derived]`).
+  - Interpreted code asks the compiler through one request (`[C-Service]`), so a library's functions are ordinary DOIR.
+  - `_` lines of a file run first, then its values are computed, then its functions are translated, so what a function reads does not depend on the order functions are translated in (`[AT-Set]`).
+  - `compiler.compiles` translates and checks a block and forgets it (`[C-Compiles]`).
+  - Fixed in surface DOIR: a type written `_`, and a field whose type is a type call.
+  - The specification is 7,494 lines.
 - **License (2026-12-22):** DOIR2, Mizu's `verified` branch and libECRS's `V2` branch are under Apache 2.0 with LLVM exceptions.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:

@@ -1,0 +1,3 @@
+// rejected: AT-Set
+parse : () -> void => nothing
+_ := compiler.attributes.set(compiler.entities.of(parse), compiler.attributes.name(("other" : std.byte_pointer)))

@@ -3,6 +3,7 @@ import DoirSpecification.«08_Typing»
 import DoirSpecification.«02_Parse»
 import DoirSpecification.«04_Std»
 import DoirSpecification.«09_Semantics»
+import DoirSpecification.«14_Entities»
 
 /-!
 # From the Eight Forms to the Graph
@@ -178,6 +179,8 @@ partial def Table.walk (t : Table) (viewer : FullPath) (seen : List FullPath) (b
 Both are this one search over the scope's prefixes.
 Past the root is the level below, `std`'s source (`[STD-Source]`), and what neither has is the core's own, such as `std.integer.add`. -/
 partial def Table.lookup (t : Table) (seen : List FullPath) (scope : FullPath) (p : Path) : List Found :=
+  -- A built line names a declaration by its entity (`[IR-Build]`), wherever it is.
+  if p.segs.head? == some " @" then (t.find? (p.segs.drop 1)).toList.map fun e => { entry := e, reachable := true, visible := true } else
   let root := fileOf scope
   let scopes := (List.range (scope.length - root.length + 1)).reverse.map fun k => scope.take (root.length + k)
   let found := (if root == standardRoot then scopes else scopes ++ [standardRoot]).map fun base =>
@@ -561,6 +564,8 @@ inductive STy where
   | block
   | pack
   | label
+  /-- `compiler.entity`, a handle to an entity of the store. -/
+  | entity
   deriving Repr, Inhabited, BEq
 
 def STy.u1 : STy := .int 1 false
@@ -590,6 +595,7 @@ partial def STy.render : STy → String
   | .block => "block"
   | .pack => "pack"
   | .label => "compiler.assembler.label"
+  | .entity => "compiler.entity"
 
 instance : ToString STy := ⟨STy.render⟩
 
@@ -608,6 +614,7 @@ def stdType (s : String) : Option STy :=
   match s with
   | "type" => some .type | "block" => some .block | "pack" => some .pack
   | "compiler.assembler.label" => some .label
+  | "compiler.entity" => some .entity
   | "std.byte_pointer" => some (.pointer .u8)
   | _ => (Std.types.lookup s).map STy.ofTy
 
@@ -720,6 +727,8 @@ structure FnInfo where
   suffix : String := ""
   header : Function
   body : FnBody
+  /-- The file whose code asked for it. -/
+  home : FullPath := []
   deriving Inhabited
 
 inductive AggKey where
@@ -747,9 +756,33 @@ structure LState where
   folding : List FullPath := []
   nextId : Nat := 1
   yielded : Option (Option Binding) := none
+  files : List SourceFile := []
+  /-- The names of the build, with those of the declarations built so far (`[IR-Build]`). -/
+  table : Table := {}
+  /-- The program as entities, written when a line first asks for one. -/
+  entities : Option Entities.Writing := none
+  /-- The entity of each type that is not a declaration (`[AT-Derived]`). -/
+  typeEntities : Array (Ecrs.Entity × STy) := #[]
+  /-- The last entity of the program as it was written; those after it were made by compile-time code or the compiler. -/
+  written : Ecrs.Entity := 0
+  /-- The file whose code is running, and whether it is a `_` line, which may change attributes (`[AT-Set]`). -/
+  home : FullPath := []
+  inLine : Bool := false
   deriving Inhabited
 
 abbrev L := StateT LState Check
+
+/-- Read declarations back, where a type may be named by its entity. -/
+def LState.reading (s : LState) (store : Ecrs.Store) : Entities.Reading :=
+  { Entities.Reading.of store with
+    named := fun e => (s.typeEntities.find? (·.1 == e)).map fun _ => ⟨[" type", toString e]⟩ }
+
+/-- The attributes that are worked out (`[AT-Derived]`). -/
+def derivedAttributes : List String := ["type_of", "type_layout"]
+
+/-- What the store keeps a field of this type as (`[AT-Library]`). -/
+def attributeKind (t : STy) : Option Ecrs.FieldKind :=
+  [(STy.entity, .entity), (.u8, .u8), (.u32, .u32), (.int 32 true, .i32), (.u64, .u64), (.pointer .u8, .bytes)].lookup t
 
 instance {α : Type} : Inhabited (L α) := ⟨fun _ => .error default⟩
 
@@ -828,19 +861,19 @@ def nullTest (operation : Opcode) (p : VarId) : L VarId := do
 def finish (values : List VarId) : L (List VarId) := return values ++ [(← get).state]
 
 /-- The prototype of a function of the operating system layer, declared in the module the first time a line needs it (`[OS-Heap]`). -/
-def osFunction (name : String) (params : List Ty) (result : Ty) : L Nat := do
+def osFunction (name : String) (params : List Ty) (result : Ty) (stage : Stage := .runtime) : L Nat := do
   match (← get).functions.findIdx? (·.name == name) with
   | some i => pure i
   | none =>
     let info : FnInfo :=
-      { entry := default, stage := .runtime, params := [], result := .void, name,
+      { entry := default, stage, params := [], result := .void, name,
         header := { name, params, result }, body := .proto }
     modify fun s => { s with functions := s.functions.push info }
     pure ((← get).functions.size - 1)
 
 /-- Call a function of the operating system layer (`[OS-Heap]`). -/
-def callOs (name : String) (params : List Ty) (result : Ty) (arguments : List VarId) : L (Option VarId) := do
-  let functionIndex ← osFunction name params result
+def callOs (name : String) (params : List Ty) (result : Ty) (arguments : List VarId) (stage : Stage := .runtime) : L (Option VarId) := do
+  let functionIndex ← osFunction name params result stage
   emitNode .call .void arguments [functionIndex] (if result == .void then none else some result)
 
 def heapReallocate (p bits align : VarId) : L VarId := do
@@ -932,6 +965,7 @@ partial def erase (t : STy) : L Ty := do
   | .float f => pure (.float f)
   | .void => pure .void
   | .pointer _ | .fnptr .. => pure .ptr
+  | .entity => pure .u32
   | .agg i => pure (.agg i)
   | .array e n =>
     let i ← aggIndex (.array e n) s!"array"
@@ -1039,22 +1073,6 @@ def describe : Binding → String
   | .type _ => "a type" | .func _ => "a function" | .quoted .. => "a block" | .pack _ => "a pack"
   | .nothing => "nothing"
 
-/-- **[WF-ToRuntime] Runtime operands are runtime values.**
-An emitted node takes values the program computes; a binding known at compile time must first cross with `compiler.stages.comptime_to_runtime` (`[C-ToRuntime]`).
-In a body the interpreter runs there is nothing to cross, so the constant is used as is (`[C-Interpret]`). -/
-def runtimeOperand (c : Context) (b : Binding) (what : String) : L VarId := do
-  match b with
-  | .value v _ => pure v
-  | .comptime v t =>
-    match c.frame.stage with
-    | .interpreted => materialize v t
-    | .runtime =>
-      -- [S-ToRuntime] In a line of a surface file, a value known at compile time becomes a runtime value where one is needed, as `compiler.stages.comptime_to_runtime` would make it.
-      if c.table.surfaceFiles.contains (fileOf c.frame.scope) then materialize v t
-      else lfail "WF-ToRuntime" s!"{what} is known at compile time; convert it with compiler.stages.comptime_to_runtime first"
-    | .comptime => lfail "C-Call" s!"{what} would run when the program runs, but this line must be known at compile time"
-  | b => lfail "WF-Type" s!"{what} is {describe b}, not a value"
-
 def isFoldable : Binding → Bool
   | .comptime .. | .type _ | .func _ => true
   | .pack es => es.all isFoldable
@@ -1065,7 +1083,8 @@ def scopeAfter (c : Context) (rest : List Decl) : Frame := { c.frame with scope 
 
 /-- Put back the translation state of the function `saved` was in, after another was translated. -/
 def restoreFn (saved : LState) : L Unit := modify fun s =>
-  { s with next := saved.next, nodes := saved.nodes, state := saved.state, types := saved.types, moved := saved.moved }
+  { s with next := saved.next, nodes := saved.nodes, state := saved.state, types := saved.types, moved := saved.moved,
+           home := saved.home, inLine := saved.inLine }
 
 /-- A region over `environment`: it takes every runtime value in scope as an argument, so it is closed (`[RV-Scope]`), and the names keep their meaning inside it. -/
 def withRegion (environment : Env) (body : Env → L (List VarId)) : L Region := do
@@ -1154,6 +1173,8 @@ partial def resolveValue (c : Context) (environment : Env) (p : Path) : L (Optio
     if let some it := c.envFind environment n then
       checkLive it
       return if it.b matches .nothing then none else some it.b
+  if let [" type", k] := p.segs then
+    if let some (_, t) := (← get).typeEntities.find? (toString ·.1 == k) then return some (.type t)
   match ← lift (c.table.resolveFollow? c.frame.scope p) with
   | some e => entryBinding c e
   | none =>
@@ -1161,6 +1182,7 @@ partial def resolveValue (c : Context) (environment : Env) (p : Path) : L (Optio
     | some (.bool b) => pure (some (.comptime (.int 1 (if b then 1 else 0)) .u1))
     | some .nothing => pure none
     | some .null => pure (some (.comptime .null (.pointer .u8)))
+    | some .noEntity => pure (some (.comptime (.int 32 0) .entity))
     | some (.ordering o) => pure (some (.comptime (.int 8 (immediateOfOrdering o).toNat) .u8))
     | none =>
       match stdType (toString p) with
@@ -1287,6 +1309,32 @@ partial def snapshot (c : Context) : L Module := do
     | _ => f.header
   pure { types := types ++ strTypes, globals, functions := functions }
 
+/-- **[C-Type] Some types exist only at compile time**: `type`, `block`, `pack` and function types, `compiler.entity`, and any type that holds one by value. -/
+partial def isCompileTime (c : Context) (t : STy) (fuel : Nat := 64) : L Bool := do
+  match t, fuel with
+  | _, 0 => pure false
+  | .entity, _ => pure true
+  | .agg i, fuel + 1 => (← aggFields c i).anyM fun (_, t) => isCompileTime c t fuel
+  | .array t _, fuel + 1 => isCompileTime c t fuel
+  | t, _ => pure t.alwaysComptime
+
+/-- **[WF-ToRuntime] Runtime operands are runtime values.**
+An emitted node takes values the program computes; a binding known at compile time must first cross with `compiler.stages.comptime_to_runtime` (`[C-ToRuntime]`).
+In a body the interpreter runs there is nothing to cross, so the constant is used as is (`[C-Interpret]`). -/
+partial def runtimeOperand (c : Context) (b : Binding) (what : String) : L VarId := do
+  match b with
+  | .value v _ => pure v
+  | .comptime v t =>
+    match c.frame.stage with
+    | .interpreted => materialize v t
+    | .runtime =>
+      if ← isCompileTime c t then lfail "C-Type" s!"{what} is a {t}, which exists only at compile time"
+      -- [S-ToRuntime] In a line of a surface file, a value known at compile time becomes a runtime value where one is needed, as `compiler.stages.comptime_to_runtime` would make it.
+      if c.table.surfaceFiles.contains (fileOf c.frame.scope) then materialize v t
+      else lfail "WF-ToRuntime" s!"{what} is known at compile time; convert it with compiler.stages.comptime_to_runtime first"
+    | .comptime => lfail "C-Call" s!"{what} would run when the program runs, but this line must be known at compile time"
+  | b => lfail "WF-Type" s!"{what} is {describe b}, not a value"
+
 -- ### Instances and compile-time evaluation
 
 /-- The instance of `e` with these parameter bindings, registered if new (`[C-Specialize]`).
@@ -1311,7 +1359,8 @@ partial def instanceOf (_ : Context) (e : Entry) (stage : Stage) (params : List 
     let info : FnInfo :=
       { entry := e, stage := stage, params := params, result := result, name := name, suffix := suffix,
         header := { name := name, params := ps, result := r },
-        body := if isProto then .proto else .pending }
+        body := if isProto then .proto else .pending
+        home := if key.isEmpty && fileOf e.path != standardRoot then fileOf e.path else s.home }
     modify fun s => { s with functions := s.functions.push info }
     pure (← get).functions.size.pred
 where
@@ -1341,7 +1390,7 @@ where
     | .agg i => s!"agg{i}"
     | .array t n => s!"array({tyKey t}, {n})"
     | .function ps r => s!"({", ".intercalate (ps.map tyKey)}) -> {tyKey r}"
-    | .type => "type" | .block => "block" | .pack => "pack" | .label => "label"
+    | .type => "type" | .block => "block" | .pack => "pack" | .label => "label" | .entity => "entity"
 
 /-- Lower every instance not yet lowered. -/
 partial def drain (c : Context) : L Unit := do
@@ -1353,6 +1402,7 @@ partial def drain (c : Context) : L Unit := do
 /-- **[X-Function] A function instance becomes a function of the module.**
 Its region takes its runtime parameters and the state and yields its result and the state; the parameters it is specialized on are bound to their values. -/
 partial def lowerInstance (c0 : Context) (i : Nat) : L Unit := do
+  let c0 := { c0 with table := (← get).table }
   let info := (← get).functions[i]!
   let some (.block body) := info.entry.declaration.value | pure ()
   if usesMachineTier body then
@@ -1368,7 +1418,7 @@ partial def lowerInstance (c0 : Context) (i : Nat) : L Unit := do
     return
   modify fun s => { s with functions := s.functions.modify i fun f => { f with body := .lowering } }
   let saved ← get
-  modify fun s => { s with next := 0, nodes := #[], types := {}, moved := [] }
+  modify fun s => { s with next := 0, nodes := #[], types := {}, moved := [], home := info.home, inLine := false }
   let view ← freshId
   let exitId ← freshId
   let frame : Frame := { scope := info.entry.path, view, exit := exitId, result := info.result, stage := info.stage }
@@ -1427,10 +1477,11 @@ partial def foldCall (c : Context) (e : Entry) (params : List (Name × Parameter
   drain c
   let m ← snapshot c
   let name := ".".intercalate e.path
-  match (Doir.run m i (arguments.map (CVal.toValue m)) 1000000 (fun _ _ => none)).1 with
+  let (outcome, memory) ← interpret c m i (arguments.map (CVal.toValue m))
+  match outcome with
   | .returned none => pure none
   | .returned (some v) =>
-    match CVal.ofValue m v with
+    match ← ofValue? m memory false v with
     | some cv => pure (some (.comptime cv result))
     | none => lfail "C-ToRuntime" s!"`{name}` returned a pointer into memory its compile-time run allocated"
   | .trapped t => lfail "C-Call" s!"`{name}` trapped ({t.name}) when run at compile time"
@@ -1450,10 +1501,12 @@ partial def foldEntry (c : Context) (e : Entry) : L (Option Binding) := do
     lfail "Q-Cycle" s!"computing `{".".intercalate e.path}` needs its own value"
   modify fun s => { s with folding := e.path :: s.folding }
   let saved ← get
-  modify fun s => { s with nodes := #[], yielded := none }
+  let file := fileOf e.path
+  modify fun s => { s with nodes := #[], yielded := none, inLine := e.declaration.name == "_",
+                           home := if file == standardRoot then s.home else file }
   let view ← freshId
   let exitId ← freshId
-  let c' : Context := { c with frame := { scope := e.scope, view, exit := exitId, result := .void, stage := .comptime } }
+  let c' : Context := { c with table := saved.table, frame := { scope := e.scope, view, exit := exitId, result := .void, stage := .comptime } }
   let d := e.declaration
   let probe := Decl.mk .default d.name d.ty d.value
   let yielded : Path := if d.name == "_" then ⟨["nothing"]⟩ else ⟨[d.name]⟩
@@ -1683,6 +1736,9 @@ partial def callFunction (c : Context) (environment : Env) (d : Decl) (m : CallM
     unless hasBody do lfail "C-Inline" s!"`{fname}` is a prototype, so it has no body to splice"
     return ← inlineCall c environment d e pas result rest k (flatten || c.flatten)
   let specifications := pas.map fun pa => (pa.name, pa.specification)
+  if c.frame.stage == .runtime && !pas.all (fun pa => isFoldable pa.binding) then
+    if (← isCompileTime c result) || (← pas.anyM fun pa => match pa.specification with | .runtime t => isCompileTime c t | _ => pure false) then
+      lfail "C-Type" s!"`{fname}` takes or gives an entity, so everything it is given is known at compile time"
   if hasBody && c.frame.stage != .interpreted && m != .tail &&
       !flags.contains "compiler.stages.never_comptime" && pas.all (fun pa => isFoldable pa.binding) then
     let argVals := pas.flatMap fun pa => cvals pa.specification pa.binding
@@ -1759,6 +1815,350 @@ partial def construct (c : Context) (environment : Env) (d : Decl) (ty : STy) (a
   let values ← bs.mapM (runtimeOperand c · "a field value")
   let v ← emitValue .aggMake (← erase ty) values [] (← erase ty)
   translateDecls c (← bindResult c environment d (some (.value v ty))) rest k
+
+-- ### Entities and attributes
+
+/-- The program as entities: every file's lines, `std`'s source among them, and what was attached to them or built since (`[E-Declaration]`). -/
+partial def world : L Entities.Writing := do
+  let s ← get
+  if let some w := s.entities then return w
+  let w := ((s.files.forM fun f => discard <| Entities.writeFile f.root f.surface f.program : Entities.Write Unit).run {}).2
+  set { s with entities := some w, written := w.store.made }
+  return w
+
+partial def write {α : Type} (k : Entities.Write α) : L α := do
+  let (a, w) := k.run (← world)
+  modify fun s => { s with entities := some w }
+  pure a
+
+/-- The path of a declaration that has one. -/
+partial def placeOf (e : Ecrs.Entity) : L (Option FullPath) := return ((← world).places.find? (·.1 == e)).map (·.2)
+
+/-- **[AT-Type] A type is one entity**, so two types are the same when their entities are equal.
+A declared aggregate is its declaration.
+Any other type is an entity that says what it was made from, as the lines of a program would: `path` is the name of a scalar, `value` and `argument` are the call of a type former, and `signature` and `parameter` are a function type. -/
+partial def typeEntity (t : STy) : L Ecrs.Entity := do
+  if let .agg i := t then
+    if let .declared path := (← get).aggs[i]!.key then
+      if let some (e, _) := (← world).places.find? (·.2 == path) then return e
+  if let some (e, _) := (← get).typeEntities.find? (·.2 == t) then return e
+  let e ← write Entities.make
+  modify fun s => { s with typeEntities := s.typeEntities.push (e, t) }
+  let part (component : String) (payload : List Ecrs.Field) : L Unit := write do
+    let p ← Entities.make
+    Entities.put p "parent" [.entity e]
+    Entities.put p component payload
+  let former (name : String) (arguments : List Ecrs.Entity) : L Unit := do
+    write (do Entities.put e "value" [.integer 3, .entity (← Entities.shared "path" name)])
+    for a in arguments do part "argument" [.entity a]
+  match t with
+  | .pointer t => former "compiler.types.pointer" [← typeEntity t]
+  | .array t n => former "compiler.types.array" [← typeEntity t, ← write (Entities.shared "constant" (toString n))]
+  | .fnptr ps r => former "compiler.types.function_pointer" [← typeEntity (.function ps r)]
+  | .function ps r =>
+    let result ← typeEntity r
+    write (Entities.put e "signature" [.entity result, .entity 0])
+    for p in ps do part "parameter" [.integer 0, .entity (← typeEntity p), .entity 0]
+  | t => write (Entities.put e "path" [Entities.textOf t.render])
+  pure e
+
+/-- The type an entity is, if it is one (`[AT-Type]`). -/
+partial def entityType? (c : Context) (e : Ecrs.Entity) : L (Option STy) := do
+  if let some (_, t) := (← get).typeEntities.find? (·.1 == e) then return some t
+  let some place ← placeOf e | return none
+  let some entry := c.table.find? place | return none
+  unless entry.declaration.ty.isMarker "type" do return none
+  match ← entryBinding c entry with
+  | some (.type t) => pure (some t)
+  | _ => pure none
+
+/-- **[AT-Derived] Two attributes are worked out, not attached.**
+
+- `type_of` is the type of a declaration that has a path and is written with one, of a parameter of such a function, or, for a signature, the type of its result.
+  Nothing has one while its type is generic, and neither has a line of a body, whose types depend on how the body is used.
+- `type_layout` is the size, alignment and stride of a type, in bits. -/
+partial def derived (c : Context) (component : String) (e : Ecrs.Entity) : L (Option (List Ecrs.Field)) := do
+  let store := (← world).store
+  let r : Entities.Reading := { store, children := {} }
+  if component == "type_layout" then
+    let some t ← entityType? c e | return none
+    if t.alwaysComptime then return none
+    let layout ← lift ((← snapshot c).layout (← erase t))
+    return some [.integer layout.size, .integer layout.memAlign, .integer layout.stride]
+  -- The declaration the type is written in, and what is written.
+  let written : Option (Ecrs.Entity × Ecrs.Entity) := match r.get? e "signature", r.get? e "parameter", r.get? e "declared_type" with
+    | some [.entity result, .entity declaration], _, _ => some (declaration, result)
+    | _, some [_, .entity type, _], _ => match r.get? e "parent" with
+      | some [.entity signature] => match r.get? signature "signature" with
+        | some [_, .entity declaration] => some (declaration, type)
+        | _ => none
+      | _ => none
+    | _, _, some [.entity type] => some (e, type)
+    | _, _, _ => none
+  let some (declaration, type) := written | return none
+  let some place ← placeOf declaration | return none
+  if type == 0 then return some [.entity (← typeEntity (if (r.get? e "signature").isSome then .void else .type))]
+  let r := (← get).reading store
+  let .ok type := r.type type Entities.nestingLimit | return none
+  let s ← get
+  -- A generic type is none, not an error.
+  match (elabType (ctxAt c place.dropLast) [] type).run s with
+  | .ok (t, s) => set s; pure (some [.entity (← typeEntity t)])
+  | .error _ => pure none
+
+/-- The component an aggregate type is, registered when it is first used.
+**[AT-Library] A library's attribute is an aggregate type it declares**, whose fields are `compiler.entity`, `std.u8`, `std.u32`, `std.i32`, `std.u64` or `std.byte_pointer`, a string that ends with a zero.
+The core's own (`[AT-Core]`) are declared in `std/standard.doir` as members of `compiler.attributes`. -/
+partial def componentOf (c : Context) (t : STy) : L Ecrs.Component := do
+  let .agg i := t | lfail "AT-Library" s!"an attribute is an aggregate type, not {t}"
+  let .declared path := (← get).aggs[i]!.key | lfail "AT-Library" "an attribute is a declared type, not an array"
+  let core := standardRoot ++ ["compiler", "attributes"]
+  let name := if path.dropLast == core then path.getLast! else ".".intercalate path
+  if let some component := (← world).store.schema.named? name then return component
+  let fields ← (← aggFields c i).mapM fun (n, t) => match attributeKind t with
+    | some kind => pure (n, kind)
+    | none => lfail "AT-Library" s!"the field `{n}` of the attribute `{name}` is a {t}, which the store does not hold"
+  let some (id, store) := (← world).store.register name fields | lfail "AT-Library" s!"there is already a component `{name}`"
+  modify fun s => { s with entities := s.entities.map ({ · with store }) }
+  return { id, name, fields }
+
+/-- What an entity has for a component, attached or derived. -/
+partial def attribute? (c : Context) (component : Ecrs.Component) (e : Ecrs.Entity) : L (Option (List Ecrs.Field)) := do
+  let store := (← world).store
+  if e == 0 || e > store.made then lfail "AT-Get" "compiler.entities.none has no attributes"
+  if let some payload := store.get? component.id e then return some payload
+  if derivedAttributes.contains component.name then derived c component.name e else pure none
+
+/-- **[AT-Set] What may be written, and by whom.**
+
+- An entity that was made and not yet declared (`[IR-Build]`) is its maker's to write.
+- A declaration takes attributes only from the `_` lines of its own file, which run before any function is translated, so a finished file never changes (`[M-Freeze]`) and what a function's body reads does not depend on which body is translated first.
+- What a declaration was written as (`[E-Declaration]`), and what is derived, is never changed. -/
+partial def checkWrite (component : Ecrs.Component) (e : Ecrs.Entity) : L Unit := do
+  let s ← get
+  let w ← world
+  if e == 0 || e > w.store.made then lfail "AT-Set" "compiler.entities.none has no attributes"
+  if derivedAttributes.contains component.name then lfail "AT-Set" s!"`{component.name}` is worked out, not attached"
+  let some root ← fileRoot w e w.store.made
+    | if e ≤ s.written || s.typeEntities.any (·.1 == e) then
+        lfail "AT-Set" s!"`{component.name}` is attached to a type or a name, which no file owns"
+      return
+  if Entities.structural.contains component.name then
+    lfail "AT-Set" s!"`{component.name}` says how a declaration was written, so a finished one keeps it"
+  unless root == s.home do lfail "M-Freeze" s!"`{component.name}` is attached to a declaration of {fileName root}, which only that file may change"
+  unless s.inLine do lfail "AT-Set" s!"`{component.name}` is attached by a function's body; a `_` line of the file attaches it"
+where
+  /-- The file an entity is in. -/
+  fileRoot (w : Entities.Writing) (e : Ecrs.Entity) : Nat → L (Option FullPath)
+    | 0 => pure none
+    | fuel + 1 => do
+      match w.store.get? (Entities.coreId "parent") e with
+      | some [.entity parent] => fileRoot w parent fuel
+      | _ => pure (((← get).files.find? fun f => w.places.any (· == (e, f.root))).map (·.root))
+
+/-- A field as compile-time code sees it, and back. -/
+partial def ofField (kind : Ecrs.FieldKind) : Ecrs.Field → L CVal
+  | .entity e => pure (.int 32 e)
+  | .integer i =>
+    let width := match kind with | .u8 => 8 | .u64 => 64 | _ => 32
+    pure (.int width (BitVec.ofInt width i).toNat)
+  | .bytes bs => return .global (← internString bs) 0
+  | .entities _ => lfail "AT-Library" "a list of entities is read one at a time"
+
+partial def toField (kind : Ecrs.FieldKind) (v : CVal) : L Ecrs.Field := do
+  match kind, v with
+  | .entity, .int _ e => pure (.entity e)
+  | .i32, .int _ b => pure (.integer (BitVec.ofNat 32 b).toInt)
+  | _, .int _ b => pure (.integer b)
+  | _, .global g o => pure (.bytes (((← get).strings[g]!.drop o).takeWhile (· != 0)))
+  | _, .null => pure (.bytes [])
+  | _, _ => lfail "AT-Set" "an attribute holds integers, entities and strings"
+
+/-- **[C-Service] What compile-time code asks of the compiler.**
+Each is a function of `compiler`, which a namespace-level line or a run of the interpreter calls with known values; `name` ends with the number of the component a type argument names.
+
+| Function | What it does |
+| --- | --- |
+| `compiler.attributes.has(e, T)` | 1 when `e` has the attribute `T` |
+| `compiler.attributes.get(e, T)` | the attribute, a `T`; **[AT-Get]** one that is not there is an error |
+| `compiler.attributes.set(e, value)` | attach `value`, whose type is the attribute, in place of any before it (`[AT-Set]`) |
+| `compiler.attributes.remove(e, T)` | take it away |
+| `compiler.attributes.count(T)`, `count(T, e)` | how many entities have it, or how many of those whose `parent` is `e` |
+| `compiler.attributes.at(T, i)`, `at(T, i, e)` | the `i`-th of them, in the order they were made (`[EC-Order]`) |
+| `compiler.diagnostics.report(e, message)` | **[DG-Report]** reject the program, saying where `e` is; a message may start with its rule, `[Rule] …` |
+
+An entity is a number inside the interpreter and exists nowhere else (`[C-Type]`), so none of these has a runtime form. -/
+partial def service (c : Context) (name : String) (arguments : List CVal) : L (Option CVal) := do
+  let (function, number) := match name.splitOn " " with | [f, n] => (f, n.toNat!) | _ => (name, 0)
+  let component := ((← world).store.schema.component? number).getD default
+  let holders (inside : List CVal) : L (List Ecrs.Entity) := do
+    if derivedAttributes.contains component.name then lfail "AT-Derived" s!"`{component.name}` is worked out for the entity that is asked, so there is no list of its holders"
+    let store := (← world).store
+    let parent := Entities.coreId "parent"
+    pure (match inside with
+      | .int _ e :: _ => (store.holders component.id).filter fun h => store.get? parent h == some [.entity e]
+      | _ => store.holders component.id)
+  match function, arguments with
+  | "compiler.attributes.has", [.int _ e] => return some (.int 1 (if (← attribute? c component e).isSome then 1 else 0))
+  | "compiler.attributes.get", [.int _ e] =>
+    let some payload ← attribute? c component e | lfail "AT-Get" s!"{← describeEntity e} has no `{component.name}`"
+    return some (.agg (← (component.fields.zip payload).mapM fun ((_, kind), field) => ofField kind field))
+  | "compiler.attributes.set", [.int _ e, .agg values] =>
+    checkWrite component e
+    let payload ← (component.fields.zip values).mapM fun ((_, kind), v) => toField kind v
+    let some store := (← world).store.set component.id e payload | lfail "AT-Set" s!"`{component.name}` holds an entity that was never made"
+    modify fun s => { s with entities := s.entities.map ({ · with store }) }
+    return none
+  | "compiler.attributes.remove", [.int _ e] =>
+    checkWrite component e
+    modify fun s => { s with entities := s.entities.map fun w => { w with store := w.store.remove component.id e } }
+    return none
+  | "compiler.attributes.count", inside => return some (.int 32 (← holders inside).length)
+  | "compiler.attributes.at", .int _ i :: inside =>
+    let some e := (← holders inside)[i]? | lfail "AT-Get" s!"there are not {i + 1} entities with `{component.name}` there"
+    return some (.int 32 e)
+  | "compiler.diagnostics.report", [.int _ e, message] =>
+    let .bytes text ← toField .bytes message | lfail "DG-Report" "a message is a string"
+    let diagnostic := tagged ((String.fromUTF8? ⟨text.toArray⟩).getD "")
+    lfail (if diagnostic.rule == "X-Lower" then "DG-Report" else diagnostic.rule) s!"{← describeEntity e}: {diagnostic.message}"
+  | _, _ => lfail "C-Service" s!"`{function}` is not given what it takes"
+
+/-- How messages name an entity. -/
+partial def describeEntity (e : Ecrs.Entity) : L String := do
+  match (← placeOf e).bind (·.getLast?), ({ store := (← world).store, children := {} } : Entities.Reading).text? e "name" with
+  | some n, _ | none, some n => pure s!"`{n}`"
+  | _, _ => pure s!"entity {e}"
+
+/-- Translate a call of `[C-Service]`: answered here when everything it is given is known, and asked by the interpreter when it runs. -/
+partial def translateService (c : Context) (environment : Env) (fname : String) (arguments : List Path) : L (Option Binding) := do
+  let arg (i : Nat) (want : STy) : L (Binding × STy) := do
+    let some p := arguments[i]? | lfail "WF-Type" s!"`{fname}` takes more arguments"
+    let b ← needBinding c environment p
+    checkBinding c b want s!"an argument of `{fname}`"
+    pure (b, want)
+  let typeArg (i : Nat) : L STy := do
+    let some p := arguments[i]? | lfail "WF-Type" s!"`{fname}` takes a type"
+    elabType c environment (.path p)
+  let inside (i : Nat) : L (List (Binding × STy)) := do if arguments.length > i then pure [← arg i .entity] else pure []
+  let (component, given, result) ← match fname with
+    | "compiler.attributes.has" => pure (some (← typeArg 1), [← arg 0 .entity], STy.u1)
+    | "compiler.attributes.get" => let t ← typeArg 1; pure (some t, [← arg 0 .entity], t)
+    | "compiler.attributes.set" =>
+      let value ← needBinding c environment (arguments.getD 1 ⟨["_"]⟩)
+      let some t := bindingType value | lfail "WF-Type" s!"`{fname}` takes a value"
+      pure (some t, [← arg 0 .entity, (value, t)], .void)
+    | "compiler.attributes.remove" => pure (some (← typeArg 1), [← arg 0 .entity], .void)
+    | "compiler.attributes.count" => pure (some (← typeArg 0), ← inside 1, .u32)
+    | "compiler.attributes.at" => pure (some (← typeArg 0), (← arg 1 .u32) :: (← inside 2), .entity)
+    | "compiler.diagnostics.report" => pure (none, [← arg 0 .entity, ← arg 1 (.pointer .u8)], .void)
+    | _ => lfail "C-Service" s!"`{fname}` is no service"
+  let written := given.length + if component.isSome && fname != "compiler.attributes.set" then 1 else 0
+  if arguments.length > written then lfail "WF-Type" s!"`{fname}` takes {written} arguments"
+  let name ← match component with
+    | some t => pure s!"{fname} {(← componentOf c t).id}"
+    | none => pure fname
+  if c.frame.stage != .interpreted then
+    let known := given.filterMap fun | (.comptime v _, _) => some v | _ => none
+    if known.length < given.length then lfail "C-Type" s!"`{fname}` is asked with a value known only when the program runs"
+    return (← service c name known).map (.comptime · result)
+  let operands ← given.mapM fun (b, _) => runtimeOperand c b "an argument"
+  let v ← callOs name (← given.mapM fun (_, t) => erase t) (← erase result) operands .interpreted
+  return v.map (.value · result)
+
+/-- **[E-Of] `compiler.entities.of(x)` is the entity of what `x` names**: a declaration, a namespace, or a type (`[AT-Type]`). -/
+partial def entityOf (c : Context) (environment : Env) (p : Path) : L Ecrs.Entity := do
+  let isBound := match p.segs with | [n] => (c.envFind environment n).isSome | _ => false
+  let place (path : FullPath) : L Ecrs.Entity := do
+    let some (e, _) := (← world).places.find? (·.2 == path) | lfail "E-Of" s!"`{p}` is a local declaration, which is reached through the function it is in"
+    pure e
+  if !isBound then
+    if let some e ← lift (c.table.resolveFollow? c.frame.scope p) then
+      unless e.declaration.ty.isMarker "type" && !Table.isAggregate e do
+        return ← place (if Table.isThisFile e then fileOf e.scope else e.path)
+  match ← needBinding c environment p with
+  | .type t => typeEntity t
+  | .func e => place e.path
+  | b => lfail "E-Of" s!"`{p}` is {describe b}, not a declaration"
+
+/-- **[C-Compiles] `compiler.compiles({ … })` is 1 when the block would be accepted where it is written, and 0 when it would not**, a `std.u1` known at compile time.
+
+The block is translated and checked as if it ran there (`[X-Lower]`, `[IR-Verify]`), with the functions it would be the first to use, and then forgotten: it runs only what its translation computes, and nothing it declares, attaches or reports remains.
+Its `compiler.return` is checked against the function it is in and leads nowhere. -/
+partial def compiles (c : Context) (environment : Env) (body : List Decl) (frame : Frame) (k : Cont) : L Bool := do
+  let attempt : L Unit := do
+    let before := (← get).functions.size
+    let leave (result : STy) (_ : Env) (v : Option Binding) : L (List VarId) := do
+      match v with
+      | some b => checkBinding c b result "the returned value"
+      | none => unless result == .void do lfail "D-Return" s!"a {result} is returned here"
+      finish []
+    let region ← withRegion environment fun e => translateDecls { c with frame } e body
+      { resultTys := [], tailOk := false, exits := k.exits.map fun ex => { ex with splice := true, k := leave ex.result }, fall := fun _ _ => finish [] }
+    let mut i := before
+    while i < (← get).functions.size do
+      if (← get).functions[i]!.body matches .pending then lowerInstance c i
+      i := i + 1
+    let m ← snapshot c
+    lift (checkFunction m m.functions.length { name := "compiler.compiles", params := region.arguments.dropLast.map (·.2), body := some region })
+    for (f, index) in m.functions.zipIdx.drop before do lift (checkFunction m index f)
+  let s ← get
+  match attempt.run s with
+  | .ok _ => pure true
+  | .error _ => pure false
+
+/-- Run function `i` of `m` as compile-time code (`[C-Interpret]`), answering what it asks the compiler (`[C-Service]`).
+A run that starts threads is run by the scheduler, and cannot ask. -/
+partial def interpret (c : Context) (m : Module) (i : FuncId) (arguments : List Value) (fuel : Nat := 1000000) : L (Outcome × Memory) := do
+  let context : Doir.Context := { m, varTys := (m.functions.map (functionVarTys m)).toArray, host := fun _ _ => none }
+  let .ok memory := initialMemory m | lfail "C-Interpret" "the statics have no layout"
+  let mut step := Doir.callFunction context fuel i arguments { memory, events := #[], steps := fuel, environment := {}, allocas := [], clock := #[1] }
+  let mut ended := none
+  while ended.isNone do
+    match step with
+    | .done (.ok r) s => ended := some (Outcome.returned r, s.memory)
+    | .done (.error o) s => ended := some (o, s.memory)
+    | .pause s .yield resume => step := resume none s
+    | .pause s (.compiler name values) resume =>
+      let some known ← values.mapM (ofValue? m s.memory true) <&> (·.mapM id)
+        | lfail "C-Service" s!"`{name}` is given a pointer to something that is not a string"
+      let answer ← service { c with table := (← get).table } name known
+      let (value, memory) ← match answer with
+        | some v => do let (v, memory) ← toValue m s.memory v; pure (some v, memory)
+        | none => pure (none, s.memory)
+      step := resume value { s with memory }
+    | .pause .. => ended := some ((Doir.run m i arguments fuel fun _ _ => none).1, memory)
+  pure (ended.getD (.outOfFuel, memory))
+
+/-- A value of a run as a constant (`[C-Value]`): a pointer to a string the compiler gave the run becomes a static, and, if `strings`, so does one to a string anywhere.
+`none` for any other pointer into the run's own memory. -/
+partial def ofValue? (m : Module) (memory : Memory) (strings : Bool) (v : Value) : L (Option CVal) := do
+  if let .agg values := v then return (← values.mapM (ofValue? m memory strings)).mapM id |>.map .agg
+  if let some cv := CVal.ofValue m v then return some cv
+  let .ptr p := v | return none
+  let some block := memory.blocks[p.block]? | return none
+  unless block.live && p.offset ≥ 0 && (strings || block.kind == .global true) do return none
+  let rest := (block.bytes.toList.drop p.offset.toNat).map fun | .byte b => some b | _ => none
+  let text := rest.takeWhile (· != some 0)
+  if text.length == rest.length || text.contains none then return none
+  return some (.global (← internString (text.filterMap id)) 0)
+
+/-- A constant in the memory of a run: a static the run's module does not have is put there. -/
+partial def toValue (m : Module) (memory : Memory) (v : CVal) : L (Value × Memory) := do
+  match v with
+  | .agg fs =>
+    let mut memory := memory
+    let mut values := #[]
+    for f in fs do
+      let (v, next) ← toValue m memory f
+      memory := next
+      values := values.push v
+    pure (.agg values.toList, memory)
+  | .global g o =>
+    if g < m.globals.length then return (v.toValue m, memory)
+    let bytes := (← get).strings[g]!
+    let (memory, block) := memory.allocate (.global true) bytes.length 1 (bytes.map .byte).toArray
+    pure (.ptr ⟨block, o⟩, memory)
+  | v => pure (v.toValue m, memory)
 
 -- ### Lines and blocks
 
@@ -1841,12 +2241,13 @@ partial def escapes (c : Context) (environment : Env) (ds : List Decl) (fr : Fra
   return out.eraseDups
 
 partial def quotedBlock (c : Context) (environment : Env) (p : Path) : L (List Decl × Frame) := do
-  match p.segs with
-  | [n] =>
-    match c.envFind environment n with
-    | some { b := .quoted body fr, .. } => pure (body, fr)
-    | _ => lfail "B-Inline" s!"`{n}` is not a block binding in scope"
-  | _ => lfail "B-Inline" s!"`{p}` is not a block binding in scope"
+  if let [n] := p.segs then
+    if let some { b := .quoted body fr, .. } := c.envFind environment n then return (body, fr)
+  -- A block of a namespace sees that namespace and has no function to return from.
+  if let some e ← lift (c.table.resolveFollow? c.frame.scope p) then
+    if let (true, some (.block body)) := (e.declaration.ty.isMarker "block", e.declaration.value) then
+      return (body, { c.frame with scope := e.path ++ [" value"], view := ← freshId, exit := 0 })
+  lfail "B-Inline" s!"`{p}` is not a block binding in scope"
 
 /-- The type a control-flow call yields to its destination; `_ : _ = std.if(…)` is run for its effects. -/
 partial def yieldType (c : Context) (environment : Env) (d : Decl) (what : String) : L STy := do
@@ -2217,6 +2618,7 @@ partial def storeElement (environment : Env) (et : STy) (n bufId cntId : Nat) (x
 /-- Dispatch a call that is not to a binding or a declaration of the program. -/
 partial def translateCall (c : Context) (environment : Env) (d : Decl) (written : Path)
     (writtenArguments : List Path) (rest : List Decl) (k : Cont) : L (List VarId) := do
+  let c := { c with table := (← get).table }
   let (m, f, arguments) := splitTail written writtenArguments
   let fname := toString f
   let terminator := m == .tail ||
@@ -2367,6 +2769,21 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
       let _ ← emitGamma e cv [1] [fun _ => finish [], fun _ => do discard <| emitNode .trap .void []; finish []] []
       continueWith none
     | _ => lfail "DG-Assert" "compiler.diagnostics.assert takes a u1"
+  | "compiler.attributes.has" | "compiler.attributes.get" | "compiler.attributes.set" | "compiler.attributes.remove"
+  | "compiler.attributes.count" | "compiler.attributes.at" | "compiler.diagnostics.report" =>
+    continueWith (← translateService c environment fname arguments)
+  | "compiler.entities.of" =>
+    let [p] := arguments | lfail "E-Of" "compiler.entities.of takes the name of a declaration"
+    continueWith (some (.comptime (.int 32 (← entityOf c environment p)) .entity))
+  | "compiler.types.of" =>
+    -- [AT-Type] The type an entity is, for a line that needs a type.
+    let .comptime (.int _ e) .entity ← arg 0 | lfail "C-Comptime" "compiler.types.of takes an entity known at compile time"
+    let some t ← entityType? c e | lfail "AT-Type" s!"{← describeEntity e} is not a type"
+    continueWith (some (.type t))
+  | "compiler.compiles" =>
+    let [bp] := arguments | lfail "C-Compiles" "compiler.compiles takes one block"
+    let (body, frame) ← quotedBlock c environment bp
+    continueWith (some (.comptime (.int 1 (if ← compiles c environment body frame k then 1 else 0)) .u1))
   | "compiler.meta.set_location" =>
     -- [X-Location] A source location is an attribute: it changes nothing the program does.
     for i in [0:arguments.length] do
@@ -2389,7 +2806,7 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
     | .interpreted, .value .. => continueWith (some b)
     | .interpreted, .comptime v t => continueWith (some (.value (← materialize v t) t))
     | .runtime, .comptime v t =>
-      if t.alwaysComptime then lfail "C-ToRuntime" s!"a {t} has no runtime form"
+      if ← isCompileTime c t then lfail "C-ToRuntime" s!"a {t} has no runtime form"
       continueWith (some (.value (← materialize v t) t))
     | .runtime, .value .. => lfail "C-ToRuntime" "compiler.stages.comptime_to_runtime takes a value known at compile time; this one is already a runtime value"
     | .comptime, _ => lfail "C-Call" "compiler.stages.comptime_to_runtime runs when the program runs, so it cannot be part of a namespace-level line"
@@ -2462,6 +2879,7 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | .stackAllocate =>
     let t ← typeArg 0
     runsLater
+    if c.frame.stage == .runtime && (← isCompileTime c t) then lfail "C-Type" s!"a {t} exists only at compile time, so it has no place in memory when the program runs"
     -- [MEM-Stack] `std.stack.allocate(T, count)` allocates `count` elements, a `std.u64` known when the program runs.
     let count ← match arguments.length with
       | 1 => pure []
@@ -2589,6 +3007,8 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
     | .isNull | .logicalNot | .logicalAnd => pure STy.u1
     | _ => pure t0
   let (operation, ty, immediates) ← lift (primitiveOperation fname prim (← erase t0) (← erase out))
+  if (t0 == .entity && ![.eq, .ne].contains operation) || (out == .entity && t0 != .entity && !(prim matches .load _ | .store _)) then
+    lfail "C-Type" s!"`{fname}` takes numbers; a compiler.entity can only be compared for equality"
   let out := if prim matches .store _ then .void else if [.compare, .floatCompare].contains operation.cls then STy.u1 else out
   -- [C-Call] A pure primitive folds when all its operands are known.
   if foldable operation && c.frame.stage != .interpreted && ty != .ptr && bs.all (· matches .comptime ..) then
@@ -2653,43 +3073,44 @@ partial def monomorphic? (c : Context) (e : Entry) : L (Option (List (Name × ST
     match p with
     | .typed n (.path q) _ false =>
       let ty ← elabType cAt [] (.path q)
-      if ty.alwaysComptime then return none
+      if ← isCompileTime c ty then return none
       out := out.push (n, ty)
     | _ => return none
   let rt ← match r with
     | none => pure STy.void
     | some .deduce => return none
     | some t => elabType cAt [] t
-  if rt.alwaysComptime then return none
+  if ← isCompileTime c rt then return none
   return some (out.toList, rt)
 
 /-- **[X-Lower] Lowering a program.**
 The files of a build are lowered into one graph, the file the build runs first.
 Declared aggregates take positions in the order they are declared.
-Every function that is not generic is lowered, every namespace-level value is computed (`[C-Call]`), every `_` line at namespace level is run for what it checks, and a script's root becomes its entry, `%root` (`[L-Entry]`).
+Every `_` line at namespace level is run for what it checks or attaches (`[AT-Set]`), every namespace-level value is computed (`[C-Call]`), every function that is not generic is lowered, and a script's root becomes its entry, `%root` (`[L-Entry]`).
 Generic functions are lowered only as instances a call or an address asks for (`[C-Specialize]`). -/
 partial def lowerAll (c : Context) (p : Program) : L Unit := do
   -- `std`'s own source gives a program only what it uses.
   let entries := c.table.entries.filter fun e => fileOf e.path != standardRoot
   for e in entries do
     if Table.isAggregate e then discard <| aggIndex (.declared e.path) (".".intercalate e.path)
-  for e in entries do
-    let d := e.declaration
-    if d.ty.isMarker "namespace" || Table.isThisFile e || Table.isAggregate e then continue
-    if c.table.isFunction e then
-      if d.value.isSome && !(fnFlags c e).contains "compiler.stages.always_comptime" then
-        if let some (ps, rt) ← monomorphic? c e then
-          discard <| instanceOf c e .runtime (ps.map fun (n, t) => (n, .runtime t)) rt
-    else
-      -- A type a function body computes may name the body's deduced types, so it is computed where the body runs, not here.
-      let inBody := c.table.entries.any fun f =>
-        f.path != e.path && f.path.isPrefixOf e.path && c.table.isFunction f
-      unless inBody do
-        match d.value with
-        | some (.call ..) | some (.constant _) | some (.block _) => discard <| entryBinding c e
-        | _ => pure ()
+  -- `_` lines may attach what the functions read, so they run first (`[AT-Set]`).
   for e in c.table.effects do
     if fileOf e.path != standardRoot then discard <| foldEntry c e
+  let (functions, values) := (entries.filter fun e =>
+    !(Table.isNamespace e || Table.isThisFile e || Table.isAggregate e)).partition c.table.isFunction
+  -- Then the values, since computing one translates the functions asked for so far, and those may read any value.
+  for e in values do
+    -- A type a function body computes may name the body's deduced types, so it is computed where the body runs, not here.
+    let inBody := c.table.entries.any fun f =>
+      f.path != e.path && f.path.isPrefixOf e.path && c.table.isFunction f
+    unless inBody || e.declaration.ty.isMarker "block" do
+      match e.declaration.value with
+      | some (.call ..) | some (.constant _) | some (.block _) => discard <| entryBinding c e
+      | _ => pure ()
+  for e in functions do
+    if e.declaration.value.isSome && !(fnFlags c e).contains "compiler.stages.always_comptime" then
+      if let some (ps, rt) ← monomorphic? c e then
+        discard <| instanceOf c e .runtime (ps.map fun (n, t) => (n, .runtime t)) rt
   if isScript p then
     let root : Entry :=
       { path := ["%root"], declaration := .mk .default "%root" (.function [] none) (some (.block p)), scope := [] }
@@ -2736,7 +3157,7 @@ def lowerBuild (files : List SourceFile) : Check Lowered := do
   let c : Context :=
     { table := t,
       frame := { scope := [], view := 0, exit := 0, result := .void, stage := .comptime } }
-  let (m, s) ← (do lowerAll c main.program; snapshot c : L Module).run {}
+  let (m, s) ← (do lowerAll c main.program; snapshot c : L Module).run { files, table := t }
   let keep := s.functions.toList.map (·.stage != .interpreted)
   let m := pruneComptime m keep
   verifyModule m

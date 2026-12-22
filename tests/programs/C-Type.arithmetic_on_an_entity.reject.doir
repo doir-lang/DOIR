@@ -1,0 +1,4 @@
+// Entities are compared only for equality, so no program depends on how they are numbered.
+// rejected: C-Type
+next : (e: compiler.entity) -> compiler.entity => e `std.integer.add` e
+_ := next(compiler.entities.of(next))

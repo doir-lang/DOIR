@@ -427,7 +427,7 @@ def coreAttributes : Ecrs.Schema :=
     ⟨24, "path", [("text", .bytes)], false⟩,
     ⟨25, "constant", [("text", .bytes)], false⟩,
     ⟨26, "signature", [("result", .entity), ("declaration", .entity)], false⟩,
-    ⟨27, "parameter", [("kind", .u8), ("type", .entity), ("default_value", .entity)], false⟩ ]
+    ⟨27, "parameter", [("kind", .u8), ("type_entity", .entity), ("default_value", .entity)], false⟩ ]
 
 theorem coreAttributes_valid : coreAttributes.valid = true := by decide
 theorem coreAttributes_reserved : coreAttributes.all (·.id < Ecrs.Schema.firstRegistered) = true := by decide

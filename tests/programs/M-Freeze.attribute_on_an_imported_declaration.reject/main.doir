@@ -1,0 +1,6 @@
+// A finished file never changes, so what its importers see does not depend on who else imports it.
+// rejected: M-Freeze
+library_path : std.byte_pointer = "library.doir"
+library : namespace = compiler.import(library_path)
+Cold : type = { level : std.u32 }
+_ := compiler.attributes.set(compiler.entities.of(library.parse), Cold((1 : std.u32)))

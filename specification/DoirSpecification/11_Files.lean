@@ -222,6 +222,14 @@ def standard : List SourceFile :=
   | .ok table => table.entries.all fun e => Table.isNamespace e ||
       let name := ".".intercalate e.path
       !(Std.prims.map (·.1) ++ Std.control ++ Std.constants.map (·.1)).contains name
+-- It declares every core attribute (`[AT-Core]`), with the fields the schema gives it.
+#guard match standardLoaded >>= buildTable with
+  | .error _ => false
+  | .ok table => coreAttributes.all fun component =>
+      match (table.find? ["compiler", "attributes", component.name]).bind (·.declaration.value) with
+      | some (.block fields) => fields.map (fun f => (f.name, (stdType f.ty.render).bind attributeKind)) ==
+          component.fields.map fun (name, kind) => (name, some kind)
+      | _ => false
 
 /-- **[X-Build] A build lowered**: the files of the program (`[I-Import]`), over `std`'s source, as one graph (`[X-Lower]`). -/
 def lowerFiles (files : List SourceFile) : Check Lowered := lowerBuild (files ++ standard)

@@ -33,17 +33,19 @@ def types : List (String × Ty) :=
 
 /-- **[STD-Const] The constants of `std`.**
 `std.true` and `std.false` are the `u1` values 1 and 0, `nothing` is the value of `void`, and `std.pointers.null` is the null pointer.
+`compiler.entities.none` is the entity 0, which is none.
 `std.atomics.{acquire, release, acquire_release, sequentially_consistent}` are the memory orderings, `u8` values known at compile time that the atomics take last (`[MEM-Atomic]`). -/
 inductive Constant where
   | bool (b : Bool)
   | nothing
   | null
+  | noEntity
   | ordering (o : MemoryModel.Ordering)
   deriving DecidableEq, Repr
 
 def constants : List (String × Constant) :=
   [("std.true", .bool true), ("std.false", .bool false), ("nothing", .nothing),
-   ("std.pointers.null", .null),
+   ("std.pointers.null", .null), ("compiler.entities.none", .noEntity),
    ("std.atomics.acquire", .ordering .acquire), ("std.atomics.release", .ordering .release),
    ("std.atomics.acquire_release", .ordering .acquireRelease),
    ("std.atomics.sequentially_consistent", .ordering .sequentiallyConsistent)]
@@ -184,7 +186,9 @@ A name belongs to `compiler` when code that does not use `std` still needs it: a
 | Types | `compiler.types.{pointer, function_pointer, array, packed, union, is_same_type}` | `[TF-Name]`, `[M-Flag]` |
 | Packs | `compiler.packs.{count, get, type_of}` | `[F-Pack]` |
 | Bindings | `compiler.{copy, move}` | `[V-Move]` |
-| Attributes | `compiler.meta.set_location`, `compiler.diagnostics.assert` | `[X-Location]`, `[DG-Assert]`, `[D-Assert]` |
+| Attributes | `compiler.meta.set_location`, `compiler.diagnostics.{assert, report}` | `[X-Location]`, `[DG-Assert]`, `[D-Assert]`, `[DG-Report]` |
+| Entities | `compiler.entities.{of, none, create, declare}`, `compiler.attributes.{has, get, set, remove, count, at}`, `compiler.types.of` | `[AT-Get]`, `[AT-Set]`, `[IR-Build]` |
+| Asking | `compiler.compiles` | `[C-Compiles]` |
 | Files | `compiler.{import, paste, this_file}` | `[I-Import]`, `[I-Paste]`, `[I-ThisFile]` |
 | Machine tier | `compiler.assembler.{place_label, jump_to, jump_to_if, label, share_register}` | `[B-Label]`, `[REG-Share]`, `[T-Machine]` |
 
@@ -200,7 +204,11 @@ def compilerNames : List String :=
    "compiler.types.array", "compiler.types.packed", "compiler.types.union",
    "compiler.types.is_same_type", "compiler.packs.count", "compiler.packs.get",
    "compiler.packs.type_of", "compiler.copy", "compiler.move", "compiler.meta.set_location",
-   "compiler.diagnostics.assert", "compiler.import", "compiler.paste", "compiler.this_file", "compiler.assembler.place_label", "compiler.assembler.jump_to",
+   "compiler.diagnostics.assert", "compiler.diagnostics.report", "compiler.compiles",
+   "compiler.entities.of", "compiler.entities.none", "compiler.entities.create", "compiler.entities.declare",
+   "compiler.attributes.has", "compiler.attributes.get", "compiler.attributes.set", "compiler.attributes.remove",
+   "compiler.attributes.count", "compiler.attributes.at", "compiler.types.of",
+   "compiler.import", "compiler.paste", "compiler.this_file", "compiler.assembler.place_label", "compiler.assembler.jump_to",
    "compiler.assembler.jump_to_if", "compiler.assembler.label", "compiler.assembler.share_register"]
 
 -- Every primitive and control function is `std`'s or one the `compiler` table lists.

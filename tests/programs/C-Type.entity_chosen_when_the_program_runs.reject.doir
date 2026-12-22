@@ -1,0 +1,4 @@
+// An entity exists only at compile time, so a running program cannot ask about one it was given.
+// rejected: C-Type
+depth : (e: compiler.entity, n: std.u32) -> std.u32 => n
+main : (n: std.u32) -> std.u32 => depth(compiler.entities.of(depth), n)

@@ -1,0 +1,17 @@
+// What a block attached or reported is gone, whether or not it was accepted.
+// outcome: returned 3:u32
+Cold : type = { level : std.u32 }
+parse : () -> void => nothing
+
+attach : (e: compiler.entity, level: std.u32) -> void => compiler.attributes.set(e, Cold(level))
+refuse : (e: compiler.entity) -> void => compiler.diagnostics.report(e, ("no" : std.byte_pointer))
+
+attaches : std.u1 = compiler.compiles({ attach(compiler.entities.of(parse), (1 : std.u32)) })
+reports : std.u1 = compiler.compiles({ refuse(compiler.entities.of(parse)) })
+marked : std.u32 = compiler.attributes.count(Cold)
+
+main : () -> std.u32 = {
+    first : std.u32 = std.if(attaches, { 0 }, { 1 })
+    second : std.u32 = std.if(reports, { 0 }, { 2 })
+    compiler.stages.comptime_to_runtime(first `std.add` second `std.add` marked)
+}

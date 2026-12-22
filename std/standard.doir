@@ -22,3 +22,37 @@ export std : namespace = {
         compiler.paste(integer_path)
     }
 }
+
+// The attributes the core defines, by the names and numbers of the specification's `[AT-Core]`.
+// A declaration, and each part of one, is an entity that has some of these.
+export compiler : namespace = {
+    attributes : namespace = {
+        location : type = { file : std.byte_pointer; byte_start : std.u64; byte_end : std.u64; line : std.u32; column : std.u32; end_line : std.u32; end_column : std.u32 }
+        flags : type = { bits : std.u64 }
+        name : type = { text : std.byte_pointer }
+        symbol_name : type = { text : std.byte_pointer }
+        parent : type = { region : compiler.entity }
+        type_of : type = { type_entity : compiler.entity }
+        type_layout : type = { size_bits : std.u64; align_bits : std.u64; stride_bits : std.u64 }
+        comptime_value : type = { kind : std.u8; bits : std.u64; entity_reference : compiler.entity }
+        lowered_from : type = { source : compiler.entity; region_role : std.u8 }
+        effect_edge : type = { previous : compiler.entity; kind : std.u8 }
+        extra_successor : type = { label : compiler.entity }
+        physical_register : type = { kind : std.u8; register_index : std.u32; frame_offset : std.i32 }
+        code_span : type = { section : compiler.entity; start_offset : std.u64; end_offset : std.u64 }
+        linker_metadata : type = { binding : std.u8; visibility : std.u8; section_group : std.byte_pointer; initialization_priority : std.i32 }
+        intrinsic_id : type = { id : std.u32 }
+        field_layout : type = { offset_bits : std.u64 }
+        abi_override : type = { abi : compiler.entity }
+        mangler_override : type = { hook : compiler.entity; mode : std.u8 }
+        no_alias : type = { scope : compiler.entity }
+        alias_scope : type = { scope : compiler.entity }
+        declared_type : type = { written : compiler.entity }
+        value : type = { kind : std.u8; target : compiler.entity }
+        argument : type = { value : compiler.entity }
+        path : type = { text : std.byte_pointer }
+        constant : type = { text : std.byte_pointer }
+        signature : type = { result : compiler.entity; declaration : compiler.entity }
+        parameter : type = { kind : std.u8; type_entity : compiler.entity; default_value : compiler.entity }
+    }
+}

@@ -535,7 +535,7 @@ struct doir_attr_signature {
 
 struct doir_attr_parameter {
     uint8_t kind;
-    uint32_t type;
+    uint32_t type_entity;
     uint32_t default_value;
 };
 
