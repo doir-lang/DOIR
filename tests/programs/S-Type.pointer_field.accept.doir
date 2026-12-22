@@ -1,0 +1,13 @@
+// A field whose type is a type call, which is hoisted to a line before the type, and a type written `_`.
+// outcome: returned 7:u32
+Node : type = {
+    value : std.u32
+    next : compiler.types.pointer(Node)
+}
+main : () -> std.u32 = {
+    node : _ = std.stack.allocate(Node)
+    second := std.stack.allocate(Node)
+    std.pointers.store(std.types.field_pointer(second, Node.value), (7 : std.u32))
+    std.pointers.store(std.types.field_pointer(node, Node.next), second)
+    std.pointers.load(node `std.types.field_pointer` Node.next) |> std.types.field_pointer(Node.value) |> std.pointers.load()
+}

@@ -312,7 +312,7 @@ def Ending.of : TypeExpr → Ending
 mutual
 /-- **[S-Type]** A surface type as a DOIR IR type: a type call is hoisted to a `t : type = …` line before the line that uses it. -/
 partial def lowerType : SType → D (List Decl × TypeExpr)
-  | .path p => pure ([], .path p)
+  | .path p => pure ([], if p.segs == ["_"] then .deduce else .path p)
   | .call f arguments => do
     let (ds, ps) ← atoms arguments
     let n ← temp
@@ -381,8 +381,11 @@ partial def lineFor (name : Name) (ty : TypeExpr) : SExpr → D (List Decl)
       | .flatten => .call ⟨["compiler", "calls", "flatten"]⟩ (f :: ps)
     pure (ds ++ [line name ty v])
   | .block ss => do
-    if ty.isMarker "namespace" || ty.isMarker "type" then
-      pure [line name ty (.block (← declarations ss (fields := ty.isMarker "type")))]
+    if ty.isMarker "namespace" then pure [line name ty (.block (← declarations ss))]
+    else if ty.isMarker "type" then
+      -- A field's type call is hoisted out of the type, which holds only fields.
+      let (hoisted, fields) := (← declarations ss (fields := true)).partition fun d => d.value.isSome && d.name.startsWith "%\"surface "
+      pure (hoisted ++ [line name ty (.block fields)])
     else pure [line name ty (.block (← stmts ss (.of ty)))]
   | .function ps r body => do
     unless ty == .deduce do
