@@ -127,7 +127,7 @@ def check (copies : System.FilePath) : IO UInt32 := do
     else surfaceAccept := surfaceAccept.push f
   if ← (v1 / "tests" / "syntax").isDir then
     -- v1 files that use what v2 dropped from the text, call modifiers `inline`/`flatten`/`tail` and `<"file":line:column>` locations, are rejects here.
-    for f in ← filesUnder v1 (fun n => n.endsWith ".doir" && !n.endsWith ".reject.doir")
+    for f in ← filesUnder v1 (fun n => n.endsWith ".doir" && !n.endsWith ".bin.doir" && !n.endsWith ".reject.doir")
         (fun d => d == v1 / "mizu") do
       let text ← IO.FS.readFile f
       if usesCallModifier text || usesLocation text then irReject := irReject.push f
