@@ -214,6 +214,9 @@ def LowerContext.storeField (c : LowerContext) (i k : Nat) (base : MizuRegister)
     if isAggregate fieldType then c.copy fieldType address (virtual value)
     else emitMizu { opcode := .store, modifier := storage (← c.scalar fieldType), a := address, b := virtual value }
 
+/-- A `yield`, which lets another thread run (`[MZ-Thread]`): the lowering puts one right before each synchronizing operation, an atomic, a fence, a `wait` or a `wake`, where the reference semantics pauses a thread (`[OS-Thread]`). -/
+def emitYield : Lowering Unit := emitMizu { opcode := .yield }
+
 /-- The Mizu instructions of one operation. -/
 def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (arguments : List Reg)
     (immediates : List Int) (destination : Option Reg) : Lowering Unit := do
@@ -240,6 +243,7 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
     let some ordering := orderingOfImmediate o | lowerFail "M-Lower" "an atomic takes an ordering"
     let s ← c.scalar ty
     let modifier : _root_.Mizu.Modifier := .atomic s ordering
+    emitYield
     match rest with
     | [] => emitMizu { opcode := mizu, modifier, d, a := v a }
     | [b] => emitMizu { opcode := mizu, modifier, d, a := v a, b := v b }
@@ -345,6 +349,7 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
     emitMizu { opcode := .loadImmediate, d, immediate := a }
   | .fence, [], [o], _, _ =>
     let some ordering := orderingOfImmediate o | lowerFail "M-Lower" "a fence takes an ordering"
+    emitYield
     emitMizu { opcode := .fence, modifier := .ordering ordering }
   | .trap, _, _, _, _ => emitMizu { opcode := .trap, immediate := Trap.unreachable.code }
   | .aggMake, fields, _, _, _ =>
@@ -392,7 +397,8 @@ def LowerContext.tailArguments (c : LowerContext) (arguments : List Reg) : Lower
 Machine register `r` is virtual register `r + 1`.
 A scalar operation is the Mizu instruction with the same meaning, its modifier the operation's type; an aggregate lives in stack storage the function allocates on entry, and its register holds the storage's address.
 An aggregate argument is passed as that address, and the callee copies it into its own storage; a function returning an aggregate takes, before its arguments, the address its result goes to.
-A call of `std.os.threads.start`, `join`, `wait` or `wake` is the instruction of `[MZ-Thread]`, `start` a `forkCall`; any other call stays abstract. -/
+A call of `std.os.threads.start`, `join`, `wait` or `wake` is the instruction of `[MZ-Thread]`, `start` a `forkCall`; any other call stays abstract.
+Mizu switches threads only at a `yield` and the thread operations, so a `yield` comes right before each atomic, fence, `wait` and `wake`, where the reference semantics pauses a thread (`[OS-Thread]`), and a prototype the host binds yields before it calls the host (`[MZ-HostFunction]`): under the same schedule both interleave the same way. -/
 def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
   | .operation operation ty arguments immediates destination => c.operation operation ty arguments immediates destination
   | .call f arguments destination => do
@@ -401,8 +407,12 @@ def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
     match callee.name, arguments with
     | "std.os.threads.start", [entry, argument] => emitVirtual (.forkCall d (virtual entry) (virtual argument))
     | "std.os.threads.join", [thread] => emitMizu { opcode := .join, d, a := virtual thread }
-    | "std.os.threads.wait", [p, expected] => emitMizu { opcode := .wait, d, a := virtual p, b := virtual expected }
-    | "std.os.threads.wake", [p, count] => emitMizu { opcode := .wake, d, a := virtual p, b := virtual count }
+    | "std.os.threads.wait", [p, expected] => do
+      emitYield
+      emitMizu { opcode := .wait, d, a := virtual p, b := virtual expected }
+    | "std.os.threads.wake", [p, count] => do
+      emitYield
+      emitMizu { opcode := .wake, d, a := virtual p, b := virtual count }
     | _, _ =>
       if isAggregate callee.result then
         emitVirtual (.call f ((destination.map virtual).getD c.discard :: arguments.map virtual) none)
@@ -645,7 +655,7 @@ The heap keeps its state in five words past the module's statics, where the grap
 - A block is the next multiple of its alignment past a word holding its size in bytes, at the end of what the heap has used, which it grows the region past with `mizu.memory.grow` when it must.
   Freeing the last live block starts the region over, so a program that frees everything it allocates never runs out of the region.
 - Freeing, or reallocating, what the heap did not give is undefined (`[OS-Heap]`), and this heap does not detect it.
-- Neither the heap's code nor `mizu.memory.grow` lets another thread run first, so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
+- Neither the heap's code nor `mizu.memory.grow`'s function holds a `yield` (`[MZ-HostFunction]`), so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
   That is also what makes the heap safe with threads on Lean Mizu, which switches threads only there; an engine that runs threads in parallel must run a heap call as one step, as if under a lock.
 - Its accesses to its state are plain accesses of the thread that calls it, so a recording (`[MZ-Record]`) of two threads using the heap shows them racing on its state, a race the reference heap does not have.
 

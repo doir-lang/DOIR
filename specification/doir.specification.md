@@ -2090,6 +2090,7 @@ The lines are:
 - `// host: unwinding`: `doir.unwind` is bound to a host function that unwinds (`[H-Unwind]`);
 - `// emits: FUNCTION OPERATION`: the lowered function contains the operation, by its mnemonic.
 
+Every run's host binds `doir.difference(left: u64, right: u64) -> u64` to `left - right`, as well as what the reference host binds, so a program can pass a host more than one argument and use what it gives (`I-Extern`).
 Its other `//` lines say what the program shows.
 Every program goes through the whole pipeline, `[P-Read]`, `[X-Lower]`, `[WF-Module]` and `[IR-Run]`, and `doir-reference --self-test` checks each against its verdict, on the graph, the machine tier and Mizu (`13_Examples`).
 
@@ -4386,7 +4387,7 @@ Mizu is a register machine.
 Its instructions are three-address with an optional fourth field: every instruction names up to four registers, `d a b c`, in that order — the destination, the sources, then the optional extra — and an immediate.
 An omitted register is `x0`, which reads as zero and discards what is written to it, so a slot of zeros names `x0` everywhere.
 
-There are 69 instructions.
+There are 70 instructions.
 Widths, signedness, float formats and memory orderings are not separate instructions but a *modifier* on one: `add.32` and `add.8` are the same instruction, as are `less+` and `less-`.
 Many operations are spellings rather than instructions of their own:
 
@@ -4401,7 +4402,7 @@ Many operations are spellings rather than instructions of their own:
 | return | `jump_register ra` |
 | an overflow test | `add.w d a b c`: `c` gets whether the addition overflowed |
 
-The groups are values (3), integer arithmetic (18), floating point (13), memory (6), the stack (5), control (4), leaving (3), atomics (13) and threads (4).
+The groups are values (3), integer arithmetic (18), floating point (13), memory (6), the stack (5), control (4), leaving (3), atomics (13) and threads (5).
 There is no SIMD, no foreign-function call and no half-precision float: those are libraries or host calls.
 
 Instructions run on two kinds of code (`03_Machine`).
@@ -4446,7 +4447,7 @@ inductive Modifier where
 
 ### Instructions
 
-### **[MZ-Opcode] The 69 instructions.**
+### **[MZ-Opcode] The 70 instructions.**
 
 ```lean
 inductive Opcode where
@@ -4473,7 +4474,7 @@ inductive Opcode where
   | atomicExchange | atomicMinimum | atomicMaximum | atomicCompareExchange
   | atomicFloatAdd | atomicFloatSubtract
   -- threads
-  | fork | join | wait | wake
+  | fork | join | wait | wake | yield
   deriving DecidableEq, Repr, Inhabited, Hashable
 ```
 
@@ -4552,6 +4553,7 @@ def Opcode.mnemonic : Opcode → String
   | .join => "join"
   | .wait => "wait"
   | .wake => "wake"
+  | .yield => "yield"
 ```
 
 ### **[MZ-Inst] An instruction**
@@ -4583,7 +4585,7 @@ A jump's `d` is the link register it writes the return address to.
 ```lean
 def Opcode.reads : Opcode → List Field
   | .loadImmediate | .stackPop | .readStackPointer | .jump | .trap | .halt
-  | .host | .fork | .fence => []
+  | .host | .fork | .fence | .yield => []
   | .addImmediate | .stackAllocate | .not | .extend | .floatNegate | .floatSquareRoot | .floatToInteger
   | .integerToFloat | .floatConvert | .load | .loadVolatile | .stackPush | .setStackPointer
   | .jumpIf | .jumpIfNot | .jumpRegister | .atomicLoad | .join => [.a]
@@ -4657,24 +4659,12 @@ Encoding then decoding gives the module back (`[MZ-ModuleRoundTrip]` in `Proofs/
 `frozenOpcodes v` lists the opcodes of format version `v` in code order, written out a second time so that changing `Opcode.all` alone fails `lake build`.
 A module records its version, so changing an opcode's code, adding an opcode or removing one means adding a version here with its list and making it `moduleFormatVersion`; a decoder then never reads one version's codes as another's.
 The freeze is of the codes, not the mnemonics (`[MZ-Mnemonic]`), which are text and may be renamed without a new version.
+Version 2 appends `yield` to version 1's opcodes, so every opcode of version 1 keeps its code.
 
 ```lean
 def frozenOpcodes : Nat → Option (List Opcode)
-  | 1 => some
-    [.loadImmediate, .addImmediate, .select,
-     .add, .subtract, .multiply, .divide, .remainder, .and, .or, .xor, .not, .shiftLeft,
-     .shiftRight, .rotateLeft, .rotateRight, .equal, .notEqual, .less, .lessEqual, .extend,
-     .floatAdd, .floatSubtract, .floatMultiply, .floatDivide, .floatNegate, .floatSquareRoot,
-     .floatEqual, .floatNotEqual, .floatLess, .floatLessEqual, .floatToInteger, .integerToFloat,
-     .floatConvert,
-     .load, .store, .loadVolatile, .storeVolatile, .copy, .fence,
-     .stackAllocate, .stackPush, .stackPop, .readStackPointer, .setStackPointer,
-     .jump, .jumpIf, .jumpIfNot, .jumpRegister,
-     .trap, .halt, .host,
-     .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
-     .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
-     .atomicFloatAdd, .atomicFloatSubtract,
-     .fork, .join, .wait, .wake]
+  | 1 => some versionOneOpcodes
+  | 2 => some (versionOneOpcodes ++ [.yield])
   | _ => none
 ```
 
@@ -4690,7 +4680,7 @@ Mizu has nothing above the hardware level:
   Each thread's stack grows down from its own top (`Limits.threadStackTop`), and running past its bottom traps with `stackOverflow`; the region a program allocates in grows up from `memoryBase` when it calls `mizu.memory.grow` (`[MZ-Grow]`).
   Mizu has no heap of its own: an allocator, such as the one DOIR's backend links into its programs, is ordinary code that gets its memory from `mizu.memory.grow`.
 - **Threads** share the memory and have their own registers and stack.
-  They run one at a time and switch only where the reference semantics' threads do (`[MZ-Thread]`), so Lean Mizu is sequentially consistent: stronger than the memory model, which is a valid refinement of it.
+  They run one at a time and switch only at `yield` and the thread operations (`[MZ-Thread]`), so Lean Mizu is sequentially consistent: stronger than the memory model, which is a valid refinement of it.
   A run can record its memory events as an execution of the memory model (`[MZ-Record]`), and every execution it records is consistent (`[MZ-Sound]`).
 
 Two kinds of code run here.
@@ -4825,7 +4815,7 @@ The region starts at `memoryBase`, empty, and its bytes read as 0 until written,
 
 This is Mizu's one binding of its own, which every Mizu runs without asking the host: a program declares it as a prototype of one parameter that returns a word.
 Mizu has no heap; a source language's allocator is ordinary code that gets its memory here, as DOIR's is (`[M-Heap]`).
-Growing acts only on Mizu's own state, so it is not an event (`[MZ-Event]`) and not a synchronizing operation: it does not let another thread run first (`[MZ-Thread]`) and a recording does not record it (`[MZ-Record]`).
+Growing acts only on Mizu's own state, so it is not an event (`[MZ-Event]`) and not a synchronizing operation: its prototype's function does not `yield` first (`[MZ-HostFunction]`) and a recording does not record it (`[MZ-Record]`).
 The region bounds what an allocator is given, not what a program may touch: an access outside it but inside memory is no trap (`[MZ-Bounds]`).
 
 ```lean
@@ -4986,10 +4976,11 @@ A thread ends with `halt`, its result in `a0`; when the main thread, number 0, e
 `join d a` waits for thread `a` to end and gives its result; joining the main thread, oneself, no thread, or a thread another join has taken, is undefined.
 `wait d a b` reads the `u32` at `a`, trapping with `outOfBounds` when it is not in memory: if it is not `b`, it gives 1 at once, and otherwise the thread sleeps until a `wake` of `a` wakes it, and gives 0.
 `wake d a b` wakes up to `b` of the threads sleeping on `a`, those that slept first first, and gives how many it woke.
+`yield` lets another thread run: the thread stays ready, and goes on at the next instruction when the schedule picks it again.
 
 Threads run one at a time.
-A thread runs until it forks, joins, waits, wakes or ends, or reaches an instruction that lets another thread run first (`Opcode.yieldsFirst`), except a call of one of Mizu's own bindings (`[MZ-Grow]`); then the schedule picks the next thread among the ready ones.
-These are the points where DOIR's reference semantics switches threads, in the same order, so under the same schedule the two interleave the same way (`[OS-Thread]`).
+A thread runs until it forks, joins, waits, wakes, yields or ends; then the schedule picks the next thread among the ready ones.
+No other instruction lets another thread run, so the code decides where threads switch: a frontend puts a `yield` where its source language's threads switch, as DOIR's backend does before each synchronizing operation, so under the same schedule the two interleave the same way (`[OS-Thread]`), and a prototype the host binds yields before it calls the host (`[MZ-HostFunction]`).
 A recording run records the thread operations as `[MZ-Record]` says.
 Each loop of the scheduler (`Scheduler.step`) is one step of the `fuel`.
 
@@ -5043,7 +5034,7 @@ def SlotProgram.codeTargets (p : SlotProgram) : Array Bool :=
 ### **[MZ-Step] One step of slot code.**
 
 `jump d i` continues at slot `i`, writing the return address of the next slot to `d`; `jump_if a i` and `jump_if_not a i` jump when `a` is, or is not, 1; `jump_register d a` jumps to the code address in `a`, a return address or a function's address, writing the return address to `d`, and traps `invalidCodeAddress` at any other address (`SlotProgram.slotAt`).
-`host i` calls prototype `i` on the argument registers and puts its result in `a0`, or 0 when it gives none; `halt` ends the thread with `a0`; `trap` stops with its trap.
+`host i` calls prototype `i` on the argument registers and puts its result in `a0`, or 0 when it gives none; `halt` ends the thread with `a0`; `trap` stops with its trap; `yield` lets another thread run and goes on at the next slot.
 Every other instruction runs through `execute` (`[MZ-Execute]`).
 A `load_immediate` does so with the value in the data slot after it as its immediate, and goes on after that slot; it stops with a fault when that slot holds no data.
 
@@ -5055,11 +5046,6 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
   | none => stop (.fault s!"the program counter {t.programCounter} is outside the code")
   | some (.data _) => stop (.fault s!"slot {t.programCounter} holds data, not an instruction")
   | some (.instruction i) =>
-  let prototype : Option Prototype := if i.opcode == .host then p.prototypes[i.immediate.toNat]? else none
-  let yields := i.opcode.yieldsFirst && !(prototype.map (·.isMizuBinding)).getD false
-  if yields && !t.yielded then (shared, { t with yielded := true }, .yield)
-  else
-  let t := { t with yielded := false }
   let next := t.programCounter + 1
   let returnTo := BitVec.ofNat 64 (codeBase + 16 * next)
   -- Run `i` through `execute`, and go on at `next`.
@@ -5093,7 +5079,7 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
     | none => stop (.fault s!"there is no trap {i.immediate}")
   | .halt => (shared, t, .finish (t.read (argument 0)))
   | .host =>
-    match prototype with
+    match p.prototypes[i.immediate.toNat]? with
     | none => stop (.fault s!"there is no prototype {i.immediate}")
     | some q =>
       let words := (List.range q.parameters).map fun k => t.read (argument k)
@@ -5116,6 +5102,7 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
       (shared, { t.write i.d 1 with programCounter := next }, .run)
     else (shared, { t with pending := i.d }, .wait address)
   | .wake => (shared, { t with pending := i.d }, .wake (t.read i.a).toNat ((t.read i.b).toNat % 2 ^ 32))
+  | .yield => (shared, { t with programCounter := next }, .yield)
   | _ => run i next
 ```
 
@@ -5167,7 +5154,7 @@ Small threaded slot programs, run under several schedules: each recording is con
 
 #### Growing memory
 
-`mizu.memory.grow` gives the old end of the region, refuses past `Limits.growCapacity` or the stacks, leaving the region as it was, records no event, and does not let another thread run first (`[MZ-Grow]`).
+`mizu.memory.grow` gives the old end of the region, refuses past `Limits.growCapacity` or the stacks, leaving the region as it was, and records no event (`[MZ-Grow]`).
 
 ### Virtual code
 
@@ -5212,15 +5199,16 @@ structure VirtualProgram where
 
 ### **[MZ-HostFunction] A prototype is a function whose code calls the host.**
 
-Prototype `index`, of `n` parameters, is the function of parameters `a0 … a(n-1)` whose code is `host index [a0 … a(n-1)] a0` then `ret a0`.
-So a call, a call through an address or a tail call of a prototype is one of a definition, which takes a frame (`[MZ-Frame]`) of `16 + 8 n` bytes, rounded up to a multiple of 16, and its `host` lets another thread run first unless it is one of Mizu's own bindings, as slot code's `host` does.
+Prototype `index`, of `n` parameters, is the function of parameters `a0 … a(n-1)` whose code is `yield`, then `host index [a0 … a(n-1)] a0`, then `ret a0`; for one of Mizu's own bindings (`[MZ-Grow]`), which is no synchronizing operation, the code has no `yield`.
+So a call, a call through an address or a tail call of a prototype is one of a definition, which takes a frame (`[MZ-Frame]`) of `16 + 8 n` bytes, rounded up to a multiple of 16, and lets another thread run before it calls the host, as DOIR's reference semantics does at a host call (`[MZ-Thread]`).
 A call of a prototype with another number of arguments is a fault, as for any function, and one of a prototype nothing is bound to is too (`[MZ-Host]`).
 The frame is stack a prototype's call did not use to take: DOIR's `[Refine]` lets an engine overflow its stack earlier than the reference does.
 
 ```lean
 def Prototype.function (q : Prototype) (index : Nat) : VirtualFunction :=
   let parameters := (List.range q.parameters).map argument
-  { parameters, code := #[.host index parameters (some (argument 0)), .ret (some (argument 0))] }
+  let call : Array Virtual := #[.host index parameters (some (argument 0)), .ret (some (argument 0))]
+  { parameters, code := if q.isMizuBinding then call else #[.instruction { opcode := .yield }] ++ call }
 ```
 
 ### **[MZ-Frame] A call of virtual code takes a frame of its thread's stack**
@@ -5257,7 +5245,7 @@ def takeFrame (function : VirtualFunction) (stackPointer stackLimit : Nat) (limi
 A thread's first step calls its first function.
 A call takes a frame (`[MZ-Frame]`) and pushes a call; `ret` gives the frame back, pops the call, restores the stack pointer to what it was at the call, and gives the caller the result, or 0 when it returns nothing; the thread ends when its first call returns.
 A tail call gives its frame back first, then makes the call in its caller's place.
-A `host` item calls its prototype on its arguments (`[MZ-Host]`), after letting another thread run unless it is one of Mizu's own bindings, as slot code's `host` does; a prototype that gives nothing gives 0, and a `host` item with another number of arguments than the prototype takes is a fault.
+A `host` item calls its prototype on its arguments (`[MZ-Host]`); a prototype that gives nothing gives 0, and a `host` item with another number of arguments than the prototype takes is a fault.
 
 ```lean
 def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Nat)) (host : Host) (limits : Limits)
@@ -5313,9 +5301,7 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
     | none => stop (.fault s!"there is no prototype {j}")
     | some q =>
       if arguments.length != q.parameters then stop (.fault s!"prototype `{q.name}` takes {q.parameters} arguments")
-      else if !q.isMizuBinding && !t.yielded then (shared, { t with yielded := true }, .yield)
       else
-      let t := { t with yielded := false }
       match shared.callPrototype host q (arguments.map frame.read) limits with
       | .error why => (shared, t, .stop why)
       | .ok (shared, value) =>
@@ -5343,9 +5329,6 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
             stackLimit := limits.threadStackLimit n }
         (shared, { t with pending := d }, .fork child)
   | some (.instruction i) =>
-  if i.opcode.yieldsFirst && !t.yielded then (shared, { t with yielded := true }, .yield)
-  else
-  let t := { t with yielded := false }
   let jumpTo (l : Int) : Shared × VirtualThread × Pause VirtualThread :=
     match (labels[frame.function]?.getD {})[l.toNat]? with
     | some k => (shared, { t with frames := { frame with programCounter := k } :: callers }, .run)
@@ -5372,6 +5355,7 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
       (shared, continueWith (frame.write i.d 1) t, .run)
     else (shared, { t with pending := i.d }, .wait address)
   | .wake => (shared, { t with pending := i.d }, .wake (frame.read i.a).toNat ((frame.read i.b).toNat % 2 ^ 32))
+  | .yield => (shared, continueWith frame t, .yield)
   | _ =>
     -- Only the events and the recording outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
     let events := shared.events
@@ -5563,6 +5547,7 @@ Machine register `r` is virtual register `r + 1`.
 A scalar operation is the Mizu instruction with the same meaning, its modifier the operation's type; an aggregate lives in stack storage the function allocates on entry, and its register holds the storage's address.
 An aggregate argument is passed as that address, and the callee copies it into its own storage; a function returning an aggregate takes, before its arguments, the address its result goes to.
 A call of `std.os.threads.start`, `join`, `wait` or `wake` is the instruction of `[MZ-Thread]`, `start` a `forkCall`; any other call stays abstract.
+Mizu switches threads only at a `yield` and the thread operations, so a `yield` comes right before each atomic, fence, `wait` and `wake`, where the reference semantics pauses a thread (`[OS-Thread]`), and a prototype the host binds yields before it calls the host (`[MZ-HostFunction]`): under the same schedule both interleave the same way.
 
 ```lean
 def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
@@ -5573,8 +5558,12 @@ def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
     match callee.name, arguments with
     | "std.os.threads.start", [entry, argument] => emitVirtual (.forkCall d (virtual entry) (virtual argument))
     | "std.os.threads.join", [thread] => emitMizu { opcode := .join, d, a := virtual thread }
-    | "std.os.threads.wait", [p, expected] => emitMizu { opcode := .wait, d, a := virtual p, b := virtual expected }
-    | "std.os.threads.wake", [p, count] => emitMizu { opcode := .wake, d, a := virtual p, b := virtual count }
+    | "std.os.threads.wait", [p, expected] => do
+      emitYield
+      emitMizu { opcode := .wait, d, a := virtual p, b := virtual expected }
+    | "std.os.threads.wake", [p, count] => do
+      emitYield
+      emitMizu { opcode := .wake, d, a := virtual p, b := virtual count }
     | _, _ =>
       if isAggregate callee.result then
         emitVirtual (.call f ((destination.map virtual).getD c.discard :: arguments.map virtual) none)
@@ -5615,7 +5604,7 @@ The heap keeps its state in five words past the module's statics, where the grap
 - A block is the next multiple of its alignment past a word holding its size in bytes, at the end of what the heap has used, which it grows the region past with `mizu.memory.grow` when it must.
   Freeing the last live block starts the region over, so a program that frees everything it allocates never runs out of the region.
 - Freeing, or reallocating, what the heap did not give is undefined (`[OS-Heap]`), and this heap does not detect it.
-- Neither the heap's code nor `mizu.memory.grow` lets another thread run first, so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
+- Neither the heap's code nor `mizu.memory.grow`'s function holds a `yield` (`[MZ-HostFunction]`), so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
   That is also what makes the heap safe with threads on Lean Mizu, which switches threads only there; an engine that runs threads in parallel must run a heap call as one step, as if under a lock.
 - Its accesses to its state are plain accesses of the thread that calls it, so a recording (`[MZ-Record]`) of two threads using the heap shows them racing on its state, a race the reference heap does not have.
 

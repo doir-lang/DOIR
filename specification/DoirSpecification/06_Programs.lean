@@ -13,6 +13,7 @@ The lines are:
 - `// host: unwinding`: `doir.unwind` is bound to a host function that unwinds (`[H-Unwind]`);
 - `// emits: FUNCTION OPERATION`: the lowered function contains the operation, by its mnemonic.
 
+Every run's host binds `doir.difference(left: u64, right: u64) -> u64` to `left - right`, as well as what the reference host binds, so a program can pass a host more than one argument and use what it gives (`I-Extern`).
 Its other `//` lines say what the program shows.
 Every program goes through the whole pipeline, `[P-Read]`, `[X-Lower]`, `[WF-Module]` and `[IR-Run]`, and `doir-reference --self-test` checks each against its verdict, on the graph, the machine tier and Mizu (`13_Examples`).
 -/
@@ -43,10 +44,15 @@ def parseArgument (s : String) : Except String Value := do
 def fair : List Schedule := [roundRobin, fun k => 3 * k + 1]
 def everySchedule : List Schedule := fair ++ [fun _ => 0]
 
-/-- The reference host, with `doir.unwind` bound to a host function that unwinds. -/
+/-- The host of the worked programs: the reference host, with `doir.difference` bound to the difference of its two `u64` arguments. -/
+def corpusHost : Doir.Host
+  | "doir.difference", [.int 64 left, .int 64 right] => some (.returned (some (.int 64 (left - right))))
+  | name, arguments => defaultHost name arguments
+
+/-- The host of the worked programs, with `doir.unwind` bound to a host function that unwinds. -/
 def unwindingHost : Doir.Host
   | "doir.unwind", _ => some .unwound
-  | name, arguments => defaultHost name arguments
+  | name, arguments => corpusHost name arguments
 
 structure Case where
   tag : String
@@ -59,7 +65,7 @@ structure Case where
   outcome : Option String := none
   events : List String := []
   schedules : List Schedule := [roundRobin]
-  host : Doir.Host := defaultHost
+  host : Doir.Host := corpusHost
   emits : List (String × String) := []
 
 /-- Read a corpus file: its name says the tag, the case and the verdict's kind, its leading `//` lines the rest. -/

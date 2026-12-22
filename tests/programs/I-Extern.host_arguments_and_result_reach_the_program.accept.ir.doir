@@ -1,0 +1,17 @@
+// A prototype of two arguments whose result the program uses (`[I-Extern]`): the host gets both arguments in order and gives back their difference, which the program doubles.
+// On Mizu the prototype is a generated function that calls the host on its argument registers and returns `a0` (`[MZ-HostFunction]`), so it must pass both and keep the result.
+// event: extern doir.difference(10:u64, 3:u64) = 7:u64
+// outcome: returned 14:u64
+
+doir : namespace = {
+    difference : (left: std.u64, right: std.u64) -> std.u64
+}
+main : () -> std.u64 = {
+    ten_constant : std.u64 = 10
+    ten : std.u64 = compiler.stages.comptime_to_runtime(ten_constant)
+    three_constant : std.u64 = 3
+    three : std.u64 = compiler.stages.comptime_to_runtime(three_constant)
+    difference : std.u64 = doir.difference(ten, three)
+    result : std.u64 = std.integer.add(difference, difference)
+    _ : _ = compiler.return(result)
+}
