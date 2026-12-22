@@ -685,10 +685,10 @@ def lower (p : MProgram) : Check VirtualProgram := do
       | none =>
         functions := functions.push (.prototype
           { name := signature.name, parameters, returns := signature.result != .void })
-  if !usesHeap then return { functions, addresses := functionAddresses, image }
+  if !usesHeap then return .ofEntries functions functionAddresses image
   -- The heap's functions have addresses no function or static of the module has: one byte each past its state.
   let heapAddresses := (List.range 4).toArray.map fun k => state + 40 + k
-  pure { functions := functions ++ (heapLibrary state heap).toArray, addresses := functionAddresses ++ heapAddresses, image }
+  pure (.ofEntries (functions ++ (heapLibrary state heap).toArray) (functionAddresses ++ heapAddresses) image)
 
 /-! ## Running machine code -/
 

@@ -5044,6 +5044,8 @@ def SlotProgram.codeTargets (p : SlotProgram) : Array Bool :=
 
 `jump d i` continues at slot `i`, writing the return address of the next slot to `d`; `jump_if a i` and `jump_if_not a i` jump when `a` is, or is not, 1; `jump_register d a` jumps to the code address in `a`, a return address or a function's address, writing the return address to `d`, and traps `invalidCodeAddress` at any other address (`SlotProgram.slotAt`).
 `host i` calls prototype `i` on the argument registers and puts its result in `a0`, or 0 when it gives none; `halt` ends the thread with `a0`; `trap` stops with its trap.
+Every other instruction runs through `execute` (`[MZ-Execute]`).
+A `load_immediate` does so with the value in the data slot after it as its immediate, and goes on after that slot; it stops with a fault when that slot holds no data.
 
 ```lean
 def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared : Shared) (t : SlotThread) :
@@ -5060,10 +5062,21 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
   let t := { t with yielded := false }
   let next := t.programCounter + 1
   let returnTo := BitVec.ofNat 64 (codeBase + 16 * next)
+  -- Run `i` through `execute`, and go on at `next`.
+  let run (i : Instruction) (next : Nat) :=
+    -- Only the events and the recording outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
+    let events := shared.events
+    let recording := shared.recording
+    match execute i (fun field => t.read (i.field field)) shared t.stackPointer t.stackLimit limits with
+    | .error why => ({ events, recording }, t, .stop why)
+    | .ok effect =>
+      let t := effect.writes.foldl (fun t (field, v) => t.write (i.field field) v) t
+      (effect.shared, { t with stackPointer := effect.stackPointer, programCounter := next }, .run)
   match i.opcode with
   | .loadImmediate =>
+    -- [MZ-Slot] The immediate is the value in the data slot after the instruction.
     match p.code[next]? with
-    | some (.data v) => (shared, { t.write i.d v with programCounter := next + 1 }, .run)
+    | some (.data v) => run { i with immediate := v.toInt } (next + 1)
     | _ => stop (.fault s!"the `loadImmediate` at slot {t.programCounter} has no data slot")
   | .jump => (shared, { t.write i.d returnTo with programCounter := i.immediate.toNat }, .run)
   | .jumpIf | .jumpIfNot =>
@@ -5103,15 +5116,7 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
       (shared, { t.write i.d 1 with programCounter := next }, .run)
     else (shared, { t with pending := i.d }, .wait address)
   | .wake => (shared, { t with pending := i.d }, .wake (t.read i.a).toNat ((t.read i.b).toNat % 2 ^ 32))
-  | _ =>
-    -- Only the events and the recording outlive a stop, so keeping just them leaves `shared` unshared and its memory is updated in place.
-    let events := shared.events
-    let recording := shared.recording
-    match execute i (fun field => t.read (i.field field)) shared t.stackPointer t.stackLimit limits with
-    | .error why => ({ events, recording }, t, .stop why)
-    | .ok effect =>
-      let t := effect.writes.foldl (fun t (field, v) => t.write (i.field field) v) t
-      (effect.shared, { t with stackPointer := effect.stackPointer, programCounter := next }, .run)
+  | _ => run i next
 ```
 
 ### **[MZ-Run] Running slot code**
@@ -5173,7 +5178,7 @@ Small threaded slot programs, run under several schedules: each recording is con
 - `instruction i`: any instruction but `jump_register`, `host`, `halt` and `fork`; a jump's immediate is a label, and a jump never links.
 - `label l`: where jumps to `l` go.
 - `call f arguments result`, `callIndirect target arguments result`: call function `f`, or the function whose address is in `target`, on the words in `arguments`, putting its result in `result`.
-  A prototype's call is the host's (`[MZ-Host]`).
+- `host j arguments result`: call prototype `j` on the words in `arguments`, putting what it gives in `result` (`[MZ-Host]`); it is the code of a prototype's function (`Prototype.function`).
 - `tailCall f arguments`, `tailCallIndirect target arguments`: replace this function's call with that one.
 - `ret value`: return `value`, or nothing.
 - `forkCall d target argument`: start a thread that calls the function at `target` on `argument` and ends with its result; `d` gets the thread's number, as for `fork`.
@@ -5184,6 +5189,7 @@ inductive Virtual where
   | label (l : Nat)
   | call (f : Nat) (arguments : List Register) (result : Option Register)
   | callIndirect (target : Register) (arguments : List Register) (result : Option Register)
+  | host (index : Nat) (arguments : List Register) (result : Option Register)
   | tailCall (f : Nat) (arguments : List Register)
   | tailCallIndirect (target : Register) (arguments : List Register)
   | ret (value : Option Register)
@@ -5193,14 +5199,28 @@ inductive Virtual where
 
 ### **[MZ-VirtualProgram] A virtual program**
 
-: its functions, each function's address, and the initial contents of memory.
+: its functions, the prototypes its `host` items name by index, each function's address, and the initial contents of memory.
 
 ```lean
 structure VirtualProgram where
-  functions : Array VirtualEntry
+  functions : Array VirtualFunction
+  prototypes : Array Prototype
   addresses : Array Nat
   image : List (Nat × UInt8)
   deriving Inhabited
+```
+
+### **[MZ-HostFunction] A prototype is a function whose code calls the host.**
+
+Prototype `index`, of `n` parameters, is the function of parameters `a0 … a(n-1)` whose code is `host index [a0 … a(n-1)] a0` then `ret a0`.
+So a call, a call through an address or a tail call of a prototype is one of a definition, which takes a frame (`[MZ-Frame]`) of `16 + 8 n` bytes, rounded up to a multiple of 16, and its `host` lets another thread run first unless it is one of Mizu's own bindings, as slot code's `host` does.
+A call of a prototype with another number of arguments is a fault, as for any function, and one of a prototype nothing is bound to is too (`[MZ-Host]`).
+The frame is stack a prototype's call did not use to take: DOIR's `[Refine]` lets an engine overflow its stack earlier than the reference does.
+
+```lean
+def Prototype.function (q : Prototype) (index : Nat) : VirtualFunction :=
+  let parameters := (List.range q.parameters).map argument
+  { parameters, code := #[.host index parameters (some (argument 0)), .ret (some (argument 0))] }
 ```
 
 ### **[MZ-Frame] A call of virtual code takes a frame of its thread's stack**
@@ -5213,7 +5233,7 @@ The frame is `[low, s)`, where `low` is `s - 16 - 8 ×` the registers.
 
 The frame is the target's: an access of virtual code that touches a frame of any thread's calls that have not returned is undefined (`[MZ-Access]`), as is a call whose frame would.
 A call gives its frame back when it returns, or when it makes a tail call, before the call: its bytes read as 0 again, as slot code's epilogue leaves them.
-A call of a prototype takes no frame.
+A call of a prototype takes a frame too, since a prototype is a function (`[MZ-HostFunction]`).
 
 ```lean
 def takeFrame (function : VirtualFunction) (stackPointer stackLimit : Nat) (limits : Limits) (shared : Shared) :
@@ -5235,9 +5255,9 @@ def takeFrame (function : VirtualFunction) (stackPointer stackLimit : Nat) (limi
 ### **[MZ-VirtualStep] One step of virtual code.**
 
 A thread's first step calls its first function.
-A call of a definition takes a frame (`[MZ-Frame]`) and pushes a call; `ret` gives the frame back, pops the call, restores the stack pointer to what it was at the call, and gives the caller the result, or 0 when it returns nothing; the thread ends when its first call returns.
-A call of a prototype is the host's, after letting another thread run unless it is one of Mizu's own bindings, as `host` does; a prototype that gives nothing gives 0, and a call with another number of arguments than the prototype takes is a fault.
+A call takes a frame (`[MZ-Frame]`) and pushes a call; `ret` gives the frame back, pops the call, restores the stack pointer to what it was at the call, and gives the caller the result, or 0 when it returns nothing; the thread ends when its first call returns.
 A tail call gives its frame back first, then makes the call in its caller's place.
+A `host` item calls its prototype on its arguments (`[MZ-Host]`), after letting another thread run unless it is one of Mizu's own bindings, as slot code's `host` does; a prototype that gives nothing gives 0, and a `host` item with another number of arguments than the prototype takes is a fault.
 
 ```lean
 def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Nat)) (host : Host) (limits : Limits)
@@ -5253,8 +5273,8 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
   | [] => stop (.fault "a thread with no call")
   | frame :: callers =>
   let code : Array Virtual := match p.functions[frame.function]? with
-    | some (.definition f) => f.code
-    | _ => #[]
+    | some f => f.code
+    | none => #[]
   let continueWith (frame : Frame) (t : VirtualThread) : VirtualThread :=
     { t with frames := { frame with programCounter := frame.programCounter + 1 } :: callers }
   -- Give `frame` back and return `value` to the caller, or end the thread.
@@ -5269,46 +5289,40 @@ def VirtualProgram.step (p : VirtualProgram) (labels : Array (Std.HashMap Nat Na
         | some r => caller.write r (value.getD 0)
         | none => caller
       (shared, { t with frames := { caller with programCounter := caller.programCounter + 1 } :: rest }, .run)
-  -- Call function `f`: the host's for a prototype, else a new call.
+  -- Call function `f`, in the caller's place for a tail call.
   let callFunction (f : Nat) (arguments : List (BitVec 64)) (result : Option Register) (tail : Bool) :
       Shared × VirtualThread × Pause VirtualThread :=
-    match p.functions[f]? with
-    | some (.prototype q) =>
-      if arguments.length != q.parameters then stop (.fault s!"prototype `{q.name}` takes {q.parameters} arguments")
-      else
-      -- A tail call gives its frame back before the host's call, as slot code tears its frame down before the stub.
-      let shared := if tail then shared.giveBack frame.low frame.stackPointer else shared
-      let frame := if tail then { frame with low := frame.stackPointer } else frame
-      let t := { t with frames := frame :: callers }
-      if !q.isMizuBinding && !t.yielded then (shared, { t with yielded := true }, .yield)
-      else
-      let t := { t with yielded := false }
-      match shared.callPrototype host q arguments limits with
+    if tail then
+      let shared := shared.giveBack frame.low frame.stackPointer
+      match p.enter f arguments frame.result frame.stackPointer t.stackLimit limits shared with
       | .error why => (shared, t, .stop why)
-      | .ok (shared, value) =>
-        if tail then returnWith shared t frame value
-        else
-          let frame := match result with
-            | some r => frame.write r (value.getD 0)
-            | none => frame
-          (shared, continueWith frame t, .run)
-    | _ =>
-      if tail then
-        let shared := shared.giveBack frame.low frame.stackPointer
-        match p.enter f arguments frame.result frame.stackPointer t.stackLimit limits shared with
-        | .error why => (shared, t, .stop why)
-        | .ok (callee, pointer, shared) => (shared, { t with frames := callee :: callers, stackPointer := pointer }, .run)
-      else
-        match p.enter f arguments result t.stackPointer t.stackLimit limits shared with
-        | .error why => stop why
-        | .ok (callee, pointer, shared) =>
-          (shared, { t with frames := callee :: frame :: callers, stackPointer := pointer }, .run)
+      | .ok (callee, pointer, shared) => (shared, { t with frames := callee :: callers, stackPointer := pointer }, .run)
+    else
+      match p.enter f arguments result t.stackPointer t.stackLimit limits shared with
+      | .error why => stop why
+      | .ok (callee, pointer, shared) =>
+        (shared, { t with frames := callee :: frame :: callers, stackPointer := pointer }, .run)
   match code[frame.programCounter]? with
   | none => stop (.fault s!"function {frame.function} runs off the end of its code")
   | some (.label _) => (shared, continueWith frame t, .run)
   | some (.ret value) => returnWith shared t frame (value.map frame.read)
   | some (.call f arguments result) => callFunction f (arguments.map frame.read) result false
   | some (.tailCall f arguments) => callFunction f (arguments.map frame.read) none true
+  | some (.host j arguments result) =>
+    match p.prototypes[j]? with
+    | none => stop (.fault s!"there is no prototype {j}")
+    | some q =>
+      if arguments.length != q.parameters then stop (.fault s!"prototype `{q.name}` takes {q.parameters} arguments")
+      else if !q.isMizuBinding && !t.yielded then (shared, { t with yielded := true }, .yield)
+      else
+      let t := { t with yielded := false }
+      match shared.callPrototype host q (arguments.map frame.read) limits with
+      | .error why => (shared, t, .stop why)
+      | .ok (shared, value) =>
+        let frame := match result with
+          | some r => frame.write r (value.getD 0)
+          | none => frame
+        (shared, continueWith frame t, .run)
   | some (.callIndirect target arguments result) =>
     match p.functionAt (frame.read target).toNat with
     | .ok f => callFunction f (arguments.map frame.read) result false
@@ -5391,33 +5405,37 @@ Running the slot code of a virtual program gives what running the virtual progra
 ### **[MZ-Call] The calling convention.**
 
 Arguments go in `a0`, `a1`, … and the result comes back in `a0`.
-A call is `jump f ra`, or `jump_register ra t0` through an address.
+A call is `jump f ra`, or `jump_register ra t0` through an address, then the keep of its result, or `add x0` when it keeps none, so it returns to an instruction of its own code.
 The callee pushes `ra` and the frame pointer `t19`, points `t19` at them, makes room for its frame below and writes 0 to its registers' slots (`[MZ-Frame]`); it returns by writing 0 to them again, restoring the stack pointer, popping both, writing 0 where they were, and `jump_register x0 ra`, with its result in `a0`, or 0 when it returns nothing.
 Every other register may be overwritten by a call.
-A prototype's address is a stub, `host p` then a return, so an indirect call reaches the host the same way.
+A prototype is a function like any other (`[MZ-HostFunction]`); its `host j arguments result` item passes its arguments as a call does, runs `host j`, and keeps `a0` in `result`.
 A tail call passes its arguments, tears its frame down, and jumps without linking.
-`forkCall` puts the function's address in `t0` and its argument in `a0`, then forks a thread that calls it and halts with its result.
+`forkCall` puts the function's address in `t1` and its argument in `a0`, forks a thread at the program's trampoline (`trampolineSlot`), which calls through `t1` and halts with the result, and keeps the new thread's number from `t0`, as `join`, `wait` and `wake` keep their answers.
 
 ```lean
-def selectVirtual (frame : SlotFrame) (fresh : Nat) (v : Virtual) : Emit Unit := do
+def selectVirtual (frame : SlotFrame) (v : Virtual) : Emit Unit := do
   match v with
   | .label l => place l
   | .call f arguments result =>
     passArguments frame arguments
     emitTo { opcode := .jump, d := returnAddress } (.entry f)
-    if let some r := result then frame.keep r (argument 0)
+    frame.keepResult result
   | .callIndirect target arguments result =>
     passArguments frame arguments
     frame.fetch (scratch 0) target
     emit { opcode := .jumpRegister, d := returnAddress, a := scratch 0 }
-    if let some r := result then frame.keep r (argument 0)
+    frame.keepResult result
+  | .host j arguments result =>
+    passArguments frame arguments
+    emit { opcode := .host, immediate := j }
+    frame.keepResult result
   | .tailCall f arguments =>
     passArguments frame arguments
     epilogue frame
     emitTo { opcode := .jump } (.entry f)
   | .tailCallIndirect target arguments =>
-    frame.fetch (scratch 0) target
     passArguments frame arguments
+    frame.fetch (scratch 0) target
     epilogue frame
     emit { opcode := .jumpRegister, a := scratch 0 }
   | .ret value =>
@@ -5427,15 +5445,10 @@ def selectVirtual (frame : SlotFrame) (fresh : Nat) (v : Virtual) : Emit Unit :=
     epilogue frame
     emit { opcode := .jumpRegister, a := returnAddress }
   | .forkCall d target argumentRegister =>
-    frame.fetch (scratch 0) target
+    frame.fetch (scratch 1) target
     frame.fetch (argument 0) argumentRegister
-    emitTo { opcode := .fork, d := scratch 1 } (.label fresh)
-    frame.keep d (scratch 1)
-    emitTo { opcode := .jump } (.label (fresh + 1))
-    place fresh
-    emit { opcode := .jumpRegister, d := returnAddress, a := scratch 0 }
-    emit { opcode := .halt }
-    place (fresh + 1)
+    emitTo { opcode := .fork, d := scratch 0 } .trampoline
+    frame.keep d (scratch 0)
   | .instruction i =>
     if [Opcode.jumpRegister, .host, .halt, .fork].contains i.opcode then
       refuse s!"{repr i.opcode} is not virtual code"
@@ -5459,18 +5472,15 @@ def selectVirtual (frame : SlotFrame) (fresh : Nat) (v : Virtual) : Emit Unit :=
 
 ### **[MZ-Target] Compile a virtual program to slot code.**
 
-Slot 0 is `halt`; then each function's code, or for a prototype its stub; then labels and calls are resolved to slots.
+The first slots are `headSlots`, `halt` and the fork trampoline; then each function's code; then labels and calls are resolved to slots.
 
 ```lean
 def compile (p : VirtualProgram) : Except String SlotProgram := do
-  let prototypes : Array Prototype := p.functions.filterMap fun
-    | .prototype q => some q
-    | .definition _ => none
-  let functions ← selectEntries p.functions.toList 0
-  let entries := entryPositions functions 1
-  let code := .instruction { opcode := .halt } :: (← resolveFunctions entries.toArray functions 1)
+  let functions ← p.functions.toList.mapM selectFunction
+  let entries := entryPositions functions headSlots.length
+  let code := headSlots ++ (← resolveFunctions entries.toArray functions headSlots.length)
   checkFits code
-  pure { code := code.toArray, prototypes, entries := p.addresses.toList.zip entries, image := p.image }
+  pure { code := code.toArray, prototypes := p.prototypes, entries := p.addresses.toList.zip entries, image := p.image }
 ```
 
 ### **[MZ-TargetRefines] The target keeps the meaning.**
