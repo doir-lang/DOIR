@@ -397,7 +397,7 @@ No attribute owns memory or has a destructor, so the store can copy, hash, compa
 `location` carries both ends of a span (`end_line`, `end_column`), which source-based coverage needs.
 `region_role` records which surface construct a region came from (`if_then`, `if_else`, `switch_case`, `loop_body`).
 `extra_successor` belongs to the backend's private control-flow graph, never to DOIR IR.
-`declared_type` to `parameter` hold a program as it was written (`[E-Declaration]`). -/
+`declared_type` to `parameter` hold a program as it was written (`[E-Declaration]`), and `call_hook` is `[C-Hook]`. -/
 def coreAttributes : Ecrs.Schema :=
   [ ⟨1, "location", [("file", .bytes), ("byte_start", .u64), ("byte_end", .u64),
       ("line", .u32), ("column", .u32), ("end_line", .u32), ("end_column", .u32)], false⟩,
@@ -427,7 +427,8 @@ def coreAttributes : Ecrs.Schema :=
     ⟨24, "path", [("text", .bytes)], false⟩,
     ⟨25, "constant", [("text", .bytes)], false⟩,
     ⟨26, "signature", [("result", .entity), ("declaration", .entity)], false⟩,
-    ⟨27, "parameter", [("kind", .u8), ("type_entity", .entity), ("default_value", .entity)], false⟩ ]
+    ⟨27, "parameter", [("kind", .u8), ("type_entity", .entity), ("default_value", .entity)], false⟩,
+    ⟨28, "call_hook", [("hook", .entity)], false⟩ ]
 
 theorem coreAttributes_valid : coreAttributes.valid = true := by decide
 theorem coreAttributes_reserved : coreAttributes.all (·.id < Ecrs.Schema.firstRegistered) = true := by decide

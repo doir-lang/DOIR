@@ -188,7 +188,7 @@ A name belongs to `compiler` when code that does not use `std` still needs it: a
 | Bindings | `compiler.{copy, move}` | `[V-Move]` |
 | Attributes | `compiler.meta.set_location`, `compiler.diagnostics.{assert, report}` | `[X-Location]`, `[DG-Assert]`, `[D-Assert]`, `[DG-Report]` |
 | Entities | `compiler.entities.{of, none, create, declare}`, `compiler.attributes.{has, get, set, remove, count, at}`, `compiler.types.of` | `[AT-Get]`, `[AT-Set]`, `[IR-Build]` |
-| Asking | `compiler.compiles` | `[C-Compiles]` |
+| Asking | `compiler.compiles`, `compiler.queries.add` | `[C-Compiles]`, `[Q-Library]` |
 | Files | `compiler.{import, paste, this_file}` | `[I-Import]`, `[I-Paste]`, `[I-ThisFile]` |
 | Machine tier | `compiler.assembler.{place_label, jump_to, jump_to_if, label, share_register}` | `[B-Label]`, `[REG-Share]`, `[T-Machine]` |
 
@@ -204,7 +204,7 @@ def compilerNames : List String :=
    "compiler.types.array", "compiler.types.packed", "compiler.types.union",
    "compiler.types.is_same_type", "compiler.packs.count", "compiler.packs.get",
    "compiler.packs.type_of", "compiler.copy", "compiler.move", "compiler.meta.set_location",
-   "compiler.diagnostics.assert", "compiler.diagnostics.report", "compiler.compiles",
+   "compiler.diagnostics.assert", "compiler.diagnostics.report", "compiler.compiles", "compiler.queries.add",
    "compiler.entities.of", "compiler.entities.none", "compiler.entities.create", "compiler.entities.declare",
    "compiler.attributes.has", "compiler.attributes.get", "compiler.attributes.set", "compiler.attributes.remove",
    "compiler.attributes.count", "compiler.attributes.at", "compiler.types.of",

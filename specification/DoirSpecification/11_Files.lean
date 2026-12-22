@@ -199,7 +199,8 @@ def Sources.single (root text : String) : Sources := { root, read := fun path =>
 /-- The files of `std/`. -/
 def standardFiles : List (String × String) :=
   [("standard.doir", include_str "../../std/standard.doir"),
-   ("standard.integer.doir", include_str "../../std/standard.integer.doir")]
+   ("standard.integer.doir", include_str "../../std/standard.integer.doir"),
+   ("standard.overloads.doir", include_str "../../std/standard.overloads.doir")]
 
 /-- `std/standard.doir`, read as any file is. -/
 def standardLoaded : Check (List SourceFile) :=

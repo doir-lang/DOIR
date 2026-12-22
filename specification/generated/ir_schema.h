@@ -404,6 +404,7 @@ enum doir_attr : uint16_t {
     DOIR_ATTR_CONSTANT = 25,
     DOIR_ATTR_SIGNATURE = 26,
     DOIR_ATTR_PARAMETER = 27,
+    DOIR_ATTR_CALL_HOOK = 28,
     DOIR_ATTR_FIRST_LIBRARY = 64,
 };
 
@@ -537,6 +538,10 @@ struct doir_attr_parameter {
     uint8_t kind;
     uint32_t type_entity;
     uint32_t default_value;
+};
+
+struct doir_attr_call_hook {
+    uint32_t hook;
 };
 
 enum doir_core_flag : uint8_t {

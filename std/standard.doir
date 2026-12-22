@@ -3,6 +3,7 @@
 // A piece of `std` in a file of its own is pasted, not imported, so its declarations keep `std`'s names.
 
 integer_path : std.byte_pointer = "standard.integer.doir"
+overloads_path : std.byte_pointer = "standard.overloads.doir"
 
 export std : namespace = {
     // The larger of two values, the left one when neither is larger.
@@ -20,6 +21,10 @@ export std : namespace = {
 
     integer : namespace = {
         compiler.paste(integer_path)
+    }
+
+    overloads : namespace = {
+        compiler.paste(overloads_path)
     }
 }
 
@@ -54,5 +59,6 @@ export compiler : namespace = {
         constant : type = { text : std.byte_pointer }
         signature : type = { result : compiler.entity; declaration : compiler.entity }
         parameter : type = { kind : std.u8; type_entity : compiler.entity; default_value : compiler.entity }
+        call_hook : type = { hook : compiler.entity }
     }
 }

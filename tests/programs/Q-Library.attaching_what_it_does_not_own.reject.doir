@@ -1,0 +1,7 @@
+// rejected: Q-Library
+size : type = { lines : std.u32 }
+other : type = { lines : std.u32 }
+measure : (f: compiler.entity) -> void => compiler.attributes.set(f, other((1 : std.u32)))
+_ := compiler.queries.add(measure, size)
+f : () -> void => nothing
+_ := measure(compiler.entities.of(f))

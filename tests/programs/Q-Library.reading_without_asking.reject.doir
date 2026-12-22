@@ -1,0 +1,8 @@
+// Whether the attribute is there would depend on what else had asked.
+// rejected: Q-Library
+size : type = { lines : std.u32 }
+measure : (f: compiler.entity) -> void => compiler.attributes.set(f, size(compiler.attributes.count(compiler.attributes.declared_type, f)))
+_ := compiler.queries.add(measure, size)
+f : () -> void => nothing
+_ := measure(compiler.entities.of(f))
+_ := compiler.attributes.get(compiler.entities.of(f), size)

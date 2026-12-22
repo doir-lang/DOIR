@@ -187,6 +187,13 @@ flowchart TD
   - `compiler.compiles` translates and checks a block and forgets it (`[C-Compiles]`).
   - Fixed in surface DOIR: a type written `_`, and a field whose type is a type call.
   - The specification is 7,494 lines.
+- **Queries and the call hook (2026-12-22):** two more parts of the extension interface.
+  - `compiler.queries.add(f, T…)` makes a function a query that owns attributes (`[Q-Library]`).
+    The reference computes every answer when it is asked, and code sees only what the queries it asked attached, so an engine may keep answers without anyone noticing.
+    Liveness, written in DOIR, is its worked program.
+  - `call_hook`, core attribute 28, lets a function or a type choose what a call of it means (`[C-Hook]`).
+    `std.overloads` is overload sets as a library over it: any file may add to a set, and the choice is by argument types and the destination's.
+  - The specification is 7,597 lines.
 - **License (2026-12-22):** DOIR2, Mizu's `verified` branch and libECRS's `V2` branch are under Apache 2.0 with LLVM exceptions.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:

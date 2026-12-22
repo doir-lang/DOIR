@@ -1,0 +1,11 @@
+// A hook on a type says what calling a value of it means.
+// argument: u32:4
+// outcome: returned 43:u32
+Line : type = { slope : std.u32; offset : std.u32 }
+apply : (line: Line, x: std.u32) -> std.u32 => std.extract_field(line, Line.slope) `std.multiply` x `std.add` std.extract_field(line, Line.offset)
+call_line : (call: compiler.entity) -> compiler.entity => compiler.entities.of(apply)
+_ := compiler.attributes.set(compiler.entities.of(Line), compiler.attributes.call_hook(compiler.entities.of(call_line)))
+main : (x: std.u32) -> std.u32 = {
+    line := Line((10 : std.u32) |> compiler.stages.comptime_to_runtime(), (3 : std.u32) |> compiler.stages.comptime_to_runtime())
+    line(x)
+}

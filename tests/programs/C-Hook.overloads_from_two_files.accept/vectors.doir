@@ -1,0 +1,14 @@
+// A set, with its first members; the set itself is never called.
+export plus : () -> void
+_ := std.overloads.create(compiler.entities.of(plus))
+
+export Vector : type = { x : std.u32; y : std.u32 }
+
+plus_vectors : (left: Vector, right: Vector) -> Vector = {
+    Vector(std.extract_field(left, Vector.x) `std.add` std.extract_field(right, Vector.x), std.extract_field(left, Vector.y) `std.add` std.extract_field(right, Vector.y))
+}
+// Any two values of one type, when nothing fits better.
+plus_numbers : (T: deduced type, left: T, right: T) -> T => left `std.add` right
+
+_ := std.overloads.join(compiler.entities.of(plus), compiler.entities.of(plus_vectors))
+_ := std.overloads.join(compiler.entities.of(plus), compiler.entities.of(plus_numbers))

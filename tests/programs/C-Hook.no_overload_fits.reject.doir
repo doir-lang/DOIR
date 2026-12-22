@@ -1,0 +1,6 @@
+// rejected: Overload-None
+shape : () -> void
+square : (side: std.u32) -> std.u32 => side `std.multiply` side
+_ := std.overloads.create(compiler.entities.of(shape))
+_ := std.overloads.join(compiler.entities.of(shape), compiler.entities.of(square))
+main : (n: std.u64) -> std.u64 => shape(n)

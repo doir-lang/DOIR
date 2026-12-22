@@ -293,6 +293,10 @@ A declaration takes attributes only from the `_` lines of its own file, which ru
 
 ### 3. The call hook
 
+*Done* (`[C-Hook]`), with `std.overloads` in `std/standard.overloads.doir` as its library.
+The hook of an aggregate type says what calling a value of it means.
+The name lookup below is not needed yet: a frontend that builds declarations (`[IR-Build]`) names them by entity, so its scoping is its own business.
+
 - This is the design agreed on 2026-12-20: the core has the hook, and overload sets are a `std` library over it.
 - A function may carry a hook, which runs at compile time with the callee, the arguments and the wanted result type, and returns the function to call.
 - The answer then goes through the ordinary rules, so a hook can choose a call but never make a wrong one legal.
@@ -320,6 +324,8 @@ A declaration takes attributes only from the `_` lines of its own file, which ru
 - A pass that adds only attributes, such as the borrow checker or a coverage marker, passes trivially.
 
 ### 6. Queries
+
+*Done* (`[Q-Library]`, `[Q-Cycle]`): code sees the owned attributes of the queries it has asked itself, and no others.
 
 The borrow checker shows why these are needed.
 It wants liveness, loans and lifetimes for each function; it keeps facts on thousands of graph nodes; the optimizer wants some of the same facts; and an editor needs them again after every keystroke, for the one function that changed.
@@ -451,7 +457,7 @@ Most languages have functions that do capture, and they agree on what one is: co
 2. **A small `standard.doir`:** the parts of `std` with ordinary bodies, such as `std.maximum`, read as the level below every program (`[STD-Source]`). *Done:* `std/standard.doir`, which pastes `std/standard.integer.doir`.
 3. **Attributes for reading, and `compiler.compiles`.**
    Then `.bin.doir` files that hold every component, and importing them (`[BIN-Import]`). *Done.*
-4. **Queries and the call hook**, with liveness and overload sets as their tests.
+4. **Queries and the call hook**, with liveness and overload sets as their tests. *Done.*
 5. **The declaration builder**, with a toy frontend and `std.closures` as its tests.
 6. **Levels, the graph builder and passes**, with constant folding as its test.
 
@@ -459,6 +465,6 @@ Each step ends with worked programs in the corpus, so the engines have an oracle
 Steps 1 to 5 are wanted before the Phase 2 core is designed; step 6 before its pass manager is.
 
 **Size.**
-The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 7,494.
+The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 7,597.
 Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the closures, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
 A step that does not fit is a question of what to cut, not of a larger budget.

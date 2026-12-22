@@ -617,7 +617,7 @@ A name belongs to `compiler` when code that does not use `std` still needs it: a
 | Bindings | `compiler.{copy, move}` | `[V-Move]` |
 | Attributes | `compiler.meta.set_location`, `compiler.diagnostics.{assert, report}` | `[X-Location]`, `[DG-Assert]`, `[D-Assert]`, `[DG-Report]` |
 | Entities | `compiler.entities.{of, none, create, declare}`, `compiler.attributes.{has, get, set, remove, count, at}`, `compiler.types.of` | `[AT-Get]`, `[AT-Set]`, `[IR-Build]` |
-| Asking | `compiler.compiles` | `[C-Compiles]` |
+| Asking | `compiler.compiles`, `compiler.queries.add` | `[C-Compiles]`, `[Q-Library]` |
 | Files | `compiler.{import, paste, this_file}` | `[I-Import]`, `[I-Paste]`, `[I-ThisFile]` |
 | Machine tier | `compiler.assembler.{place_label, jump_to, jump_to_if, label, share_register}` | `[B-Label]`, `[REG-Share]`, `[T-Machine]` |
 
@@ -635,7 +635,7 @@ def compilerNames : List String :=
    "compiler.types.array", "compiler.types.packed", "compiler.types.union",
    "compiler.types.is_same_type", "compiler.packs.count", "compiler.packs.get",
    "compiler.packs.type_of", "compiler.copy", "compiler.move", "compiler.meta.set_location",
-   "compiler.diagnostics.assert", "compiler.diagnostics.report", "compiler.compiles",
+   "compiler.diagnostics.assert", "compiler.diagnostics.report", "compiler.compiles", "compiler.queries.add",
    "compiler.entities.of", "compiler.entities.none", "compiler.entities.create", "compiler.entities.declare",
    "compiler.attributes.has", "compiler.attributes.get", "compiler.attributes.set", "compiler.attributes.remove",
    "compiler.attributes.count", "compiler.attributes.at", "compiler.types.of",
@@ -1260,7 +1260,7 @@ partial def lowerInstance (c0 : Context) (i : Nat) : L Unit := do
     return
   modify fun s => { s with functions := s.functions.modify i fun f => { f with body := .lowering } }
   let saved ← get
-  modify fun s => { s with next := 0, nodes := #[], types := {}, moved := [], home := info.home, inLine := false }
+  modify fun s => { s with next := 0, nodes := #[], types := {}, moved := [], home := info.home, inLine := false, answering := none, answers := [] }
   let view ← freshId
   let exitId ← freshId
   let frame : Frame := { scope := info.entry.path, view, exit := exitId, result := info.result, stage := info.stage }
@@ -1481,9 +1481,11 @@ A call to a prototype is always emitted (`[I-Extern]`).
 ```lean
 partial def callFunction (c : Context) (environment : Env) (d : Decl) (m : CallModifier) (e : Entry)
     (arguments : List Path) (rest : List Decl) (k : Cont) (forceInline : Bool := false)
-    (flatten : Bool := false) : L (List VarId) := do
-  let fname := ".".intercalate e.path
+    (flatten : Bool := false) (hooked : Bool := false) : L (List VarId) := do
   let dest ← if d.ty == .deduce then pure none else some <$> elabType c environment d.ty
+  let hook ← if hooked then pure none else chosen c environment e.path arguments dest
+  let e := hook.getD e
+  let fname := ".".intercalate e.path
   let (pas, result) ← prepareCall c environment e arguments dest
   let flags := fnFlags c e
   let hasBody := e.declaration.value matches some (.block _)
@@ -1494,6 +1496,9 @@ partial def callFunction (c : Context) (environment : Env) (d : Decl) (m : CallM
     unless hasBody do lfail "C-Inline" s!"`{fname}` is a prototype, so it has no body to splice"
     return ← inlineCall c environment d e pas result rest k (flatten || c.flatten)
   let specifications := pas.map fun pa => (pa.name, pa.specification)
+  if let some query := (← get).queries.findIdx? (·.path == e.path) then
+    let given := pas.map fun pa => (pa.binding, (bindingType pa.binding).getD .void)
+    return ← translateDecls c (← bindResult c environment d (← callService c "compiler.queries.ask" query given result)) rest k
   if c.frame.stage == .runtime && !pas.all (fun pa => isFoldable pa.binding) then
     if (← isCompileTime c result) || (← pas.anyM fun pa => match pa.specification with | .runtime t => isCompileTime c t | _ => pure false) then
       lfail "C-Type" s!"`{fname}` takes or gives an entity, so everything it is given is known at compile time"
@@ -1633,6 +1638,7 @@ partial def derived (c : Context) (component : String) (e : Ecrs.Entity) : L (Op
     | _, _, some [.entity type] => some (e, type)
     | _, _, _ => none
   let some (declaration, type) := written | return none
+  if declaration == 0 then return some [.entity type]
   let some place ← placeOf declaration | return none
   if type == 0 then return some [.entity (← typeEntity (if (r.get? e "signature").isSome then .void else .type))]
   let r := (← get).reading store
@@ -1655,6 +1661,9 @@ partial def checkWrite (component : Ecrs.Component) (e : Ecrs.Entity) : L Unit :
   let s ← get
   let w ← world
   if e == 0 || e > w.store.made then lfail "AT-Set" "compiler.entities.none has no attributes"
+  if let some owner := s.queries.find? (·.owned.contains component.id) then
+    lfail "Q-Library" s!"`{component.name}` is attached only by the query `{".".intercalate owner.path}`"
+  if s.answering.isSome then lfail "Q-Library" s!"a query attaches only what it owns, and it does not own `{component.name}`"
   if derivedAttributes.contains component.name then lfail "AT-Set" s!"`{component.name}` is worked out, not attached"
   let some root ← fileRoot w e w.store.made
     | if e ≤ s.written || s.typeEntities.any (·.1 == e) then
@@ -1698,17 +1707,23 @@ partial def service (c : Context) (name : String) (arguments : List CVal) : L (O
     if derivedAttributes.contains component.name then lfail "AT-Derived" s!"`{component.name}` is worked out for the entity that is asked, so there is no list of its holders"
     let store := (← world).store
     let parent := Entities.coreId "parent"
+    let all := ((← attachedBy component).map (·.1)).mergeSort.eraseDups ++ store.holders component.id
     pure (match inside with
-      | .int _ e :: _ => (store.holders component.id).filter fun h => store.get? parent h == some [.entity e]
-      | _ => store.holders component.id)
+      | .int _ e :: _ => all.filter fun h => store.get? parent h == some [.entity e]
+      | _ => all)
   match function, arguments with
   | "compiler.attributes.has", [.int _ e] => return some (.int 1 (if (← attribute? c component e).isSome then 1 else 0))
   | "compiler.attributes.get", [.int _ e] =>
     let some payload ← attribute? c component e | lfail "AT-Get" s!"{← describeEntity e} has no `{component.name}`"
     return some (.agg (← (component.fields.zip payload).mapM fun ((_, kind), field) => ofField kind field))
+  | "compiler.queries.ask", _ => ask c number arguments
   | "compiler.attributes.set", [.int _ e, .agg values] =>
-    checkWrite component e
     let payload ← (component.fields.zip values).mapM fun ((_, kind), v) => toField kind v
+    if let some a := (← get).answering then
+      if (← get).queries[a.query]!.owned.contains component.id then
+        modify fun s => { s with answering := some { a with attached := ((component.id, e), payload) :: a.attached } }
+        return none
+    checkWrite component e
     let some store := (← world).store.set component.id e payload | lfail "AT-Set" s!"`{component.name}` holds an entity that was never made"
     modify fun s => { s with entities := s.entities.map ({ · with store }) }
     return none
@@ -1725,6 +1740,76 @@ partial def service (c : Context) (name : String) (arguments : List CVal) : L (O
     let diagnostic := tagged ((String.fromUTF8? ⟨text.toArray⟩).getD "")
     lfail (if diagnostic.rule == "X-Lower" then "DG-Report" else diagnostic.rule) s!"{← describeEntity e}: {diagnostic.message}"
   | _, _ => lfail "C-Service" s!"`{function}` is not given what it takes"
+```
+
+### **[Q-Library] A query answers as if it were computed when asked.**
+
+`_ := compiler.queries.add(f, T, …)`, in the file that defines `f`, makes `f` a query, which owns the attributes `T, …`; it is called like any other function.
+
+- Its arguments and its result are entities and plain values, and what it reads is what the store holds when it is asked.
+- It attaches only the attributes it owns, to any entity, and it builds nothing.
+- An attribute has at most one owner.
+  Code sees what the queries it has asked itself attached, and reading an owned attribute without asking its query is an error, since the answer would depend on what else had run.
+- What it reports is part of its answer.
+- **[Q-Cycle]** A query that needs its own answer is an error.
+
+An engine may keep answers and recompute only those whose reads changed, and these rules make that impossible to notice; here every asking computes.
+
+```lean
+partial def ask (c : Context) (query : Nat) (arguments : List CVal) : L (Option CVal) := do
+  let saved ← get
+  let path := saved.queries[query]!.path
+  if saved.asking.contains (query, arguments) then lfail "Q-Cycle" s!"the query `{".".intercalate path}` needs its own answer"
+  let some e := c.table.find? path | lfail "Q-Library" "unreachable"
+  let some (parameters, result) ← plainSignature? c e | lfail "Q-Library" "unreachable"
+  set { saved with asking := (query, arguments) :: saved.asking, answering := some { query, arguments }, answers := [], inLine := false }
+  let answer ← foldCall c e (parameters.map fun (n, t) => (n, .runtime t)) arguments result
+  let attached := (← get).answering
+  modify fun s => { s with asking := saved.asking, answering := saved.answering, inLine := saved.inLine,
+                           answers := attached.toList ++ saved.answers.filter fun a => (a.query, a.arguments) != (query, arguments) }
+  pure (match answer with | some (.comptime v _) => some v | _ => none)
+```
+
+### **[C-Hook] A function may choose what a call of it means.**
+
+The attribute `call_hook` of a function names another, `(call: compiler.entity) -> compiler.entity`, which runs whenever the first is called and gives the function to call instead, with the same arguments.
+That call then goes through the ordinary rules, so a hook can choose a call but never make a wrong one legal, and the hook of the function it chose does not run.
+On an aggregate type, the hook says what calling a value of the type means, and the value is passed first.
+
+The call is an entity made for the hook to read: its `value` has the kind of a call and what is called, its `type_of` is the type the destination names, if it names one, and each `argument` in it has a `type_of`, and holds the entity of a function or a type that is passed.
+A hook that finds nothing to call reports why; giving `compiler.entities.none` is an error too.
+
+```lean
+partial def chosen (c : Context) (environment : Env) (callee : FullPath) (arguments : List Path) (wanted : Option STy) : L (Option Entry) := do
+  let some w := (← get).entities | return none
+  let some (called, _) := w.places.find? (·.2 == callee) | return none
+  let some [.entity hook] := w.store.get? (Entities.coreId "call_hook") called | return none
+  let name := ".".intercalate callee
+  let some e := (← placeOf hook).bind c.table.find? | lfail "C-Hook" s!"the call hook of `{name}` is not a function"
+  let some ([(parameter, .entity)], .entity) ← plainSignature? c e
+    | lfail "C-Hook" s!"the call hook of `{name}` takes the call, a compiler.entity, and gives one"
+  let call ← write Entities.make
+  let typed (e : Ecrs.Entity) (t : Option STy) : L Unit := do
+    if let some t := t then
+      let type ← typeEntity t
+      write (Entities.put e "type_of" [.entity type])
+  write (Entities.put call "value" [.integer 3, .entity called])
+  typed call wanted
+  for p in arguments do
+    let b ← needBinding c environment p
+    let passed ← match b with | .func _ | .type _ => entityOf c environment p | _ => pure 0
+    let a ← write do
+      let a ← Entities.make
+      Entities.put a "parent" [.entity call]
+      Entities.put a "argument" [.entity passed]
+      pure a
+    typed a (bindingType b)
+  let some (.comptime (.int _ answer) _) ← foldCall c e [(parameter, .runtime .entity)] [.int 32 call] .entity
+    | lfail "C-Hook" "unreachable"
+  let table := (← get).table
+  match (← placeOf answer).bind table.find? with
+  | some e => if table.isFunction e then return some e else lfail "C-Hook" s!"the call hook of `{name}` chose `{".".intercalate e.path}`, which is not a function"
+  | none => lfail "C-Hook" s!"the call hook of `{name}` chose nothing to call"
 ```
 
 ### **[E-Of] `compiler.entities.of(x)` is the entity of what `x` names**
@@ -2192,6 +2277,17 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | "compiler.attributes.has" | "compiler.attributes.get" | "compiler.attributes.set" | "compiler.attributes.remove"
   | "compiler.attributes.count" | "compiler.attributes.at" | "compiler.diagnostics.report" =>
     continueWith (← translateService c environment fname arguments)
+  | "compiler.queries.add" =>
+    let fp :: owned := arguments | lfail "Q-Library" "compiler.queries.add takes a function and the attributes it owns"
+    let .func e ← needBinding c environment fp | lfail "Q-Library" s!"`{fp}` is not a function"
+    let s ← get
+    unless s.inLine && fileOf e.path == s.home do lfail "Q-Library" s!"a `_` line of the file that defines `{fp}` makes it a query"
+    if (← plainSignature? c e).isNone then lfail "Q-Library" s!"`{fp}` is not a query: its parameters and result are entities and plain values"
+    let owned ← owned.mapM fun p => do componentOf c (← elabType c environment (.path p))
+    if let some taken := owned.find? fun component => s.queries.any (·.owned.contains component.id) then
+      lfail "Q-Library" s!"`{taken.name}` already has a query that owns it"
+    modify fun s => { s with queries := s.queries.push { path := e.path, owned := owned.map (·.id) } }
+    continueWith none
   | "compiler.entities.of" =>
     let [p] := arguments | lfail "E-Of" "compiler.entities.of takes the name of a declaration"
     continueWith (some (.comptime (.int 32 (← entityOf c environment p)) .entity))
@@ -2463,8 +2559,9 @@ partial def lowerAll (c : Context) (p : Program) : L Unit := do
   for e in entries do
     if Table.isAggregate e then discard <| aggIndex (.declared e.path) (".".intercalate e.path)
   -- `_` lines may attach what the functions read, so they run first (`[AT-Set]`).
-  for e in c.table.effects do
-    if fileOf e.path != standardRoot then discard <| foldEntry c e
+  -- Those of the files a program imports run before its own, since those files are finished first (`[I-Import]`).
+  let (own, imported) := (c.table.effects.filter (fileOf ·.path != standardRoot)).partition (fileOf ·.path == [])
+  for e in imported ++ own do discard <| foldEntry c e
   let (functions, values) := (entries.filter fun e =>
     !(Table.isNamespace e || Table.isThisFile e || Table.isAggregate e)).partition c.table.isFunction
   -- Then the values, since computing one translates the functions asked for so far, and those may read any value.
@@ -3089,7 +3186,7 @@ No attribute owns memory or has a destructor, so the store can copy, hash, compa
 `location` carries both ends of a span (`end_line`, `end_column`), which source-based coverage needs.
 `region_role` records which surface construct a region came from (`if_then`, `if_else`, `switch_case`, `loop_body`).
 `extra_successor` belongs to the backend's private control-flow graph, never to DOIR IR.
-`declared_type` to `parameter` hold a program as it was written (`[E-Declaration]`).
+`declared_type` to `parameter` hold a program as it was written (`[E-Declaration]`), and `call_hook` is `[C-Hook]`.
 
 ```lean
 def coreAttributes : Ecrs.Schema :=
@@ -3121,7 +3218,8 @@ def coreAttributes : Ecrs.Schema :=
     ⟨24, "path", [("text", .bytes)], false⟩,
     ⟨25, "constant", [("text", .bytes)], false⟩,
     ⟨26, "signature", [("result", .entity), ("declaration", .entity)], false⟩,
-    ⟨27, "parameter", [("kind", .u8), ("type_entity", .entity), ("default_value", .entity)], false⟩ ]
+    ⟨27, "parameter", [("kind", .u8), ("type_entity", .entity), ("default_value", .entity)], false⟩,
+    ⟨28, "call_hook", [("hook", .entity)], false⟩ ]
 ```
 
 ### **[AT-Flags] Level-0 flags are language-agnostic.**

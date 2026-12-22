@@ -1,0 +1,4 @@
+// rejected: Q-Cycle
+depth : (f: compiler.entity) -> std.u32 => depth(f) `std.add` (1 : std.u32)
+_ := compiler.queries.add(depth)
+_ := depth(compiler.entities.of(depth))

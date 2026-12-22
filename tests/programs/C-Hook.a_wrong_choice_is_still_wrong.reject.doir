@@ -1,0 +1,7 @@
+// What a hook chooses is called by the ordinary rules.
+// rejected: WF-Type
+picky : (n: std.u32) -> std.u32 => n
+name : () -> void
+always : (call: compiler.entity) -> compiler.entity => compiler.entities.of(picky)
+_ := compiler.attributes.set(compiler.entities.of(name), compiler.attributes.call_hook(compiler.entities.of(always)))
+main : (n: std.u64) -> std.u32 => name(n)

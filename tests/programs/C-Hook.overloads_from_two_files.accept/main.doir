@@ -1,0 +1,26 @@
+// An overload set is a library over the call hook.
+// This file adds a member to an imported set, and `vectors.plus` picks by the types of its arguments and of its destination.
+// argument: u32:5
+// outcome: returned 1237:u32
+
+vectors_path : std.byte_pointer = "vectors.doir"
+vectors : namespace = compiler.import(vectors_path)
+
+scale : (vector: vectors.Vector, by: std.u32) -> vectors.Vector = {
+    vectors.Vector(std.extract_field(vector, vectors.Vector.x) `std.multiply` by, std.extract_field(vector, vectors.Vector.y) `std.multiply` by)
+}
+flag : (left: std.u32, right: std.u32) -> std.u1 => left `std.is_equal` right
+_ := std.overloads.join(compiler.entities.of(vectors.plus), compiler.entities.of(scale))
+_ := std.overloads.join(compiler.entities.of(vectors.plus), compiler.entities.of(flag))
+
+main : (n: std.u32) -> std.u32 = {
+    // plus_numbers
+    twelve : std.u32 = vectors.plus(n, (7 : std.u32))
+    // flag, by the type of its destination
+    equal : std.u1 = vectors.plus(n, n)
+    small := vectors.Vector(n, (1 : std.u32))
+    // plus_vectors, then scale: (10, 2), then (120, 24)
+    large := vectors.plus(small, small) |> vectors.plus(twelve)
+    std.if(equal, { compiler.return(std.extract_field(large, vectors.Vector.x) `std.multiply` (10 : std.u32) `std.add` std.extract_field(large, vectors.Vector.y) `std.add` twelve `std.add` (1 : std.u32)) })
+    n
+}

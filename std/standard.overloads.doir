@@ -1,0 +1,103 @@
+// The members of `std.overloads`: sets of functions with one name between them, chosen from by the types of a call.
+// The compiler knows nothing of overloading; this is a library over the call hook, and a language that ranks differently brings its own `choose`.
+//
+//     add : () -> void
+//     _ := std.overloads.create(compiler.entities.of(add))
+//     _ := std.overloads.join(compiler.entities.of(add), compiler.entities.of(add_vectors))
+
+// Attached to a function: the set it is in.
+// Any file may add its own functions to a set, whichever file made the set.
+member : type = { set : compiler.entity }
+
+// Make the function `set` stand for a set: calling it calls the member that fits best.
+// Its own type and body are never used.
+create : (set: compiler.entity) -> void => compiler.attributes.set(set, compiler.attributes.call_hook(compiler.entities.of(choose)))
+
+// Add `function` to a set.
+join : (set: compiler.entity, function: compiler.entity) -> void => compiler.attributes.set(function, member(set))
+
+// How well a function fits a call: 0 when it cannot be called so, 1 when a parameter's type is deduced, and 2 when every type is the one that is passed.
+fit : (function: compiler.entity, call: compiler.entity) -> std.u32 = {
+    signature := signature_of(function)
+    parameters := compiler.attributes.count(compiler.attributes.parameter, signature)
+    arguments := compiler.attributes.count(compiler.attributes.argument, call)
+    index := std.stack.allocate(std.u32)
+    passed := std.stack.allocate(std.u32)
+    result := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    std.pointers.store(passed, (0 : std.u32))
+    std.pointers.store(result, (2 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` parameters }, {
+        entity := compiler.attributes.at(compiler.attributes.parameter, std.pointers.load(index), signature)
+        parameter := compiler.attributes.get(entity, compiler.attributes.parameter)
+        // A deduced parameter is not written at the call.
+        std.if(std.extract_field(parameter, compiler.attributes.parameter.kind) `std.is_not_equal` (1 : std.u8), {
+            position := std.pointers.load(passed)
+            std.if(position `std.is_less` arguments, {
+                argument := compiler.attributes.at(compiler.attributes.argument, position, call)
+                agreement := agree(entity, argument)
+                std.if(agreement `std.is_equal` (0 : std.u32), { compiler.return((0 : std.u32)) })
+                std.pointers.store(result, std.minimum(std.pointers.load(result), agreement))
+            }, {
+                _ : void = std.if(std.extract_field(parameter, compiler.attributes.parameter.default_value) `std.is_equal` compiler.entities.none, { compiler.return((0 : std.u32)) })
+            })
+            std.pointers.store(passed, position `std.add` (1 : std.u32))
+        })
+        std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
+    })
+    std.if(std.pointers.load(passed) `std.is_less` arguments, { compiler.return((0 : std.u32)) })
+    // The type the destination names takes part too, so functions may differ in their results alone.
+    std.if(agree(signature, call) `std.is_equal` (0 : std.u32), { compiler.return((0 : std.u32)) })
+    std.pointers.load(result)
+}
+
+// 2 when two entities have one type, 0 when they have two, and 1 when one of them has none.
+agree : (left: compiler.entity, right: compiler.entity) -> std.u32 = {
+    known := compiler.attributes.has(left, compiler.attributes.type_of) `std.logical_and` compiler.attributes.has(right, compiler.attributes.type_of)
+    std.if(std.logical_not(known), { compiler.return((1 : std.u32)) })
+    left_type := compiler.attributes.get(left, compiler.attributes.type_of) |> std.extract_field(compiler.attributes.type_of.type_entity)
+    right_type := compiler.attributes.get(right, compiler.attributes.type_of) |> std.extract_field(compiler.attributes.type_of.type_entity)
+    std.if(left_type `std.is_equal` right_type, { 2 }, { 0 })
+}
+
+// The entity that has a function's parameters: what it is declared with, or, when that is the name of a type, the type.
+signature_of : (function: compiler.entity) -> compiler.entity = {
+    written := compiler.attributes.get(function, compiler.attributes.declared_type) |> std.extract_field(compiler.attributes.declared_type.written)
+    std.if(compiler.attributes.has(written, compiler.attributes.signature), { compiler.return(written) })
+    compiler.attributes.get(function, compiler.attributes.type_of) |> std.extract_field(compiler.attributes.type_of.type_entity)
+}
+
+// The call hook of a set: the member that fits the call best.
+choose : (call: compiler.entity) -> compiler.entity = {
+    set := compiler.attributes.get(call, compiler.attributes.value) |> std.extract_field(compiler.attributes.value.target)
+    members := compiler.attributes.count(member)
+    index := std.stack.allocate(std.u32)
+    best := std.stack.allocate(compiler.entity)
+    best_fit := std.stack.allocate(std.u32)
+    ties := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    std.pointers.store(best, compiler.entities.none)
+    std.pointers.store(best_fit, (0 : std.u32))
+    std.pointers.store(ties, (0 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` members }, {
+        candidate := compiler.attributes.at(member, std.pointers.load(index))
+        its_set := compiler.attributes.get(candidate, member) |> std.extract_field(member.set)
+        std.if(its_set `std.is_equal` set, {
+            its_fit := fit(candidate, call)
+            std.if(its_fit `std.is_equal` std.pointers.load(best_fit), { std.pointers.store(ties, std.pointers.load(ties) `std.add` (1 : std.u32)) })
+            _ : void = std.if(std.pointers.load(best_fit) `std.is_less` its_fit, {
+                std.pointers.store(best, candidate)
+                std.pointers.store(best_fit, its_fit)
+                std.pointers.store(ties, (0 : std.u32))
+            })
+        })
+        std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
+    })
+    std.if(std.pointers.load(best_fit) `std.is_equal` (0 : std.u32), {
+        compiler.diagnostics.report(call, ("[Overload-None] no function of the set takes these arguments" : std.byte_pointer))
+    })
+    std.if(std.logical_not(std.pointers.load(ties) `std.is_equal` (0 : std.u32)), {
+        compiler.diagnostics.report(call, ("[Overload-Tie] two functions of the set fit equally well" : std.byte_pointer))
+    })
+    std.pointers.load(best)
+}
