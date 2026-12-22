@@ -173,7 +173,11 @@ flowchart TD
   - Its file format is there too (`[EC-Layout]`), and every well-formed store is proved to read back equal (`[EC-RoundTrip]`).
   - Also proved: every operation keeps a store well formed, bringing one store into another loses nothing, and work that made no entities and wrote to different places can be applied in any order, after [Core ECS](https://doi.org/10.1145/3763050).
   - DOIR's pinned attributes are a schema of that library, and the `.bin.doir` codec uses its byte primitives, which took the DOIR specification from 7,035 lines to 6,960.
-    The layout of `.bin.doir` itself has not changed; making it a written store is part of `[BIN-Import]`.
+- **Importing `.bin.doir` (2026-12-22):** a program's lines are entities of the store (`14_Entities`), and a `.bin.doir` is that store written out, with the graph after it.
+  - Importing the binary means what importing its source means (`[BIN-Import]`); the corpus checks this for every program of several files, and that every program's lines come back equal from the store (`[E-RoundTrip]`).
+  - The schema is version 3, with seven more core attributes for what lines hold: written types, values, arguments, paths, constants, signatures and parameters.
+  - `doir-reference --write-binary FILE OUTPUT.bin.doir` writes one.
+  - The specification is 7,145 lines.
 - **License (2026-12-22):** DOIR2, Mizu's `verified` branch and libECRS's `V2` branch are under Apache 2.0 with LLVM exceptions.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:

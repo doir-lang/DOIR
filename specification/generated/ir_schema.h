@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define DOIR_SCHEMA_VERSION 2u
+#define DOIR_SCHEMA_VERSION 3u
 
 enum doir_opcode : uint16_t {
     DOIR_OP_ICONST = 0,
@@ -397,6 +397,13 @@ enum doir_attr : uint16_t {
     DOIR_ATTR_MANGLER_OVERRIDE = 18,
     DOIR_ATTR_NO_ALIAS = 19,
     DOIR_ATTR_ALIAS_SCOPE = 20,
+    DOIR_ATTR_DECLARED_TYPE = 21,
+    DOIR_ATTR_VALUE = 22,
+    DOIR_ATTR_ARGUMENT = 23,
+    DOIR_ATTR_PATH = 24,
+    DOIR_ATTR_CONSTANT = 25,
+    DOIR_ATTR_SIGNATURE = 26,
+    DOIR_ATTR_PARAMETER = 27,
     DOIR_ATTR_FIRST_LIBRARY = 64,
 };
 
@@ -500,6 +507,38 @@ struct doir_attr_alias_scope {
     uint32_t scope;
 };
 
+struct doir_attr_declared_type {
+    uint32_t written;
+};
+
+struct doir_attr_value {
+    uint8_t kind;
+    uint32_t target;
+};
+
+struct doir_attr_argument {
+    uint32_t value;
+};
+
+struct doir_attr_path {
+    uint32_t text; /* interned bytes */
+};
+
+struct doir_attr_constant {
+    uint32_t text; /* interned bytes */
+};
+
+struct doir_attr_signature {
+    uint32_t result;
+    uint32_t declaration;
+};
+
+struct doir_attr_parameter {
+    uint8_t kind;
+    uint32_t type;
+    uint32_t default_value;
+};
+
 enum doir_core_flag : uint8_t {
     DOIR_FLAG_EXPORT = 0,
     DOIR_FLAG_UNEXPORT = 1,
@@ -514,6 +553,7 @@ enum doir_core_flag : uint8_t {
     DOIR_FLAG_NAKED = 10,
     DOIR_FLAG_NO_RED_ZONE = 11,
     DOIR_FLAG_THREAD_LOCAL = 12,
+    DOIR_FLAG_IMPLICIT_STAGES = 13,
 };
 
 static const uint8_t doir_bin_magic[8] = {0x44, 0x4f, 0x49, 0x52, 0x42, 0x49, 0x4e, 0x0};

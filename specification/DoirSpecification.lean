@@ -3,6 +3,7 @@ import DoirSpecification.«01_Syntax»
 import DoirSpecification.«02_Parse»
 import DoirSpecification.«03_Surface»
 import DoirSpecification.«04_Std»
+import DoirSpecification.«14_Entities»
 import DoirSpecification.«05_Lower»
 import MizuSpecification.«00_Numeric»
 import EcrsSpecification.«00_Store»

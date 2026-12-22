@@ -18,7 +18,7 @@ open _root_.Mizu
 The opcode list, type tags, attribute ids and `.bin.doir` constants are defined once, here.
 The compiler's tables are generated from them by `lake exe emit-schema`, the Lean decoder (`12_Codec`) is written against them, and CI fails when the generated file is stale.
 Adding an opcode without giving it typing and semantics in this specification therefore fails `lake build` before it can reach the compiler. -/
-def schemaVersion : Nat := 2
+def schemaVersion : Nat := 3
 
 /-! ## Types -/
 
@@ -179,12 +179,13 @@ Changing the set anyway means adding a new schema version here, with its list, a
 Version 2 adds `int_to_ptr`, the way back from an integer to a pointer (`[MEM-Expose]`), at the end, so every opcode of version 1 keeps its id.
 It also changes two opcodes in place: `ptr_to_int` takes and yields the state, because exposing a block is an effect, and `alloca` takes an optional run-time element count (`[MEM-Stack]`).
 A version 1 file is therefore not a version 2 file with fewer opcodes, and the decoder rejects it (`[BIN-Version]`).
+Version 3 has the opcodes of version 2; its files hold declarations too (`[BIN-Layout]`).
 
 The freeze is of the set and the ids.
 The mnemonics, the opcodes' text spellings in `.ir.doir`, are not wire format and may still be renamed without a new version. -/
 def frozenOpcodes : Nat → Option (List Opcode)
   | 1 => some versionOneOpcodes
-  | 2 => some (versionOneOpcodes ++ [.intToPtr])
+  | 2 | 3 => some (versionOneOpcodes ++ [.intToPtr])
   | _ => none
 
 /-- Every opcode, in stable order: an opcode's position is its id.
@@ -395,7 +396,8 @@ No attribute owns memory or has a destructor, so the store can copy, hash, compa
 
 `location` carries both ends of a span (`end_line`, `end_column`), which source-based coverage needs.
 `region_role` records which surface construct a region came from (`if_then`, `if_else`, `switch_case`, `loop_body`).
-`extra_successor` belongs to the backend's private control-flow graph, never to DOIR IR. -/
+`extra_successor` belongs to the backend's private control-flow graph, never to DOIR IR.
+`declared_type` to `parameter` hold a program as it was written (`[E-Declaration]`). -/
 def coreAttributes : Ecrs.Schema :=
   [ ⟨1, "location", [("file", .bytes), ("byte_start", .u64), ("byte_end", .u64),
       ("line", .u32), ("column", .u32), ("end_line", .u32), ("end_column", .u32)], false⟩,
@@ -418,7 +420,14 @@ def coreAttributes : Ecrs.Schema :=
     ⟨17, "abi_override", [("abi", .entity)], false⟩,
     ⟨18, "mangler_override", [("hook", .entity), ("mode", .u8)], false⟩,
     ⟨19, "no_alias", [("scope", .entity)], false⟩,
-    ⟨20, "alias_scope", [("scope", .entity)], false⟩ ]
+    ⟨20, "alias_scope", [("scope", .entity)], false⟩,
+    ⟨21, "declared_type", [("written", .entity)], false⟩,
+    ⟨22, "value", [("kind", .u8), ("target", .entity)], false⟩,
+    ⟨23, "argument", [("value", .entity)], false⟩,
+    ⟨24, "path", [("text", .bytes)], false⟩,
+    ⟨25, "constant", [("text", .bytes)], false⟩,
+    ⟨26, "signature", [("result", .entity), ("declaration", .entity)], false⟩,
+    ⟨27, "parameter", [("kind", .u8), ("type", .entity), ("default_value", .entity)], false⟩ ]
 
 theorem coreAttributes_valid : coreAttributes.valid = true := by decide
 theorem coreAttributes_reserved : coreAttributes.all (·.id < Ecrs.Schema.firstRegistered) = true := by decide
@@ -431,7 +440,7 @@ def coreFlags : List (String × Nat) :=
   [("export", 0), ("unexport", 1), ("comptime", 2), ("always_comptime", 3),
    ("never_comptime", 4), ("inline", 5), ("never_inline", 6), ("flatten", 7),
    ("read_only", 8), ("no_unwind", 9), ("naked", 10), ("no_red_zone", 11),
-   ("thread_local", 12)]
+   ("thread_local", 12), ("implicit_stages", 13)]
 
 theorem coreFlags_bits_distinct : (coreFlags.map (·.2)).Nodup := by decide
 

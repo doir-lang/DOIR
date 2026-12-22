@@ -426,7 +426,7 @@ math : namespace = {                            // #5: Namespace
         y : std.pointer_sized; z : std.f64 = -1.5e3
     }
     length : (vector: vector2, T: deduced type, count: std.u8 = 0x1_0) -> std.pointer_sized = { /* #8 */
-      text : std.byte_pointer = \"hi\\n\"
+      text : std.byte_pointer = \"hi\\n\"; letter : std.u32 = 'é'
       _ : _ = compiler.return(result)
     }
     log_type : type = (level: std.u8)

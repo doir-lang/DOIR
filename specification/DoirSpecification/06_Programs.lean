@@ -62,7 +62,7 @@ structure Case where
   root : String
   source : String
   /-- The files beside it, by their paths. -/
-  files : List (String × String) := []
+  files : List (String × ByteArray) := []
   entry : String := "main"
   arguments : List Value := []
   rejectRule : Option String := none
@@ -73,7 +73,7 @@ structure Case where
   emits : List (String × String) := []
 
 /-- Read a corpus program: its name says the tag, the case and the verdict's kind, the leading `//` lines of its root file the rest. -/
-def Case.parse (fileName root source : String) (files : List (String × String) := []) : Except String Case := do
+def Case.parse (fileName root source : String) (files : List (String × ByteArray) := []) : Except String Case := do
   let tag :: name :: kind :: _ := fileName.splitOn "." | throw s!"`{fileName}` is not TAG.CASE.KIND.ir.doir"
   let mut c : Case := { tag, name, root, source, files }
   for line in source.splitOn "\n" do
@@ -102,7 +102,26 @@ def Case.parse (fileName root source : String) (files : List (String × String) 
 
 /-- Read and lower the program's files (`[X-Build]`). -/
 def Case.lowered (c : Case) : Check Lower.Lowered :=
-  Files.lowerSources { root := c.root, read := fun path => ((c.root, c.source) :: c.files).lookup path }
+  Files.lowerSources { root := c.root, read := fun path => ((c.root, c.source.toUTF8) :: c.files).lookup path }
+
+/-- The program of the file the build runs, and whether it is surface DOIR. -/
+def Case.program? (c : Case) : Option (Syntax.Program × Bool) :=
+  match (Files.readFile (m := Id) (fun _ => some c.source.toUTF8) c.root true).run {} with
+  | .ok (read, _) => some read
+  | .error _ => none
+
+/-- The case with every file but the root written as a `.bin.doir`, and imported and pasted as one (`[BIN-Import]`); `none` when a file does not read, so there is nothing to write. -/
+def Case.binary (c : Case) : Option Case := do
+  let retarget (text : String) : String :=
+    let marked := text.replace ".ir.doir\"" ".bin.doir\""
+    "\"".intercalate ((marked.splitOn "\"").map fun part =>
+      if part.endsWith ".doir" && !part.endsWith ".bin.doir" then SourceKind.stem part ++ ".bin.doir" else part)
+  let files ← c.files.mapM fun (path, bytes) => do
+    let text ← String.fromUTF8? bytes
+    let read : Files.Read Id := fun _ => some (retarget text).toUTF8
+    let .ok ((program, surface), _) := (Files.readFile read path false).run {} | none
+    some (SourceKind.stem path ++ ".bin.doir", Files.writeBinary program surface)
+  if files.isEmpty then none else some { c with source := retarget c.source, files }
 
 /-- How a run shows, as the corpus writes it: the events, then the outcome, an undefined run without its reason. -/
 def shown (run : Outcome × Array Event) : List String :=

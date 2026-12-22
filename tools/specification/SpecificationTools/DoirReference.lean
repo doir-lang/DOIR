@@ -13,11 +13,13 @@ The engines are tested against its output (`[Refine]`).
 ```
 doir-reference FILE.ir.doir [--entry NAME] [--engine graph|mizu] [--fuel N] [--arg TYPE:VALUE]...
 doir-reference FILE.bin.doir [--entry NAME-OR-INDEX] [--fuel N] [--arg TYPE:VALUE]...
+doir-reference --write-binary FILE OUTPUT.bin.doir
 doir-reference --self-test [DIRECTORY]
 ```
 
 The entry defaults to `main`, or function 0 of a `.bin.doir` graph.
 An argument is written as `06_Programs` writes one, such as `u64:10` or `null`.
+`--write-binary` writes the lines of one file as a `.bin.doir`, which imports as the file does (`[BIN-Import]`).
 The self-test checks the worked programs of `DIRECTORY`, by default `../tests/programs`, and the graph examples of `13_Examples`.
 Exit status: 0 when the program ran, 1 when it was rejected or could not be read, 2 for a usage error.
 -/
@@ -50,8 +52,8 @@ def runFile (path : String) (entry : Option String) (engine : String) (fuel : Na
       | _, none => missing
       | .ok (), some f => report (run m f arguments fuel)
   else
-    let read (file : String) : IO (Option String) := do
-      if ← System.FilePath.pathExists file then return some (← IO.FS.readFile file) else return none
+    let read (file : String) : IO (Option ByteArray) := do
+      if ← System.FilePath.pathExists file then return some (← IO.FS.readBinFile file) else return none
     match (← Files.load read path) >>= Files.lowerFiles >>= fun lowered => do pure (lowered, ← Machine.ofLowered lowered) with
     | .error d => rejected d
     | .ok (lowered, machineProgram) =>
@@ -87,6 +89,14 @@ def selfTest (directory : System.FilePath) : IO UInt32 := do
   IO.println s!"{total - bad}/{total} pass ({cases.size} programs, {Examples.all.length} graphs; {(← IO.monoMsNow) - started} ms)"
   return if bad == 0 then 0 else 1
 
+def writeBinary (path output : String) : IO UInt32 := do
+  let bytes ← IO.FS.readBinFile path
+  match (Files.readFile (m := Id) (fun _ => some bytes) path true).run {} with
+  | .error d => IO.println s!"rejected {d}"; return 1
+  | .ok ((program, surface), _) =>
+    IO.FS.writeBinFile output (Files.writeBinary program surface)
+    return 0
+
 structure Options where
   file : Option String := none
   entry : Option String := none
@@ -113,12 +123,13 @@ end Doir.DoirReference
 open Doir.DoirReference in
 def main (arguments : List String) : IO UInt32 := do
   match arguments with
+  | ["--write-binary", path, output] => writeBinary path output
   | ["--self-test"] => selfTest "../tests/programs"
   | ["--self-test", directory] => selfTest directory
   | _ =>
     match parseOptions {} arguments with
     | .error e => IO.eprintln e; return 2
     | .ok { file := none, .. } =>
-      IO.eprintln "usage: doir-reference FILE.ir.doir|FILE.bin.doir [--entry NAME] [--engine graph|mizu] [--fuel N] [--arg TYPE:VALUE]...\n       doir-reference --self-test [DIRECTORY]"
+      IO.eprintln "usage: doir-reference FILE.ir.doir|FILE.bin.doir [--entry NAME] [--engine graph|mizu] [--fuel N] [--arg TYPE:VALUE]...\n       doir-reference --write-binary FILE OUTPUT.bin.doir\n       doir-reference --self-test [DIRECTORY]"
       return 2
     | .ok { file := some f, entry, engine, fuel, arguments } => runFile f entry engine fuel arguments

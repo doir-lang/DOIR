@@ -205,7 +205,7 @@ def failures (_ : Unit) : List String :=
 
 /-! ## The corpus
 
-`doir-reference --self-test` checks every program of `tests/programs` (`06_Programs`): its verdict, which a machine-tier body's checks are part of (`[T-Machine]`), its text reading back, its run on the graph under each of its schedules, and its run on Mizu.
+`doir-reference --self-test` checks every program of `tests/programs` (`06_Programs`): its verdict, which a machine-tier body's checks are part of (`[T-Machine]`), its text and its store reading back, its run on the graph under each of its schedules, and its run on Mizu.
 
 **[M-Refine] Mizu refines the graph.**
 For every accepted program, the operation code of its `[M-Select]` machine code is valid (`[MZ-Valid]`), so it never faults and is never undefined (`[MZ-Safe]`), and under every schedule the program lists, running it on Mizu (`[M-Run]`) refines running the graph (`[Refine]`).
@@ -214,8 +214,8 @@ A machine-tier program has no graph to compare with, so its run on Mizu must sho
 A program the graph finds stuck, such as one calling a prototype nothing binds, has no behaviour to refine. -/
 
 open Programs in
-/-- Why a corpus case disagrees with its verdict, if it does. -/
-def corpusProblem (c : Programs.Case) : Option String :=
+/-- Why a case disagrees with its verdict, if it does. -/
+def caseProblem (c : Programs.Case) : Option String :=
   match c.lowered >>= fun lowered => do pure (lowered, ← Machine.ofLowered lowered), c.rejectRule with
   | .error d, some r => if d.rule == r then none else some s!"rejected {d}, expected [{r}]"
   | .error d, none => some s!"rejected {d}"
@@ -251,13 +251,18 @@ def corpusProblem (c : Programs.Case) : Option String :=
         else if refines (mizu.1, mizu.2.toList) (graph.1, graph.2.toList) then none
         else some s!"Mizu {mizu.1.render}, graph {graph.1.render}"
 
+/-- Why a corpus case fails: it disagrees with its verdict, as it is or with the files it imports written as `.bin.doir` (`[BIN-Import]`), or its program does not read back from a store (`[E-RoundTrip]`). -/
+def corpusProblem (c : Programs.Case) : Option String :=
+  if c.program?.any fun (program, surface) => !Entities.roundTrips program surface then some "the program does not read back from a store (`[E-RoundTrip]`)"
+  else caseProblem c <|> (c.binary.bind caseProblem).map ("with its files as .bin.doir: " ++ ·)
+
 /-- The DOIR files under `directory`, by their paths from it. -/
-partial def sourcesUnder (directory : System.FilePath) (from_ : String := "") : IO (List (String × String)) := do
+partial def sourcesUnder (directory : System.FilePath) (from_ : String := "") : IO (List (String × ByteArray)) := do
   let mut found := []
   for entry in (← directory.readDir).qsort (·.fileName < ·.fileName) do
     let path := from_ ++ entry.fileName
     if ← entry.path.isDir then found := found ++ (← sourcesUnder entry.path (path ++ "/"))
-    else if path.endsWith ".doir" then found := found ++ [(path, ← IO.FS.readFile entry.path)]
+    else if path.endsWith ".doir" then found := found ++ [(path, ← IO.FS.readBinFile entry.path)]
   return found
 
 /-- The corpus cases under `directory`, read and parsed: each `.doir` file, and each folder that has a `main` file. -/
@@ -267,8 +272,8 @@ def readCorpus (directory : System.FilePath) : IO (Array (Except String Programs
     if ← entry.path.isDir then
       let files ← sourcesUnder entry.path
       let isMain (path : String) := path == "main.doir" || path == "main.ir.doir"
-      let some (root, source) := files.find? (isMain ·.1) | return some (.error s!"{entry.fileName}: no main.doir or main.ir.doir")
-      return some (Programs.Case.parse entry.fileName root source (files.filter (!isMain ·.1)))
+      let some (root, bytes) := files.find? (isMain ·.1) | return some (.error s!"{entry.fileName}: no main.doir or main.ir.doir")
+      return some (Programs.Case.parse entry.fileName root ((String.fromUTF8? bytes).getD "") (files.filter (!isMain ·.1)))
     else if entry.fileName.endsWith ".doir" then
       return some (Programs.Case.parse entry.fileName entry.fileName (← IO.FS.readFile entry.path))
     else return none

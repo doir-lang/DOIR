@@ -4,9 +4,12 @@ import EcrsSpecification.«03_File»
 /-!
 # The `.bin.doir` Wire Layout
 
-A `.bin.doir` file is a module in a portable, position-addressed binary layout.
-This revision defines the part that runs: a module's functions, globals and aggregate types, each with its name, and the functions' graphs.
-The declarations around them, which an import needs, are components of the same store and are not laid out yet (`[I-Path]`).
+A `.bin.doir` file is an entity store in a portable binary layout.
+It has two parts, and either may be empty:
+
+- the *store*, which holds a file's program as it was written, every declaration with its attributes (`[E-Declaration]`), so it can be imported (`[BIN-Import]`);
+- the *graph*, a module's functions, globals and aggregate types, position-addressed, so it can be run or compiled.
+
 This module defines the layout by an encoder and a decoder; the compiler's codec is generated from the same constants (`[Schema-Single]`), and the reference interpreter reads modules through `decodeModule`, so the compiler and the specification read the same bytes the same way.
 -/
 
@@ -20,9 +23,10 @@ open _root_.Ecrs (uleb sleb encodeString encodeList encodeFlag Decoder readByte 
 Numbers, strings, lists and flags are written as the entity store writes them (`[EC-Bytes]`); immediates are signed, and every other integer is not.
 
 ```
-file     := magic version types globals functions
+file     := magic version store types globals functions
 magic    := 'D' 'O' 'I' 'R' 'B' 'I' 'N' 0
 version  := uleb                      -- schemaVersion
+store                                  -- of declarations (`[EC-Layout]`)
 types    := list(aggdef)
 aggdef   := string list(ty) flags:u8 align:uleb   -- flags bit0 packed, bit1 union;
                                                    -- align = alignBits + 1, or 0 for none
@@ -42,7 +46,7 @@ ty       := tag:u8 payload            -- int: uleb width, u8 signed; float: u8 f
 ```
 
 The node tag is its `nodeKindTags` position.
-Every reference is a position — aggregate index, global index, function index, value number — so a decoder needs no symbol table, and the file holds no pointers, sidecars or entity ids of the compiler that wrote it.
+In the graph every reference is a position — aggregate index, global index, function index, value number — so a decoder needs no symbol table, and the file holds no pointers, sidecars or entity ids of the compiler that wrote it.
 Bytes after the last function are an error. -/
 def binMagic : List UInt8 := [0x44, 0x4F, 0x49, 0x52, 0x42, 0x49, 0x4E, 0x00]
 
@@ -97,8 +101,9 @@ def encodeAgg (d : AggDef) : List UInt8 :=
 def encodeGlobal (g : Global) : List UInt8 :=
   encodeString g.name ++ encodeTy g.ty ++ encodeFlag g.readOnly ++ encodeList (fun b => [b]) g.init
 
-def encodeModule (m : Module) : ByteArray :=
-  ⟨(binMagic ++ uleb schemaVersion ++ encodeList encodeAgg m.types ++
+/-- A file with a store of declarations and a graph. -/
+def encodeFile (store : Ecrs.Store) (m : Module) : ByteArray :=
+  ⟨(binMagic ++ uleb schemaVersion ++ Ecrs.encodeStore store ++ encodeList encodeAgg m.types ++
     encodeList encodeGlobal m.globals ++ encodeList encodeFunction m.functions).toArray⟩
 
 /-! ## Decoding -/
@@ -163,23 +168,26 @@ def readGlobal : Decoder Global := do
 /-- **[BIN-Version] A reader reads exactly its own schema version.**
 
 A file records the schema version it was written in, and a reader rejects every version but its own, naming why, rather than guessing at another version's ids or operands (`[IR-Freeze]`).
-Version 1 is rejected, not upgraded: its `ptr_to_int` takes no state, and giving it one means threading a state edge through the region around it, which is a rewrite of the program, not a reading of it.
-A version 1 producer re-emits its module as version 2. -/
+Version 1 had no `int_to_ptr`, and version 2 no store; a producer writes its file again. -/
 def checkVersion (version : Nat) : Except String Unit :=
   if version == schemaVersion then pure ()
-  else if version == 1 then
-    throw "[BIN-Version] schema version 1: its ptr_to_int takes no state and it has no int_to_ptr; this reader reads version 2 only, so re-emit the module"
-  else throw s!"[BIN-Version] schema version {version}, but this reader reads version {schemaVersion} only"
+  else throw s!"[BIN-Version] schema version {version}, but this reader reads version {schemaVersion} only, so write the file again"
 
-/-- Decode a `.bin.doir` file. -/
-def decodeModule (bytes : ByteArray) : Except String Module :=
+/-- Decode a `.bin.doir` file: its store, over the core attributes' own numbers, and its graph. -/
+def decodeFile (bytes : ByteArray) : Except String (Ecrs.Store × Module) :=
   Except.mapError (fun message => if message.startsWith "[" then message else s!"[BIN-Layout] {message}") <| Decoder.exec (do
     readMagic binMagic
     let v ← readUleb
     match checkVersion v with
     | .ok () => pure ()
     | .error message => throw message
-    pure { types := ← readList readAgg, globals := ← readList readGlobal, functions := ← readList readFunction }) bytes
+    let store ← match Ecrs.Store.append { schema := coreAttributes } (← Ecrs.readStore) with
+      | .ok store => pure store
+      | .error message => throw message
+    pure (store, { types := ← readList readAgg, globals := ← readList readGlobal, functions := ← readList readFunction })) bytes
+
+def encodeModule (m : Module) : ByteArray := encodeFile {} m
+def decodeModule (bytes : ByteArray) : Except String Module := (·.2) <$> decodeFile bytes
 
 /-- Whether decoding an encoded module gives the module back.
 
@@ -204,7 +212,7 @@ def roundTrips (m : Module) : Bool :=
          [(3, .i32), (4, .state)],
        .theta [3] (.mk [(20, .i32)] [.simple .iconst .u1 [] [0] [21]] [21, 20]) [(5, .i32)]]
       [5, 4]) }] }
--- Version 2's opcodes round-trip: `ptr_to_int` and `int_to_ptr` with their state, and `alloca` with a count.
+-- The opcodes version 2 added round-trip: `ptr_to_int` and `int_to_ptr` with their state, and `alloca` with a count.
 #guard roundTrips {
   functions := [
     { name := "g", params := [.u64], result := .ptr, body := some (.mk [(0, .u64), (1, .state)]
@@ -216,6 +224,6 @@ def roundTrips (m : Module) : Bool :=
 #guard match decodeModule ⟨(binMagic ++ uleb 1 ++ [0, 0, 0]).toArray⟩ with
   | .error message => message.startsWith "[BIN-Version] schema version 1"
   | .ok _ => false
-#guard (decodeModule ⟨(binMagic ++ uleb 2 ++ [0, 0, 0]).toArray⟩).toOption == some {}
+#guard (decodeModule ⟨(binMagic ++ uleb schemaVersion ++ [0, 0, 0, 0, 0, 0, 0]).toArray⟩).toOption == some {}
 
 end Doir

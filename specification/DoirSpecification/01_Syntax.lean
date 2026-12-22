@@ -233,7 +233,7 @@ def Literal.render : Literal → String
   | .int v => toString v
   | .float neg m e =>
     (if neg then "-" else "") ++ toString m ++ s!"e{e}"
-  | .char c => "'" ++ escapeByte (UInt8.ofNat c) ++ "'"
+  | .char c => "'" ++ (if c < 128 then escapeByte (UInt8.ofNat c) else (Char.ofNat c).toString) ++ "'"
   | .string bs => "\"" ++ String.join (bs.map escapeByte) ++ "\""
 
 mutual

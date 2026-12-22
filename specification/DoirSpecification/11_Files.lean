@@ -1,6 +1,8 @@
 import DoirSpecification.«00_Philosophy»
 import DoirSpecification.«03_Surface»
 import DoirSpecification.«10_Machine»
+import DoirSpecification.«12_Codec»
+import DoirSpecification.«14_Entities»
 
 /-!
 # Files
@@ -24,7 +26,6 @@ The path of an import or a paste is a name bound to a string literal, or an alia
 - It is relative to the folder of the file the line is written in, unless it starts with `/`.
 - `.` and `..` are worked out in the text, so two spellings of one file, `a.doir` and `lib/../a.doir`, are one file.
 - Its suffix says how it is read (`[X-Suffix]`).
-  A `.bin.doir` cannot be imported yet: the layout this revision defines names a file's functions, globals and types, but leaves out its namespaces, exports, constants and generic functions (`[BIN-Layout]`).
 - A file that does not exist is an error at the line that names it. -/
 def resolvePath (file path : String) : String :=
   let folder := if path.startsWith "/" then [] else (file.splitOn "/").dropLast
@@ -73,17 +74,29 @@ abbrev Loader (m : Type → Type) := StateT Loading (ExceptT Diag m)
 
 instance {m : Type → Type} [Monad m] {α : Type} : Inhabited (Loader m α) := ⟨throw default⟩
 
+/-- How a build gets a file's bytes, if there is such a file. -/
+abbrev Read (m : Type → Type) := String → m (Option ByteArray)
+
+/-- **[BIN-Import] Importing a binary file is importing its source.**
+A `.bin.doir` holds the lines of one file (`[E-Declaration]`), those of a surface file after `[S-Desugar]`, so a program means the same whether it names `a.doir`, `a.ir.doir` or the `a.bin.doir` written from it.
+That includes what a graph cannot hold: namespaces, exports, constants and generic functions.
+The imports and pastes in it are lines like any other, whose paths are relative to it. -/
+def writeBinary (program : Program) (surface : Bool) (graph : Module := {}) : ByteArray :=
+  encodeFile (Entities.ofProgram surface program) graph
+
 /-- Read a file by its suffix (`[X-Suffix]`), as lines of the eight forms, and whether it is surface DOIR. -/
-def readFile {m : Type → Type} [Monad m] (read : String → m (Option String)) (file : String) (main : Bool) :
+def readFile {m : Type → Type} [Monad m] (read : Read m) (file : String) (main : Bool) :
     Loader m (Program × Bool) := do
   let some kind := SourceKind.ofPath file
-    | throw { rule := "I-Path", message := s!"nothing reads `{file}`: a DOIR file ends in .doir or .ir.doir" }
-  if kind == .binary then
-    throw { rule := "I-Path", message := s!"`{file}` cannot be imported: a .bin.doir does not hold what its file exports yet" }
-  let some source ← (read file : m (Option String)) | throw { rule := "I-Path", message := s!"there is no file `{file}`" }
+    | throw { rule := "I-Path", message := s!"nothing reads `{file}`: a DOIR file ends in .doir, .ir.doir or .bin.doir" }
+  let some bytes ← (read file : m (Option ByteArray)) | throw { rule := "I-Path", message := s!"there is no file `{file}`" }
   let located (message : String) : Diag :=
     let d := tagged message
     if main then d else { d with message := s!"{file}:{d.message}" }
+  if kind == .binary then
+    let (store, _) ← liftExcept ((decodeFile bytes).mapError located)
+    return ← liftExcept (Entities.toProgram file store)
+  let some source := String.fromUTF8? bytes | throw { rule := "P-Read", message := s!"`{file}` is not UTF-8" }
   match kind with
   | .surface =>
     let parsed ← liftExcept ((Surface.parseSurface source).mapError located)
@@ -113,7 +126,7 @@ mutual
 - A `.ir.doir` file pastes only `.ir.doir` files, since its lines cross stages explicitly (`[S-ToRuntime]`).
 
 Import a file that stands on its own; paste one that is a piece of something larger, such as one layer of a target or one part of `std`. -/
-partial def expand {m : Type → Type} [Monad m] (read : String → m (Option String)) (chain : List String) (surface : Bool)
+partial def expand {m : Type → Type} [Monad m] (read : Read m) (chain : List String) (surface : Bool)
     (outer : List Program) (ds : Program) : Loader m Program := do
   let file := chain.headD ""
   let scopes := ds :: outer
@@ -157,7 +170,7 @@ partial def expand {m : Type → Type} [Monad m] (read : String → m (Option St
 
 **[I-Once] A file is loaded once.**
 Every import of a file names the same declarations, so a type reached along two routes is one type, and its compile-time lines run once. -/
-partial def finish {m : Type → Type} [Monad m] (read : String → m (Option String)) (chain : List String) : Loader m Unit := do
+partial def finish {m : Type → Type} [Monad m] (read : Read m) (chain : List String) : Loader m Unit := do
   let file := chain.headD ""
   let main := chain.length == 1
   let root := if main then [] else [fileSegment file]
@@ -168,18 +181,18 @@ partial def finish {m : Type → Type} [Monad m] (read : String → m (Option St
 end
 
 /-- The files of the build that runs `root`, that file first, then the ones it imports; `read` gives a file's text, if there is one. -/
-def load {m : Type → Type} [Monad m] (read : String → m (Option String)) (root : String) : m (Check (List SourceFile)) := do
+def load {m : Type → Type} [Monad m] (read : Read m) (root : String) : m (Check (List SourceFile)) := do
   match ← ((finish read [resolvePath "" root]).run {}).run with
   | .error d => pure (.error d)
   | .ok ((), s) => pure (.ok (s.finished.getLast?.toList ++ s.finished.dropLast))
 
 /-- The files a program is written in: the text of each, by its path, and the one the build runs. -/
 structure Sources where
-  read : String → Option String
+  read : String → Option ByteArray
   root : String
 
 /-- One file and nothing beside it. -/
-def Sources.single (root text : String) : Sources := { root, read := fun path => if path == root then some text else none }
+def Sources.single (root text : String) : Sources := { root, read := fun path => if path == root then some text.toUTF8 else none }
 
 /-! ## `std`'s source -/
 
@@ -190,7 +203,7 @@ def standardFiles : List (String × String) :=
 
 /-- `std/standard.doir`, read as any file is. -/
 def standardLoaded : Check (List SourceFile) :=
-  Id.run (load (fun path => standardFiles.lookup path) "standard.doir")
+  Id.run (load (fun path => (standardFiles.lookup path).map (·.toUTF8)) "standard.doir")
 
 /-- **[STD-Source] `std` is written in DOIR where it can be.**
 `std/standard.doir` holds the part of `std` that needs nothing but other `std` functions, such as `std.maximum`.

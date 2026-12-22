@@ -91,7 +91,7 @@ The names are fixed; there is no `.doirp` and no "DOIR+".
   Its `std`-level code is an RVSDG (`[X-Lower]`).
 - `.bin.doir` is a **serialized binary module** with no sidecar files.
   It is the entity store written out: every entity with its components, its name among them (`[AT-Core]`).
-  In this revision its layout (`[BIN-Layout]`) covers one part of that, the graph form of `std`-level code.
+  It may also hold the graph form of its `std`-level code (`[BIN-Layout]`).
 
 Surface DOIR lowers to DOIR IR, and DOIR IR to its graph.
 
@@ -633,6 +633,70 @@ def compilerNames : List String :=
    "compiler.packs.type_of", "compiler.copy", "compiler.move", "compiler.meta.set_location",
    "compiler.diagnostics.assert", "compiler.import", "compiler.paste", "compiler.this_file", "compiler.assembler.place_label", "compiler.assembler.jump_to",
    "compiler.assembler.jump_to_if", "compiler.assembler.label", "compiler.assembler.share_register"]
+```
+
+## Declarations as Entities
+
+A program is kept in the entity store like everything else: each declaration is an entity, and what the eight forms say of it are its attributes.
+This module says which attributes those are, by writing a program into a store and reading it back.
+
+Three things are this one correspondence:
+
+- reflection, where compile-time code reads the attributes of a declaration (`[AT-Get]`);
+- building, where it makes entities with these attributes, which then mean the lines they stand for (`[IR-Build]`);
+- a `.bin.doir` file, which is a store with a program in it (`[BIN-Layout]`).
+
+### Writing
+
+### **[E-Declaration] A declaration is an entity.**
+
+| Attribute | Of | What it holds |
+| --- | --- | --- |
+| `name` | a declaration or parameter | its name; one named `_` has none |
+| `parent` | a declaration, parameter or argument | the block, file, signature or call it is in |
+| `flags` | a declaration, a file | `export` and `unexport`; `implicit_stages` for surface DOIR (`[S-ToRuntime]`) |
+| `declared_type` | a declaration | the type it is written with, a path or a signature |
+| `value` | a declaration with a value | a kind, and what the value is: 1 a constant, 2 a block, 3 the callee of a call, 4 a path, 5 a function type |
+| `argument` | an argument of a call | the path passed |
+| `signature` | a function type | its result, 0 when none is written, and the declaration it is part of |
+| `parameter` | a parameter | a kind, 1 deduced and 2 `comptime`; its type; its default, or 0 |
+| `path` | a path | its text; `_` for a type left to be deduced |
+| `constant` | a constant | its text (`[V-Literal]`) |
+
+The lines of a block, the parameters of a signature and the arguments of a call are the entities whose `parent` it is, in the order they were made (`[EC-Order]`).
+A file is an entity too, the first of a `.bin.doir`.
+
+```lean
+partial def writeType (declaration : Entity) : TypeExpr → Write Entity
+  | .deduce => shared "path" "_"
+  | .path p => shared "path" (toString p)
+  | .function parameters result => do
+    let e ← make
+    put e "signature" [.entity (← match result with | none => pure 0 | some t => writeType declaration t), .entity declaration]
+    for p in parameters do
+      let q ← make
+      put q "name" [textOf p.name]
+      put q "parent" [.entity e]
+      match p with
+      | .deduced _ => put q "parameter" [.integer 1, .entity 0, .entity 0]
+      | .typed _ t d c =>
+        let default ← match d with | none => pure 0 | some l => shared "constant" l.render
+        put q "parameter" [.integer (if c then 2 else 0), .entity (← writeType declaration t), .entity default]
+    return e
+```
+
+### Reading
+
+### Files
+
+### **[E-RoundTrip] Reading what was written gives the program back.**
+
+```lean
+def roundTrips (p : Program) (surface : Bool) : Bool :=
+  let store := ofProgram surface p
+  store.wellFormed && match (Reading.of store).lines 1 nestingLimit, toProgram "" store with
+  | .ok q, .ok (_, s) => p == q && s == surface
+  | _, _ => false
 ```
 
 ## From the Eight Forms to the Graph
@@ -2494,7 +2558,7 @@ The compiler's tables are generated from them by `lake exe emit-schema`, the Lea
 Adding an opcode without giving it typing and semantics in this specification therefore fails `lake build` before it can reach the compiler.
 
 ```lean
-def schemaVersion : Nat := 2
+def schemaVersion : Nat := 3
 ```
 
 ### Types
@@ -2623,6 +2687,7 @@ Changing the set anyway means adding a new schema version here, with its list, a
 Version 2 adds `int_to_ptr`, the way back from an integer to a pointer (`[MEM-Expose]`), at the end, so every opcode of version 1 keeps its id.
 It also changes two opcodes in place: `ptr_to_int` takes and yields the state, because exposing a block is an effect, and `alloca` takes an optional run-time element count (`[MEM-Stack]`).
 A version 1 file is therefore not a version 2 file with fewer opcodes, and the decoder rejects it (`[BIN-Version]`).
+Version 3 has the opcodes of version 2; its files hold declarations too (`[BIN-Layout]`).
 
 The freeze is of the set and the ids.
 The mnemonics, the opcodes' text spellings in `.ir.doir`, are not wire format and may still be renamed without a new version.
@@ -2630,7 +2695,7 @@ The mnemonics, the opcodes' text spellings in `.ir.doir`, are not wire format an
 ```lean
 def frozenOpcodes : Nat → Option (List Opcode)
   | 1 => some versionOneOpcodes
-  | 2 => some (versionOneOpcodes ++ [.intToPtr])
+  | 2 | 3 => some (versionOneOpcodes ++ [.intToPtr])
   | _ => none
 ```
 
@@ -2764,6 +2829,7 @@ No attribute owns memory or has a destructor, so the store can copy, hash, compa
 `location` carries both ends of a span (`end_line`, `end_column`), which source-based coverage needs.
 `region_role` records which surface construct a region came from (`if_then`, `if_else`, `switch_case`, `loop_body`).
 `extra_successor` belongs to the backend's private control-flow graph, never to DOIR IR.
+`declared_type` to `parameter` hold a program as it was written (`[E-Declaration]`).
 
 ```lean
 def coreAttributes : Ecrs.Schema :=
@@ -2788,7 +2854,14 @@ def coreAttributes : Ecrs.Schema :=
     ⟨17, "abi_override", [("abi", .entity)], false⟩,
     ⟨18, "mangler_override", [("hook", .entity), ("mode", .u8)], false⟩,
     ⟨19, "no_alias", [("scope", .entity)], false⟩,
-    ⟨20, "alias_scope", [("scope", .entity)], false⟩ ]
+    ⟨20, "alias_scope", [("scope", .entity)], false⟩,
+    ⟨21, "declared_type", [("written", .entity)], false⟩,
+    ⟨22, "value", [("kind", .u8), ("target", .entity)], false⟩,
+    ⟨23, "argument", [("value", .entity)], false⟩,
+    ⟨24, "path", [("text", .bytes)], false⟩,
+    ⟨25, "constant", [("text", .bytes)], false⟩,
+    ⟨26, "signature", [("result", .entity), ("declaration", .entity)], false⟩,
+    ⟨27, "parameter", [("kind", .u8), ("type", .entity), ("default_value", .entity)], false⟩ ]
 ```
 
 ### **[AT-Flags] Level-0 flags are language-agnostic.**
@@ -2801,7 +2874,7 @@ def coreFlags : List (String × Nat) :=
   [("export", 0), ("unexport", 1), ("comptime", 2), ("always_comptime", 3),
    ("never_comptime", 4), ("inline", 5), ("never_inline", 6), ("flatten", 7),
    ("read_only", 8), ("no_unwind", 9), ("naked", 10), ("no_red_zone", 11),
-   ("thread_local", 12)]
+   ("thread_local", 12), ("implicit_stages", 13)]
 ```
 
 ## Layout, Well-Formedness and Target Legality
@@ -6076,7 +6149,6 @@ The path of an import or a paste is a name bound to a string literal, or an alia
 - It is relative to the folder of the file the line is written in, unless it starts with `/`.
 - `.` and `..` are worked out in the text, so two spellings of one file, `a.doir` and `lib/../a.doir`, are one file.
 - Its suffix says how it is read (`[X-Suffix]`).
-  A `.bin.doir` cannot be imported yet: the layout this revision defines names a file's functions, globals and types, but leaves out its namespaces, exports, constants and generic functions (`[BIN-Layout]`).
 - A file that does not exist is an error at the line that names it.
 
 ```lean
@@ -6092,6 +6164,17 @@ def resolvePath (file path : String) : String :=
 ```
 
 ### Loading
+
+### **[BIN-Import] Importing a binary file is importing its source.**
+
+A `.bin.doir` holds the lines of one file (`[E-Declaration]`), those of a surface file after `[S-Desugar]`, so a program means the same whether it names `a.doir`, `a.ir.doir` or the `a.bin.doir` written from it.
+That includes what a graph cannot hold: namespaces, exports, constants and generic functions.
+The imports and pastes in it are lines like any other, whose paths are relative to it.
+
+```lean
+def writeBinary (program : Program) (surface : Bool) (graph : Module := {}) : ByteArray :=
+  encodeFile (Entities.ofProgram surface program) graph
+```
 
 ### **[I-Cycle] Files do not import or paste each other in a circle.**
 
@@ -6118,7 +6201,7 @@ def checkCircle (chain : List String) (file : String) : Check Unit :=
 Import a file that stands on its own; paste one that is a piece of something larger, such as one layer of a target or one part of `std`.
 
 ```lean
-partial def expand {m : Type → Type} [Monad m] (read : String → m (Option String)) (chain : List String) (surface : Bool)
+partial def expand {m : Type → Type} [Monad m] (read : Read m) (chain : List String) (surface : Bool)
     (outer : List Program) (ds : Program) : Loader m Program := do
   let file := chain.headD ""
   let scopes := ds :: outer
@@ -6166,7 +6249,7 @@ partial def expand {m : Type → Type} [Monad m] (read : String → m (Option St
 Every import of a file names the same declarations, so a type reached along two routes is one type, and its compile-time lines run once.
 
 ```lean
-partial def finish {m : Type → Type} [Monad m] (read : String → m (Option String)) (chain : List String) : Loader m Unit := do
+partial def finish {m : Type → Type} [Monad m] (read : Read m) (chain : List String) : Loader m Unit := do
   let file := chain.headD ""
   let main := chain.length == 1
   let root := if main then [] else [fileSegment file]
@@ -6352,9 +6435,12 @@ def readStore : Decoder Store := do
 
 ## The `.bin.doir` Wire Layout
 
-A `.bin.doir` file is a module in a portable, position-addressed binary layout.
-This revision defines the part that runs: a module's functions, globals and aggregate types, each with its name, and the functions' graphs.
-The declarations around them, which an import needs, are components of the same store and are not laid out yet (`[I-Path]`).
+A `.bin.doir` file is an entity store in a portable binary layout.
+It has two parts, and either may be empty:
+
+- the *store*, which holds a file's program as it was written, every declaration with its attributes (`[E-Declaration]`), so it can be imported (`[BIN-Import]`);
+- the *graph*, a module's functions, globals and aggregate types, position-addressed, so it can be run or compiled.
+
 This module defines the layout by an encoder and a decoder; the compiler's codec is generated from the same constants (`[Schema-Single]`), and the reference interpreter reads modules through `decodeModule`, so the compiler and the specification read the same bytes the same way.
 
 ### **[BIN-Layout] The `.bin.doir` layout.**
@@ -6362,9 +6448,10 @@ This module defines the layout by an encoder and a decoder; the compiler's codec
 Numbers, strings, lists and flags are written as the entity store writes them (`[EC-Bytes]`); immediates are signed, and every other integer is not.
 
 ```
-file     := magic version types globals functions
+file     := magic version store types globals functions
 magic    := 'D' 'O' 'I' 'R' 'B' 'I' 'N' 0
 version  := uleb                      -- schemaVersion
+store                                  -- of declarations (`[EC-Layout]`)
 types    := list(aggdef)
 aggdef   := string list(ty) flags:u8 align:uleb   -- flags bit0 packed, bit1 union;
                                                    -- align = alignBits + 1, or 0 for none
@@ -6384,7 +6471,7 @@ ty       := tag:u8 payload            -- int: uleb width, u8 signed; float: u8 f
 ```
 
 The node tag is its `nodeKindTags` position.
-Every reference is a position — aggregate index, global index, function index, value number — so a decoder needs no symbol table, and the file holds no pointers, sidecars or entity ids of the compiler that wrote it.
+In the graph every reference is a position — aggregate index, global index, function index, value number — so a decoder needs no symbol table, and the file holds no pointers, sidecars or entity ids of the compiler that wrote it.
 Bytes after the last function are an error.
 
 ```lean
@@ -6398,15 +6485,12 @@ def binMagic : List UInt8 := [0x44, 0x4F, 0x49, 0x52, 0x42, 0x49, 0x4E, 0x00]
 ### **[BIN-Version] A reader reads exactly its own schema version.**
 
 A file records the schema version it was written in, and a reader rejects every version but its own, naming why, rather than guessing at another version's ids or operands (`[IR-Freeze]`).
-Version 1 is rejected, not upgraded: its `ptr_to_int` takes no state, and giving it one means threading a state edge through the region around it, which is a rewrite of the program, not a reading of it.
-A version 1 producer re-emits its module as version 2.
+Version 1 had no `int_to_ptr`, and version 2 no store; a producer writes its file again.
 
 ```lean
 def checkVersion (version : Nat) : Except String Unit :=
   if version == schemaVersion then pure ()
-  else if version == 1 then
-    throw "[BIN-Version] schema version 1: its ptr_to_int takes no state and it has no int_to_ptr; this reader reads version 2 only, so re-emit the module"
-  else throw s!"[BIN-Version] schema version {version}, but this reader reads version {schemaVersion} only"
+  else throw s!"[BIN-Version] schema version {version}, but this reader reads version {schemaVersion} only, so write the file again"
 ```
 
 ## Worked Programs
@@ -6439,7 +6523,7 @@ The worked programs, as text, are in `tests/programs`; the last section checks t
 
 ### The corpus
 
-`doir-reference --self-test` checks every program of `tests/programs` (`06_Programs`): its verdict, which a machine-tier body's checks are part of (`[T-Machine]`), its text reading back, its run on the graph under each of its schedules, and its run on Mizu.
+`doir-reference --self-test` checks every program of `tests/programs` (`06_Programs`): its verdict, which a machine-tier body's checks are part of (`[T-Machine]`), its text and its store reading back, its run on the graph under each of its schedules, and its run on Mizu.
 
 **[M-Refine] Mizu refines the graph.**
 For every accepted program, the operation code of its `[M-Select]` machine code is valid (`[MZ-Valid]`), so it never faults and is never undefined (`[MZ-Safe]`), and under every schedule the program lists, running it on Mizu (`[M-Run]`) refines running the graph (`[Refine]`).

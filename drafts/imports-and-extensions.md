@@ -228,15 +228,14 @@ A real `std.emulated` pastes nothing and names no target, so every target shares
   `std`'s primitives are still built into the core (`[STD-Prim]`), so a target cannot yet supply `std.integer.add` this way; that comes with levels (Part 2).
 - **Short names inside `std`.**
   Its source writes `std.integer.add` in full even inside `std.integer`, because the core's functions have no declarations to look up.
-- **Importing a `.bin.doir`.**
-  The format is the entity store written out, so a declaration's name is a component like any other (`[AT-Core]` pins `name` as 3 and `symbol_name` as 4).
-  The specification's layout covers only the graph so far: it names functions, globals and types, but has no namespaces, exports, constants or generic functions.
-  - The file becomes a list of entities with their components, and a function's graph is one of them.
-  - A generic function has no graph until it is used, so its lines are stored as declarations.
-  - **[BIN-Import] Importing the binary is importing the source:** a program means the same whether it imports `a.ir.doir` or the `a.bin.doir` made from it.
-    The corpus can check that for every program of several files.
-  - The file is then a store written by libECRS (`[EC-Layout]`), whose round trip is proved, and importing brings it into the program's store (`[EC-Append]`).
-  - It comes right after step 3, which gives the specification entities and attributes to write out.
+
+### Importing a `.bin.doir`
+
+*Done:* `14_Entities` says how a program's lines are entities, `12_Codec` that the file is those entities as a written store with the graph after them, and `11_Files` reads one where it reads source.
+
+- **[BIN-Import] Importing the binary is importing the source:** a program means the same whether it imports `a.ir.doir` or the `a.bin.doir` made from it.
+  The corpus checks this for every program of several files.
+- A generic function has no graph until it is used, so the lines are what an importer reads; the graph is there for engines that only run the file.
 
 ---
 
@@ -446,7 +445,7 @@ Most languages have functions that do capture, and they agree on what one is: co
 1. **Imports and pasting** (Part 1), with the alias fix. *Done.*
 2. **A small `standard.doir`:** the parts of `std` with ordinary bodies, such as `std.maximum`, read as the level below every program (`[STD-Source]`). *Done:* `std/standard.doir`, which pastes `std/standard.integer.doir`.
 3. **Attributes for reading, and `compiler.compiles`.**
-   Then `.bin.doir` files that hold every component, and importing them (`[BIN-Import]`).
+   Then `.bin.doir` files that hold every component, and importing them (`[BIN-Import]`); *that part is done.*
 4. **Queries and the call hook**, with liveness and overload sets as their tests.
 5. **The declaration builder**, with a toy frontend and `std.closures` as its tests.
 6. **Levels, the graph builder and passes**, with constant folding as its test.
@@ -455,6 +454,6 @@ Each step ends with worked programs in the corpus, so the engines have an oracle
 Steps 1 to 5 are wanted before the Phase 2 core is designed; step 6 before its pass manager is.
 
 **Size.**
-The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 6,960.
+The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 7,145.
 Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the closures, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
 A step that does not fit is a question of what to cut, not of a larger budget.
