@@ -1,0 +1,12 @@
+// A layer pasted into a namespace that another opening declares: the prototype and the definition have one path.
+// argument: u64:3
+// outcome: returned 9:u64
+
+layer_path : std.byte_pointer = "layer.doir"
+target : namespace = {
+    area : (side: std.u64) -> std.u64
+}
+target : namespace = {
+    compiler.paste(layer_path)
+}
+main := (n: std.u64) -> std.u64 => target.area(n)

@@ -10,5 +10,12 @@ path = "../mizu/specification"
 autoImplicit = false
 relaxedAutoImplicit = false
 
+# `std`'s own source, which `11_Files` holds as text (`[STD-Source]`).
+[[input_dir]]
+name = "standard"
+path = "../std"
+text = true
+
 [[lean_lib]]
 name = "DoirSpecification"
+needs = ["standard"]

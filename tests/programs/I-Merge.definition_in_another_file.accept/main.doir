@@ -1,0 +1,9 @@
+// A prototype of one file is the definition another one gives the same namespace, for every caller: `area.doir`'s own `twice` calls it too.
+// argument: u64:3
+// outcome: returned 18:u64
+
+declared_path : std.byte_pointer = "area.doir"
+defined_path : std.byte_pointer = "square.doir"
+shapes : namespace = compiler.import(declared_path)
+shapes : namespace = compiler.import(defined_path)
+main := (n: std.u64) -> std.u64 => shapes.twice(n)

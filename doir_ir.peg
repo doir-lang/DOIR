@@ -23,7 +23,7 @@ declaration <- language_block
 
 @keyword
 @semantic(keyword)
-Visibility <- 'export' / 'internal'
+Visibility <- 'export' / 'unexport'
 
 # The value, by form: a constant, a block, a call, a function type, or a path (an alias,
 # a namespace member or a type).

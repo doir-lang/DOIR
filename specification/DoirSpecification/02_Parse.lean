@@ -88,7 +88,7 @@ def wsc : Parser Unit := skipSpace false
 
 /-! ## Identifiers and paths -/
 
-def keywords : List String := ["deduced", "export", "internal", "language"]
+def keywords : List String := ["deduced", "export", "language", "unexport"]
 
 partial def stringChars (close : Char) : Parser (List UInt8) := do
   let mut out : Array UInt8 := #[]
@@ -258,6 +258,27 @@ def constant : Parser Literal := do
 
 /-! ## Types -/
 
+/-- A parameter whose type `type` reads: its name, and unless it is `deduced type`, its type, its default and whether it is `comptime`. -/
+def parameterOf {α : Type} (type : Parser α) : Parser (Name × Option (α × Option Literal × Bool)) := do
+  let n ← identifier
+  ws; expect ":"; ws
+  if (← keyword "deduced") then
+    ws
+    unless (← keyword "type") do failHere "expected `deduced type`"
+    return (n, none)
+  -- `comptime` qualifies a type that follows it; alone, it is the type's name.
+  let saved ← get
+  let mut k ← keyword "comptime"
+  if k then
+    ws
+    if (← peek).all (fun c => c == ',' || c == ')' || c == '=') then
+      set saved
+      k := false
+  let t ← type
+  ws
+  let d ← if (← lit "=") then do ws; let l ← constant; ws; pure (some l) else pure none
+  pure (n, some (t, d, k))
+
 mutual
 partial def typeExpr : Parser TypeExpr := do
   if (← peek) == some '(' then functionType
@@ -265,25 +286,9 @@ partial def typeExpr : Parser TypeExpr := do
   else pure (.path (← path))
 
 partial def parameter : Parser Param := do
-  let n ← identifier
-  ws; expect ":"; ws
-  if (← keyword "deduced") then
-    ws
-    unless (← keyword "type") do failHere "expected `deduced type`"
-    pure (.deduced n)
-  else
-    -- `comptime` qualifies a type that follows it; alone, it is the type's name.
-    let saved ← get
-    let mut k ← keyword "comptime"
-    if k then
-      ws
-      if (← peek).all (fun c => c == ',' || c == ')' || c == '=') then
-        set saved
-        k := false
-    let t ← typeExpr
-    ws
-    let d ← if (← lit "=") then do ws; let l ← constant; ws; pure (some l) else pure none
-    pure (.typed n t d k)
+  match ← parameterOf typeExpr with
+  | (n, none) => pure (.deduced n)
+  | (n, some (t, d, k)) => pure (.typed n t d k)
 
 partial def functionType : Parser TypeExpr := do
   expect "("; ws
@@ -299,6 +304,11 @@ partial def functionType : Parser TypeExpr := do
 end
 
 /-! ## Declarations -/
+
+def visibility : Parser Visibility := do
+  if (← keyword "export") then do ws; pure .export
+  else if (← keyword "unexport") then do ws; pure .unexport
+  else pure .default
 
 def terminator : Parser Unit := do
   match ← peek with
@@ -351,9 +361,7 @@ partial def value : Parser Value := do
 
 partial def declaration : Parser Decl := do
   if (← keyword "language") then failHere "`language` blocks are not read by the reference reader"
-  let vis ← if (← keyword "export") then do ws; pure Visibility.export
-    else if (← keyword "internal") then do ws; pure Visibility.internal
-    else pure Visibility.default
+  let vis ← visibility
   let n ← identifier
   ws; expect ":"; ws
   let t ← typeExpr
@@ -374,19 +382,17 @@ def lineColumn (chars : Array Char) (pos : Nat) : Nat × Nat := Id.run do
     if c == '\n' then line := line + 1; col := 1 else col := col + 1
   return (line, col)
 
-/-- **[P-Read] Reading a file.**
-
-`parseProgram` reads a whole file as the declarations at its root, or reports the line and column where the text stops matching `doir_ir.peg`. -/
-def parseProgram (text : String) : Except String Program :=
+/-- Read a whole text as `item`s, or report the line and column where it stops matching. -/
+def readAll {α : Type} (item : Parser α) (text : String) : Except String (List α) :=
   let chars := text.toList.toArray
-  let p : Parser Program := do
+  let p : Parser (List α) := do
     ws
-    let mut ds : Array Decl := #[]
+    let mut items : Array α := #[]
     while (← peek).isSome do
-      ds := ds.push (← declaration); ws
-    pure ds.toList
+      items := items.push (← item); ws
+    pure items.toList
   match p.run ⟨chars, 0⟩ with
-  | .ok (prog, _) => .ok prog
+  | .ok (items, _) => .ok items
   | .error (pos, message) =>
     let (l, c) := lineColumn chars pos
     -- A message that names its own rule keeps it.
@@ -395,6 +401,11 @@ def parseProgram (text : String) : Except String Program :=
       if tag.startsWith "[" then .error s!"{tag}] {l}:{c}: {"] ".intercalate rest}"
       else .error s!"[P-Read] {l}:{c}: {message}"
     | _ => .error s!"[P-Read] {l}:{c}: {message}"
+
+/-- **[P-Read] Reading a file.**
+
+`parseProgram` reads a whole file as the declarations at its root, or reports the line and column where the text stops matching `doir_ir.peg`. -/
+def parseProgram (text : String) : Except String Program := readAll declaration text
 
 /-- **[P-RoundTrip] Reading the rendered text gives the program back.** -/
 def roundTrips (p : Program) : Bool :=

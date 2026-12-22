@@ -1,0 +1,2 @@
+export add : (left: std.u64, right: std.u64) -> std.u64
+export multiply : (left: std.u64, right: std.u64) -> std.u64

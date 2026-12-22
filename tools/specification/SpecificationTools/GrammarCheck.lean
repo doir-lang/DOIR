@@ -4,7 +4,7 @@
 Checks the libparse grammars `doir_ir.peg` (DOIR IR, `.ir.doir`) and `doir.peg` (the DOIR surface overlay, `.doir`): both load and compile with no linter warnings, their `@fix-it` blocks verify, every accepted file parses with no diagnostics and reprints byte for byte, and every rejected file produces a diagnostic.
 Run it from `specification/`.
 
-Corpus: `tests/syntax`, the worked programs of `tests/programs`, and, when the v1 checkout is present (`DOIR_V1`, by default `/home/j/Dev/DOIRprototype/DOIR`), its syntax and conformance tests and its `.doirp` programs.
+Corpus: `tests/syntax`, the worked programs of `tests/programs`, `std/`, and, when the v1 checkout is present (`DOIR_V1`, by default `/home/j/Dev/DOIRprototype/DOIR`), its syntax and conformance tests and its `.doirp` programs.
 
 The checker itself, `tools/pegcheck`, is still a D program built with dub and LDC.
 -/
@@ -64,6 +64,22 @@ def usesLocation (text : String) : Bool :=
         | _ => false
     | _ => false
 
+/-- `text` with v1's `internal` at the start of a declaration spelled `unexport`, as v2 spells it. -/
+def renameUnexport (text : String) : String :=
+  "\n".intercalate <| (text.splitOn "\n").map fun line =>
+    let indent := String.ofList (line.toList.takeWhile Char.isWhitespace)
+    if line.startsWith (indent ++ "internal ") then
+      indent ++ "unexport " ++ String.ofList (line.toList.drop (indent.length + "internal ".length))
+    else line
+
+/-- The file to check for a v1 file: itself, or a copy in `directory` when `renameUnexport` changes it. -/
+def currentSpelling (directory v1 file : System.FilePath) (text : String) : IO System.FilePath := do
+  let renamed := renameUnexport text
+  if renamed == text then return file
+  let copy := directory / ((file.toString.drop (v1.toString.length + 1)).toString.replace "/" "%")
+  IO.FS.writeFile copy renamed
+  return copy
+
 /-- The lines of a checker log worth showing: the grammar summary, warnings, fix-it failures, and the diagnostics of failing files only. -/
 def summary (log : String) : List String := Id.run do
   let mut shown := []
@@ -79,7 +95,7 @@ def run (command : String) (arguments : Array String) (directory : Option System
     (environment : Array (String × Option String) := #[]) : IO IO.Process.Output :=
   IO.Process.output { cmd := command, args := arguments, cwd := directory, env := environment }
 
-def main : IO UInt32 := do
+def check (copies : System.FilePath) : IO UInt32 := do
   let here ← IO.currentDir
   let some root := here.parent | IO.eprintln "run grammar-check from specification/"; return 2
   let v1 : System.FilePath := (← IO.getEnv "DOIR_V1").getD "/home/j/Dev/DOIRprototype/DOIR"
@@ -102,20 +118,27 @@ def main : IO UInt32 := do
     if name.startsWith "P-Read." || name.startsWith "WF-Arg." then irReject := irReject.push f
     else irAccept := irAccept.push f
   let mut surfaceAccept ← filesUnder syntaxTests (fun n => n.endsWith ".accept.doir" && !n.endsWith ".ir.doir")
+  let isSurface (n : String) := n.endsWith ".doir" && !n.endsWith ".ir.doir"
   let mut surfaceReject ← filesUnder syntaxTests (fun n => n.endsWith ".reject.doir" && !n.endsWith ".ir.doir")
+  -- Again, only these are not text of the grammar.
+  let notSurface := ["S-Desugar.declaration_without_a_type.reject.doir", "S-Desugar.location_range.reject.doir"]
+  for f in (← filesUnder examples isSurface) ++ (← filesUnder (root / "std") isSurface) do
+    if notSurface.contains (f.fileName.getD "") then surfaceReject := surfaceReject.push f
+    else surfaceAccept := surfaceAccept.push f
   if ← (v1 / "tests" / "syntax").isDir then
     -- v1 files that use what v2 dropped from the text, call modifiers `inline`/`flatten`/`tail` and `<"file":line:column>` locations, are rejects here.
     for f in ← filesUnder v1 (fun n => n.endsWith ".doir" && !n.endsWith ".reject.doir")
         (fun d => d == v1 / "mizu") do
       let text ← IO.FS.readFile f
       if usesCallModifier text || usesLocation text then irReject := irReject.push f
-      else irAccept := irAccept.push f
+      else irAccept := irAccept.push (← currentSpelling copies v1 f text)
     -- v1 rejects whose reason v2 removed: `tail` is no longer a keyword, so `tail.x(a)` is a path like any other.
     let nowAccepted := ["keyword-prefix-dotted.reject.doir"]
     for f in ← filesUnder (v1 / "tests" / "syntax") (·.endsWith ".reject.doir") do
       if nowAccepted.contains (f.fileName.getD "") then irAccept := irAccept.push f
       else irReject := irReject.push f
-    surfaceAccept := surfaceAccept ++ (← filesUnder (v1 / "tests") (·.endsWith ".doirp"))
+    for f in ← filesUnder (v1 / "tests") (·.endsWith ".doirp") do
+      surfaceAccept := surfaceAccept.push (← currentSpelling copies v1 f (← IO.FS.readFile f))
   let strings (fs : Array System.FilePath) := fs.map (·.toString)
   let mut failed := false
   let mut warned := false
@@ -145,6 +168,8 @@ def main : IO UInt32 := do
     return 1
   IO.println "grammar check: ok"
   return 0
+
+def main : IO UInt32 := IO.FS.withTempDir check
 
 end Doir.GrammarCheck
 

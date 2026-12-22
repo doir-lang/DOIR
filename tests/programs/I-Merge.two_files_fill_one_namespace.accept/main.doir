@@ -1,0 +1,10 @@
+// Each import is one more opening of `shapes`, and so are their nested namespaces; importing a file twice changes nothing.
+// argument: u64:3
+// outcome: returned 21:u64
+
+circle_path : std.byte_pointer = "circle.doir"
+square_path : std.byte_pointer = "square.doir"
+shapes : namespace = compiler.import(circle_path)
+shapes : namespace = compiler.import(square_path)
+shapes : namespace = compiler.import(square_path)
+main := (n: std.u64) -> std.u64 => shapes.area.circle(n) `std.add` shapes.area.square(n) `std.add` shapes.corners()

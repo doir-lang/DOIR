@@ -1,0 +1,2 @@
+inner_path : std.byte_pointer = "inner.doir"
+export inner : namespace = compiler.import(inner_path)

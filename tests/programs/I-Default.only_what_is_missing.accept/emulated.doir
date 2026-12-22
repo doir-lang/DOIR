@@ -1,0 +1,9 @@
+declarations_path : std.byte_pointer = "declarations.doir"
+wanted : namespace = compiler.import(declarations_path)
+export numbers : namespace = {
+    add := (left: std.u64, right: std.u64) -> std.u64 => compiler.unreachable()
+    multiply := (left: std.u64, right: std.u64) -> std.u64 = {
+        std.if(right `std.is_equal` (0 : std.u64), { compiler.return((0 : std.u64)) })
+        wanted.add(multiply(left, right `std.subtract` (1 : std.u64)), left)
+    }
+}

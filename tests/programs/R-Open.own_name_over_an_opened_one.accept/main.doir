@@ -1,0 +1,8 @@
+// `double` is the file's own and `triple` the opened file's.
+// argument: u64:5
+// outcome: returned 25:u64
+
+geometry_path : std.byte_pointer = "geometry.doir"
+_ : namespace = compiler.import(geometry_path)
+double := (value: std.u64) -> std.u64 => value `std.add` (5 : std.u64)
+main := (n: std.u64) -> std.u64 => double(n) `std.add` triple(n)

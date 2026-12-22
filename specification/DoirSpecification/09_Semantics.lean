@@ -212,14 +212,18 @@ def Memory.writeBytes (memory : Memory) (p : Pointer) (bs : List MemByte) (align
 
 /-! ## Encoding values in memory -/
 
+/-- Aggregate type `i` and its layout. -/
+def aggregateOf (m : Module) (i : Nat) : Exec (AggDef × AggLayout) := do
+  let some d := m.agg? i | stuck s!"no aggregate {i}"
+  pure (d, ← Exec.ofCheck (m.aggLayout i))
+
 /-- The data bytes of a scalar value of a packed aggregate, as a bit string. -/
 partial def packedBits (m : Module) (t : Ty) (v : Value) : Exec Nat := do
   match t, v with
   | .int _ _, .int _ b => pure b.toNat
   | .float _, .float _ b => pure b.toNat
   | .agg i, .agg fs => do
-    let some d := m.agg? i | stuck s!"no aggregate {i}"
-    let layout ← Exec.ofCheck (m.aggLayout i)
+    let (d, layout) ← aggregateOf m i
     let mut acc := 0
     for ((ft, fv), off) in (d.fields.zip fs).zip layout.offsets do
       acc := acc + (← packedBits m ft fv) * 2 ^ off
@@ -231,8 +235,7 @@ partial def unpackBits (m : Module) (t : Ty) (bits : Nat) : Exec Value := do
   | .int w _ => pure (.int w (BitVec.ofNat w bits))
   | .float f => pure (.float f (BitVec.ofNat f.width bits))
   | .agg i => do
-    let some d := m.agg? i | stuck s!"no aggregate {i}"
-    let layout ← Exec.ofCheck (m.aggLayout i)
+    let (d, layout) ← aggregateOf m i
     let fs ← (d.fields.zip layout.offsets).mapM fun (ft, off) => do
       let l ← Exec.ofCheck (m.layout ft)
       unpackBits m ft (bits / 2 ^ off % 2 ^ l.size)
@@ -252,8 +255,7 @@ partial def encodeValue (m : Module) (t : Ty) (v : Value) : Exec (List MemByte) 
   | .float f, .float _ b => pure ((leBytes b.toNat (f.width / 8)).map .byte)
   | .ptr, .ptr p => pure ((List.range 8).map (MemByte.frag p))
   | .agg i, .agg fs => do
-    let some d := m.agg? i | stuck s!"no aggregate {i}"
-    let layout ← Exec.ofCheck (m.aggLayout i)
+    let (d, layout) ← aggregateOf m i
     let size := layout.layout.storage / 8
     if d.packed then
       pure ((leBytes (← packedBits m t v) size).map .byte)

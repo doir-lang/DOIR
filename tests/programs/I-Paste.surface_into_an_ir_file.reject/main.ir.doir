@@ -1,0 +1,4 @@
+// rejected: I-Paste
+
+piece_path : std.byte_pointer = "piece.doir"
+_ : _ = compiler.paste(piece_path)

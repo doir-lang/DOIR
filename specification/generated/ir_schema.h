@@ -502,7 +502,7 @@ struct doir_attr_alias_scope {
 
 enum doir_core_flag : uint8_t {
     DOIR_FLAG_EXPORT = 0,
-    DOIR_FLAG_INTERNAL = 1,
+    DOIR_FLAG_UNEXPORT = 1,
     DOIR_FLAG_COMPTIME = 2,
     DOIR_FLAG_ALWAYS_COMPTIME = 3,
     DOIR_FLAG_NEVER_COMPTIME = 4,

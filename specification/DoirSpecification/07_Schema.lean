@@ -463,7 +463,7 @@ theorem AttrDef.core_ids_reserved :
 The `flags` attribute holds only flags the core itself reads.
 Frontend- and ABI-specific facts (C++ constructors, member functions, complex numbers, `f80`) are library attributes, never core flags. -/
 def coreFlags : List (String × Nat) :=
-  [("export", 0), ("internal", 1), ("comptime", 2), ("always_comptime", 3),
+  [("export", 0), ("unexport", 1), ("comptime", 2), ("always_comptime", 3),
    ("never_comptime", 4), ("inline", 5), ("never_inline", 6), ("flatten", 7),
    ("read_only", 8), ("no_unwind", 9), ("naked", 10), ("no_red_zone", 11),
    ("thread_local", 12)]

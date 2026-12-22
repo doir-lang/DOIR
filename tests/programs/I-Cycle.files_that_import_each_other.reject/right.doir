@@ -1,0 +1,2 @@
+left_path : std.byte_pointer = "left.doir"
+left : namespace = compiler.import(left_path)

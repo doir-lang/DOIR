@@ -1,0 +1,18 @@
+// Nothing imports these: `std`'s source is below every program.
+// argument: u32:13
+// outcome: returned 1614:u32
+
+u32 : alias = std.u32
+main := (n: u32) -> u32 = {
+    sixteen : u32 = 16
+    eight : u32 = 8
+    twenty : u32 = 20
+    up := std.integer.align_up(n, eight)
+    down := std.integer.align_down(n, eight)
+    std.if(std.integer.is_power_of_two(n), { compiler.return((1 : u32)) })
+    std.if(std.logical_exclusive_or(std.integer.is_power_of_two(up), std.integer.is_power_of_two(down)), { compiler.return((2 : u32)) })
+    std.if(std.logical_or(up `std.is_not_equal` sixteen, down `std.is_not_equal` eight), { compiler.return((3 : u32)) })
+    hundred : u32 = 100
+    high := std.clamp(n, up, twenty) `std.multiply` hundred
+    high `std.add` std.minimum(std.maximum(n, down `std.add` (6 : u32)), up)
+}

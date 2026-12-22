@@ -1,0 +1,13 @@
+// The lines of a script run; those of a script it imports do not.
+// entry: %root
+// event: extern doir.trace(9:u64)
+// outcome: returned
+
+library_path : std.byte_pointer = "library.doir"
+library : namespace = compiler.import(library_path)
+short : alias = library
+doir : namespace = {
+    trace : (value: std.u64) -> void
+}
+doir.trace(short.same((9 : std.u64)))
+compiler.halt()

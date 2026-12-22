@@ -1,0 +1,2 @@
+number : alias = std.u64
+export area := (side: number) -> number => side `std.multiply` side

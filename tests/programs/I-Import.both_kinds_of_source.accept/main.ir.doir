@@ -1,0 +1,13 @@
+// A file is read by its suffix, whoever imports it: the surface file's constant crosses to runtime by itself, this one's may not.
+// argument: u64:4
+// outcome: returned 13:u64
+
+triple_path : std.byte_pointer = "triple.doir"
+triple : namespace = compiler.import(triple_path)
+main : (n: std.u64) -> std.u64 = {
+    tripled : std.u64 = triple.triple(n)
+    one : std.u64 = 1
+    one_now : std.u64 = compiler.stages.comptime_to_runtime(one)
+    result : std.u64 = std.integer.add(tripled, one_now)
+    _ : _ = compiler.return(result)
+}

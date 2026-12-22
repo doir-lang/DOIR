@@ -1,0 +1,16 @@
+// A path goes through an alias of a namespace, and a function may open one for itself.
+// argument: u64:5
+// outcome: returned 26:u64
+
+math : namespace = {
+    double := (value: std.u64) -> std.u64 => value `std.add` value
+    inner : namespace = {
+        triple := (value: std.u64) -> std.u64 => value `std.multiply` (3 : std.u64)
+    }
+}
+short : alias = math
+main := (n: std.u64) -> std.u64 = {
+    _ : namespace = short
+    deeper : alias = math.inner
+    (double(n) `std.add` deeper.triple(n)) `std.add` (1 : std.u64)
+}

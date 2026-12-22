@@ -108,23 +108,9 @@ partial def plusType : Parser SType := do
   pure (.path p)
 
 partial def plusParameter : Parser SParam := do
-  let n ← identifier
-  ws; expect ":"; ws
-  if (← keyword "deduced") then
-    ws
-    unless (← keyword "type") do failHere "expected `deduced type`"
-    return .deduced n
-  let saved ← get
-  let mut k ← keyword "comptime"
-  if k then
-    ws
-    if (← peek).all (fun c => c == ',' || c == ')' || c == '=') then
-      set saved
-      k := false
-  let t ← plusType
-  ws
-  let d ← if (← lit "=") then do ws; let l ← constant; ws; pure (some l) else pure none
-  pure (.typed n t d k)
+  match ← parameterOf plusType with
+  | (n, none) => pure (.deduced n)
+  | (n, some (t, d, k)) => pure (.typed n t d k)
 
 partial def functionSig : Parser (List SParam × Option SType) := do
   expect "("
@@ -223,9 +209,7 @@ partial def expr : Parser SExpr := do
 partial def statement : Parser SStmt := do
   if (← keyword "language") then failHere "`language` blocks are not read by the reference reader"
   let saved ← get
-  let vis ← if (← keyword "export") then do ws; pure Visibility.export
-    else if (← keyword "internal") then do ws; pure Visibility.internal
-    else pure Visibility.default
+  let vis ← visibility
   if let some n ← attempt identifier then
     wsc
     if (← lit ":=") then
@@ -290,23 +274,7 @@ partial def plusBlock : Parser (List SStmt) := do
 end
 
 /-- Read a surface file (`[P-Read]` for `doir.peg`). -/
-def parseSurface (text : String) : Except String (List SStmt) :=
-  let chars := text.toList.toArray
-  let p : Parser (List SStmt) := do
-    ws
-    let mut ss : Array SStmt := #[]
-    while (← peek).isSome do
-      ss := ss.push (← statement); ws
-    pure ss.toList
-  match p.run ⟨chars, 0⟩ with
-  | .ok (prog, _) => .ok prog
-  | .error (pos, message) =>
-    let (l, c) := lineColumn chars pos
-    match message.splitOn "] " with
-    | tag :: rest@(_ :: _) =>
-      if tag.startsWith "[" then .error s!"{tag}] {l}:{c}: {"] ".intercalate rest}"
-      else .error s!"[P-Read] {l}:{c}: {message}"
-    | _ => .error s!"[P-Read] {l}:{c}: {message}"
+def parseSurface (text : String) : Except String (List SStmt) := readAll statement text
 
 /-! ## Translation -/
 
@@ -489,14 +457,10 @@ partial def declarations (ss : List SStmt) (fields : Bool := false) : D (List De
   pure out
 end
 
-/-- **[S-Desugar]** A surface program as DOIR IR. -/
-def desugar (ss : List SStmt) : Except Diag Program :=
-  (declarations ss).run' 0
+/-- **[S-Desugar]** A surface file as DOIR IR, its temporaries numbered from `first`, and the number after the last one.
+A file pasted into another (`[I-Paste]`) goes on where that one is, so no two of their temporaries have one name. -/
+def desugarFrom (first : Nat) (ss : List SStmt) : Except Diag (Program × Nat) :=
+  (declarations ss).run first
 
-/-- Read, translate and lower a surface program (`[S-Desugar]`, `[S-ToRuntime]`). -/
-def checkSource (source : String) : Check Module := do
-  let ss ← (parseSurface source).mapError Lower.tagged
-  let p ← desugar ss
-  (·.module) <$> Lower.lowerProgramFull p (autoRuntime := true)
 
 end Doir.Surface

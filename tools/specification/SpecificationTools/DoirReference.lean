@@ -6,6 +6,7 @@ import DoirSpecification
 The reference interpreter: `05_Lower`, `09_Semantics` and `10_Machine` compiled.
 Given a `.ir.doir` program, or a surface `.doir` program (`03_Surface`), it reads it (`[P-Read]`), lowers its `std`-level code to the graph (`[X-Lower]`), verifies the graph (`[WF-Module]`), runs one function, and prints the events and the outcome.
 A program with machine-tier code runs on Mizu (`[M-Run]`), as does any program with `--engine mizu`.
+A program of several files is read from the paths its imports and pastes name (`[I-Path]`).
 Given a `.bin.doir` graph it decodes and verifies it instead.
 The engines are tested against its output (`[Refine]`).
 
@@ -49,8 +50,9 @@ def runFile (path : String) (entry : Option String) (engine : String) (fuel : Na
       | _, none => missing
       | .ok (), some f => report (run m f arguments fuel)
   else
-    let c : Programs.Case := { tag := "", name := "", source := ← IO.FS.readFile path, surface := !path.endsWith ".ir.doir" }
-    match c.lowered >>= fun lowered => do pure (lowered, ← Machine.ofLowered lowered) with
+    let read (file : String) : IO (Option String) := do
+      if ← System.FilePath.pathExists file then return some (← IO.FS.readFile file) else return none
+    match (← Files.load read path) >>= Files.lowerFiles >>= fun lowered => do pure (lowered, ← Machine.ofLowered lowered) with
     | .error d => rejected d
     | .ok (lowered, machineProgram) =>
       match entryIndex lowered.module entry with

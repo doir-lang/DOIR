@@ -1,0 +1,4 @@
+export point : type = {
+    x : std.u64
+    y : std.u64
+}

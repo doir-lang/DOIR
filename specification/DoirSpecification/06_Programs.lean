@@ -1,9 +1,10 @@
-import DoirSpecification.«03_Surface»
+import DoirSpecification.«11_Files»
 
 /-!
 # Worked Programs
 
 Every worked program is a file of `tests/programs`, named `<Tag>.<case>.<accept|reject>.ir.doir`, or `.doir` for surface DOIR, and its leading `//` lines give the verdict the specification gives it.
+A program of several files is a folder named `<Tag>.<case>.<accept|reject>`, whose `main.doir` or `main.ir.doir` is the file a build runs and holds the `//` lines.
 The lines are:
 
 - `// rejected: RULE`: the program is rejected, naming the rule;
@@ -57,21 +58,24 @@ def unwindingHost : Doir.Host
 structure Case where
   tag : String
   name : String
+  /-- The file the build runs, and its text. -/
+  root : String
   source : String
+  /-- The files beside it, by their paths. -/
+  files : List (String × String) := []
   entry : String := "main"
   arguments : List Value := []
   rejectRule : Option String := none
-  surface : Bool := false
   outcome : Option String := none
   events : List String := []
   schedules : List Schedule := [roundRobin]
   host : Doir.Host := corpusHost
   emits : List (String × String) := []
 
-/-- Read a corpus file: its name says the tag, the case and the verdict's kind, its leading `//` lines the rest. -/
-def Case.parse (fileName source : String) : Except String Case := do
+/-- Read a corpus program: its name says the tag, the case and the verdict's kind, the leading `//` lines of its root file the rest. -/
+def Case.parse (fileName root source : String) (files : List (String × String) := []) : Except String Case := do
   let tag :: name :: kind :: _ := fileName.splitOn "." | throw s!"`{fileName}` is not TAG.CASE.KIND.ir.doir"
-  let mut c : Case := { tag, name, source, surface := !fileName.endsWith ".ir.doir" }
+  let mut c : Case := { tag, name, root, source, files }
   for line in source.splitOn "\n" do
     unless line.startsWith "//" do break
     match (line.drop 3).toString.splitOn ": " with
@@ -96,11 +100,9 @@ def Case.parse (fileName source : String) : Except String Case := do
   if (kind == "reject") != c.rejectRule.isSome then throw s!"{fileName}: a rejected program names its rule"
   return c
 
-/-- Read and lower the program (`[P-Read]`, `[X-Lower]`), as surface DOIR (`[S-Desugar]`) when it is one. -/
-def Case.lowered (c : Case) : Check Lower.Lowered := do
-  let p ← if c.surface then (Surface.parseSurface c.source).mapError Lower.tagged >>= Surface.desugar
-    else (Parse.parseProgram c.source).mapError Lower.tagged
-  Lower.lowerProgramFull p (autoRuntime := c.surface)
+/-- Read and lower the program's files (`[X-Build]`). -/
+def Case.lowered (c : Case) : Check Lower.Lowered :=
+  Files.lowerSources { root := c.root, read := fun path => ((c.root, c.source) :: c.files).lookup path }
 
 /-- How a run shows, as the corpus writes it: the events, then the outcome, an undefined run without its reason. -/
 def shown (run : Outcome × Array Event) : List String :=

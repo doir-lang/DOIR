@@ -12,7 +12,7 @@ math : namespace = {                       // namespace
 		result : u32 = std.integer.add(left, right)
 		_ : _ = compiler.calls.tail(add, left, right); next : u32 = 2
 	}
-	internal generic : (T: deduced type, value: T) -> T
+	unexport generic : (T: deduced type, value: T) -> T
 	scaled : (value: u32, factor: comptime u32 = 3) -> u32
 }
 pair : type = { first : u32; second : u32 } // type

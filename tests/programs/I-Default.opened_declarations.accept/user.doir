@@ -1,0 +1,3 @@
+declarations_path : std.byte_pointer = "declarations.doir"
+_ : namespace = compiler.import(declarations_path)
+export run := (value: std.u64) -> std.u64 => double(value)

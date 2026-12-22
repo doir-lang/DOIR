@@ -1,0 +1,7 @@
+// `shapes.doir` exports the namespace it imports, so its importer reaches through it.
+// argument: u64:21
+// outcome: returned 42:u64
+
+shapes_path : std.byte_pointer = "shapes.doir"
+shapes : namespace = compiler.import(shapes_path)
+main := (n: std.u64) -> std.u64 => shapes.geometry.double(n)

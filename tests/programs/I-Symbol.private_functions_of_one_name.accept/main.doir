@@ -1,0 +1,10 @@
+// Every file here has a `helper`; none is another's.
+// argument: u64:1
+// outcome: returned 111:u64
+
+ten_path : std.byte_pointer = "ten.doir"
+hundred_path : std.byte_pointer = "hundred.doir"
+ten : namespace = compiler.import(ten_path)
+hundred : namespace = compiler.import(hundred_path)
+helper := (n: std.u64) -> std.u64 => n
+main := (n: std.u64) -> std.u64 => helper(n) `std.add` ten.of(n) `std.add` hundred.of(n)

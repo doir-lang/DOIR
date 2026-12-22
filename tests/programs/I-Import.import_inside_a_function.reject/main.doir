@@ -1,0 +1,8 @@
+// Which files a build has does not depend on what a function does.
+// rejected: I-Import
+
+main := () -> std.u64 = {
+    geometry_path : std.byte_pointer = "geometry.doir"
+    geometry : namespace = compiler.import(geometry_path)
+    geometry.double((21 : std.u64))
+}

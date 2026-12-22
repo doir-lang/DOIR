@@ -1,0 +1,22 @@
+// The members of `std.integer` that are written in DOIR; `standard.doir` pastes this file into that namespace.
+// The rest of it is the core's, which has no declarations to find by a short name, so names are written in full.
+
+// Whether exactly one bit of an unsigned value is set.
+is_power_of_two := (T: deduced type, value: T) -> std.u1 = {
+    zero : T = 0
+    one : T = 1
+    below := value `std.integer.subtract` one
+    (value `std.integer.is_not_equal` zero) `std.logical_and` (value `std.integer.bitwise_and` below `std.integer.is_equal` zero)
+}
+
+// The largest multiple of `alignment` that is no more than `value`; `alignment` is a power of two.
+align_down := (T: deduced type, value: T, alignment: T) -> T = {
+    one : T = 1
+    value `std.integer.bitwise_and` std.integer.bitwise_not(alignment `std.integer.subtract` one)
+}
+
+// The smallest multiple of `alignment` that is no less than `value`; `alignment` is a power of two.
+align_up := (T: deduced type, value: T, alignment: T) -> T = {
+    one : T = 1
+    value `std.integer.add` (alignment `std.integer.subtract` one) `std.integer.align_down` alignment
+}

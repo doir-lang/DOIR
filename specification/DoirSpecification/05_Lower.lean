@@ -44,10 +44,51 @@ structure Entry where
   path : FullPath
   declaration : Decl
   scope : FullPath
+  /-- Whether importers may see it (`[I-Export]`). -/
+  exported : Bool := false
+  deriving Inhabited
+
+/-- A file of a build (`[I-Import]`): the segment its paths start with, none for the file the build runs, its lines, and whether it is surface DOIR (`[S-ToRuntime]`). -/
+structure SourceFile where
+  root : FullPath := []
+  program : Program
+  surface : Bool := false
+  deriving Inhabited
+
+/-- The segment the paths of an imported file start with: its name and a colon, which no identifier ends with. -/
+def fileSegment (file : String) : Name := file ++ ":"
+
+/-- Where `std`'s own source is, the level below every program (`11_Files`). -/
+def standardRoot : FullPath := [fileSegment "<std>"]
+
+/-- The root of the file a path is in. -/
+def fileOf : FullPath → FullPath
+  | segment :: _ => if segment.endsWith ":" then [segment] else []
+  | [] => []
+
+/-- What fills a namespace besides a block of its own: another file's root, or a namespace named where the line is written. -/
+inductive Filling where
+  | root (path : FullPath)
+  | named (path : Path) (scope : FullPath)
+  deriving Inhabited
+
+/-- One line that fills a namespace with what is declared elsewhere: a named one adds to the namespace (`[I-Merge]`), an unnamed one opens into the scope around it (`[R-Open]`). -/
+structure Opening where
+  into : FullPath
+  filling : Filling
+  named : Bool
+  exported : Bool
   deriving Inhabited
 
 structure Table where
   entries : Array Entry := #[]
+  openings : Array Opening := #[]
+  /-- The aliases that are lines of function bodies; those that name a namespace become entries (`buildTable`), and the rest are bindings (`[A-Bind]`). -/
+  localAliases : Array Entry := #[]
+  /-- The files whose lines cross stages implicitly (`[S-ToRuntime]`). -/
+  surfaceFiles : List FullPath := []
+  /-- The prototypes a definition in another file supplies (`[I-Merge]`). -/
+  bound : List (FullPath × FullPath) := []
   /-- `_ : type = …` lines: the type modifiers, `compiler.types.packed(T)` and the like. -/
   modifiers : Array Entry := #[]
   /-- Other `_` lines at namespace level, run at compile time for what they check. -/
@@ -70,25 +111,136 @@ def ofTagged {α : Type} : Except String α → Check α
 
 def Table.find? (t : Table) (p : FullPath) : Option Entry := t.entries.find? (·.path == p)
 
-/-- **[R-Unqual] Unqualified lookup** walks outward from the innermost scope to the file's root; **[R-Qual]** a path's later segments are sought inside what its first segment names.
+def Table.isNamespace (e : Entry) : Bool := e.declaration.ty.isMarker "namespace"
+
+/-- **[I-ThisFile] `compiler.this_file()` names the root namespace of the file it is written in.**
+`here : alias = compiler.this_file()` lets a line name a declaration of the root that a nearer one hides, `here.x`, and lets a file name itself where a namespace is wanted.
+In a pasted file it is the root of the file that pastes it, whose lines these are (`[I-Paste]`). -/
+def Table.isThisFile (e : Entry) : Bool :=
+  e.declaration.ty.isMarker "alias" && match e.declaration.value with
+    | some (.call f []) => f.segs == ["compiler", "this_file"]
+    | _ => false
+
+/-- The name a declaration has in the graph: its path in its file (`[I-Symbol]`), after the file's name unless the file is the one the build runs, or `std`'s own source, or the declaration is a prototype, whose name the outside world knows. -/
+def Entry.symbol (e : Entry) : String :=
+  let own := ".".intercalate ((e.path.drop (fileOf e.path).length).filter (!·.startsWith " "))
+  let bare := fileOf e.path == standardRoot || !(e.declaration.value matches some (.block _))
+  if bare then own else String.join (fileOf e.path) ++ own
+
+/-- A declaration a lookup reached.
+`opened` is whether an unnamed namespace was opened on the way (`[R-Open]`), `reachable` is whether every opening on the way may be seen by the file that looks, and `visible` whether the declaration may be too (`[I-Export]`). -/
+structure Found where
+  entry : Entry
+  opened : Bool := false
+  reachable : Bool
+  visible : Bool
+
+mutual
+/-- The declarations named `segment` in the namespace at `base`, as file `viewer` sees them.
+`seen` holds the openings and aliases on the way, so one that leads back to itself ends. -/
+partial def Table.members (t : Table) (viewer : FullPath) (seen : List FullPath) (base : FullPath) (segment : Name) :
+    List Found :=
+  let here := fileOf base == viewer
+  let own := (t.find? (base ++ [segment])).toList.map fun e =>
+    { entry := e, reachable := true, visible := e.exported || here }
+  let through (named : Bool) := t.openings.toList.zipIdx.flatMap fun (o, i) =>
+    let mark := [s!" {i}"]
+    if o.into != base || o.named != named || seen.contains mark then [] else
+    (t.filled (mark :: seen) o.filling).flatMap fun target =>
+      (t.members viewer (mark :: seen) target segment).map fun f =>
+        { f with reachable := f.reachable && (o.exported || here), opened := f.opened || !named }
+  own ++ through true ++ through false
+
+/-- The namespaces a filling stands for. -/
+partial def Table.filled (t : Table) (seen : List FullPath) : Filling → List FullPath
+  | .root path => [path]
+  | .named p scope => (t.lookup seen scope p).flatMap fun f => t.namespaces seen f.entry
+
+/-- The namespaces a declaration names: itself, or what an alias names. -/
+partial def Table.namespaces (t : Table) (seen : List FullPath) (e : Entry) : List FullPath :=
+  if Table.isNamespace e then [e.path]
+  else if Table.isThisFile e then [fileOf e.scope]
+  else if seen.contains e.path then []
+  else match e.declaration.value with
+    | some (.path q) => t.filled (e.path :: seen) (.named q e.scope)
+    | _ => []
+
+/-- A path from the namespaces `bases`: each segment but the last names a namespace. -/
+partial def Table.walk (t : Table) (viewer : FullPath) (seen : List FullPath) (bases : List FullPath) :
+    List Name → List Found
+  | [] => []
+  | [segment] => bases.flatMap (t.members viewer seen · segment)
+  | segment :: rest => (bases.flatMap (t.members viewer seen · segment)).flatMap fun f =>
+      (t.walk viewer seen (t.namespaces seen f.entry) rest).map fun g => 
+        { g with reachable := g.reachable && f.reachable, opened := g.opened || f.opened }
+
+/-- **[R-Unqual] Unqualified lookup** walks outward from the innermost scope to the file's root, never into the file that imports it; **[R-Qual]** a path's later segments are sought inside what its first segment names, through aliases of namespaces.
 Both are this one search over the scope's prefixes.
-Names a level below supplies, such as `std`, are found after the file's own. -/
-def Table.resolve? (t : Table) (scope : FullPath) (p : Path) : Option Entry :=
-  (List.range (scope.length + 1)).reverse.findSome? fun k => t.find? (scope.take k ++ p.segs)
+Past the root is the level below, `std`'s source (`[STD-Source]`), and what neither has is the core's own, such as `std.integer.add`. -/
+partial def Table.lookup (t : Table) (seen : List FullPath) (scope : FullPath) (p : Path) : List Found :=
+  let root := fileOf scope
+  let scopes := (List.range (scope.length - root.length + 1)).reverse.map fun k => scope.take (root.length + k)
+  let found := (if root == standardRoot then scopes else scopes ++ [standardRoot]).map fun base =>
+    t.walk root seen [base] p.segs
+  match found.find? (·.any fun f => f.reachable && f.visible) with
+  | some fs =>
+    let fs := fs.filter fun f => f.reachable && f.visible
+    if fs.all fun f => f.opened || Table.isNamespace f.entry then fs else fs.filter (!·.opened)
+  | none => ((found.find? (!·.isEmpty)).getD []).map fun f => { f with visible := false }
+end
+
+/-- How messages name the file a declaration is in. -/
+def fileName (path : FullPath) : String :=
+  match fileOf path with
+  | [segment] => String.ofList (segment.toList.dropLast)
+  | _ => "the program's own file"
+
+mutual
+/-- What a path names, before aliases are followed.
+**[I-Export]** A declaration of another file that is not exported is there but may not be named.
+**[R-Open] An unnamed namespace opens into the scope around it.**
+`_ : namespace = X`, where `X` is a block, an import or the name of a namespace, makes the members of `X` findable there without a prefix.
+What the scope has itself, in it or in a namespace of it, wins over what is opened, so opening a file adds only what is missing.
+A name several openings give is an error where it is used, unless they all mean one declaration; namespaces of one name join. -/
+partial def Table.resolve (t : Table) (scope : FullPath) (p : Path) (fuel : Nat) : Check (Option Entry) := do
+  let found := t.lookup [] scope p
+  let some first := found.head? | return none
+  -- A namespace may be named on the way to what it exports.
+  if found.all (Table.isNamespace ·.entry) then return some first.entry
+  unless first.visible do
+    unless first.reachable do
+      fail "I-Export" s!"`{p}` goes through an import, or a namespace opened with `_`, that its file does not export"
+    fail "I-Export" s!"`{p}` is not exported by {fileName first.entry.path}"
+  let mut one := first.entry
+  if found.length > 1 then
+    let targets ← found.mapM fun f => t.follow f.entry fuel
+    for (f, target) in found.zip targets do
+      unless target.path == targets.head!.path do
+        fail "R-Open" s!"`{p}` could be the one of {fileName first.entry.path} or of {fileName f.entry.path}; name it through its namespace"
+  -- A prototype another file defines is that definition.
+  if let some (_, definition) := t.bound.find? (·.1 == one.path) then one := (t.find? definition).getD one
+  return some one
 
 /-- **[A-Res] An alias is followed to what it names**, where it is used.
 A chain that returns to itself is a cycle (`[Q-Cycle]`). -/
 partial def Table.follow (t : Table) (e : Entry) (fuel : Nat) : Check Entry := do
   if fuel == 0 then fail "Q-Cycle" s!"the alias chain through `{".".intercalate e.path}` is a cycle"
+  if Table.isNamespace e then return e
   match e.declaration.value with
   | some (.path q) =>
-    match t.resolve? e.scope q with
+    match ← t.resolve e.scope q (fuel - 1) with
     | some e' => t.follow e' (fuel - 1)
     | none => pure e
-  | _ => pure e
+  | _ => pure (match t.bound.find? (·.1 == e.path) with
+    | some (_, definition) => (t.find? definition).getD e
+    | none => e)
+end
+
+def Table.resolve? (t : Table) (scope : FullPath) (p : Path) : Option Entry :=
+  (t.resolve scope p (t.entries.size + 1)).toOption.join
 
 def Table.resolveFollow? (t : Table) (scope : FullPath) (p : Path) : Check (Option Entry) := do
-  match t.resolve? scope p with
+  match ← t.resolve scope p (t.entries.size + 1) with
   | some e => some <$> t.follow e (t.entries.size + 1)
   | none => pure none
 
@@ -129,33 +281,50 @@ def usesMachineTier (body : List Decl) : Bool :=
 def blockScope (scope : FullPath) (rest : List Decl) : FullPath := scope ++ [s!" {rest.length}"]
 
 /-- Gather the namespace-level declarations of a block, merging reopened namespaces (`[R-Merge]`).
-In a script's root (`[L-Entry]`), calls and blocks are the entry's code. -/
-partial def collect (scope : FullPath) (ds : List Decl) (t : Table) (script : Bool := false) :
+In a script's root (`[L-Entry]`), calls and blocks are the entry's code.
+`exported` is whether the block is inside an exported namespace: **[I-Export]** a declaration is exported when it is written `export`, or is written neither way inside an exported namespace. -/
+partial def collect (scope : FullPath) (ds : List Decl) (t : Table) (script : Bool := false) (exported : Bool := false) :
     Check Table := do
   ofTagged (checkUnique ds)
   let mut t := t
   for d in ds do
     let isCode := match d.value with
-      | some (.call ..) => !d.ty.isMarker "type"
+      | some (.call ..) => !(d.ty.isMarker "type" || d.ty.isMarker "namespace" || Table.isThisFile { path := [], declaration := d, scope })
       | some (.block _) => !(d.ty.isMarker "namespace" || d.ty.isMarker "type" ||
           (t.fnType? scope d.ty).isSome)
       | _ => false
     if script && isCode then continue
+    let exported := match d.visibility with | .export => true | .unexport => false | .default => exported
+    if d.ty.isMarker "namespace" then
+      let named := d.name != "_"
+      -- An unnamed block is a namespace no path can spell, opened into this one.
+      let path := scope ++ [if named then d.name else s!" open {t.openings.size}"]
+      let isNew := !(t.entries.any (·.path == path))
+      if let some e := t.find? path then
+        unless Table.isNamespace e do fail "WF-Unique" s!"`{".".intercalate path}` is declared twice"
+      let opening (filling : Filling) : Opening := { into := if named then path else scope, filling, named, exported }
+      let withEntry := if named && isNew then { t with entries := t.entries.push ⟨path, d, scope, exported⟩ } else t
+      t ← match d.value with
+        | some (.block body) =>
+          if named then collect path body withEntry false exported
+          else
+            collect path body { t with entries := t.entries.push ⟨path, d, scope, exported⟩, openings := t.openings.push (opening (.root path)) }
+              false exported
+        | some (.path q) => pure { withEntry with openings := withEntry.openings.push (opening (.named q scope)) }
+        | some (.call ⟨["compiler", "import", file]⟩ []) =>
+          pure { withEntry with openings := withEntry.openings.push (opening (.root [fileSegment file])) }
+        | some (.call ⟨["compiler", "import"]⟩ _) =>
+          fail "I-Import" s!"`{d.name}` imports a file, which a line of a namespace does, not one of a function"
+        | _ => fail "WF-Val" s!"namespace `{d.name}` needs a block, an import or the name of a namespace"
+      continue
     if d.name == "_" then
-      if d.ty.isMarker "type" then t := { t with modifiers := t.modifiers.push ⟨scope ++ ["_"], d, scope⟩ }
-      else t := { t with effects := t.effects.push ⟨scope ++ [s!"_ {t.effects.size}"], d, scope⟩ }
+      if d.ty.isMarker "type" then t := { t with modifiers := t.modifiers.push { path := scope ++ ["_"], declaration := d, scope } }
+      else t := { t with effects := t.effects.push { path := scope ++ [s!"_ {t.effects.size}"], declaration := d, scope } }
       continue
     let path := scope ++ [d.name]
-    if d.ty.isMarker "namespace" then
-      let some (.block body) := d.value
-        | fail "WF-Val" s!"namespace `{d.name}` needs a block"
-      if !(t.entries.any (·.path == path)) then
-        t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
-      t ← collect path body t
-    else
-      match t.entries.findIdx? (·.path == path) with
-      | none => t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
-      | some i => t ← bindPrototype t i ⟨path, d, scope⟩
+    match t.entries.findIdx? (·.path == path) with
+    | none => t := { t with entries := t.entries.push ⟨path, d, scope, exported⟩ }
+    | some i => t ← bindPrototype t i ⟨path, d, scope, exported⟩
   return t
 where
   /-- **[I-Extern] A prototype binds to the program's own definition** of the same path, written in another opening of its namespace (`[R-Merge]`); only a prototype nothing in the program defines is left for the build to bind.
@@ -200,24 +369,30 @@ partial def collectLocals (t : Table) (scope : FullPath) (ds : List Decl) (addDe
           t ← collect scope [d] t
           t ← collectLocals t path body false
       else if d.ty.isMarker "type" then
-        if addDecls then t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+        if addDecls then t := { t with entries := t.entries.push { path, declaration := d, scope } }
       else if isFn then
         -- A function of the namespace is a table entry already; `buildTable` visits it.
         if addDecls then
-          t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+          t := { t with entries := t.entries.push { path, declaration := d, scope } }
           t ← collectLocals t path body
       else
         -- A namespace-level value block is computed on its own (`foldEntry`).
         let inner := if atNamespace then path ++ [" value"] else blockScope scope rest
         t ← collectLocals t inner body
     | some (.type _) =>
-      if addDecls && d.ty.isMarker "type" then t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+      if addDecls && d.ty.isMarker "type" then t := { t with entries := t.entries.push { path, declaration := d, scope } }
     | some (.call ..) =>
-      if addDecls && d.ty.isMarker "type" then
-        if d.name == "_" then t := { t with modifiers := t.modifiers.push ⟨scope ++ ["_"], d, scope⟩ }
-        else t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+      if addDecls && (d.ty.isMarker "namespace" || Table.isThisFile { path, declaration := d, scope }) then
+        t ← collect scope [d] t
+      else if addDecls && d.ty.isMarker "type" then
+        if d.name == "_" then t := { t with modifiers := t.modifiers.push { path := scope ++ ["_"], declaration := d, scope } }
+        else t := { t with entries := t.entries.push { path, declaration := d, scope } }
+    | some (.path _) =>
+      if addDecls && d.ty.isMarker "namespace" then t ← collect scope [d] t
+      else if addDecls && d.ty.isMarker "alias" then
+        t := { t with localAliases := t.localAliases.push { path, declaration := d, scope } }
     | none =>
-      if addDecls && isFn then t := { t with entries := t.entries.push ⟨path, d, scope⟩ }
+      if addDecls && isFn then t := { t with entries := t.entries.push { path, declaration := d, scope } }
     | _ => pure ()
   return t
 
@@ -235,16 +410,134 @@ def isScript (p : Program) : Bool :=
   | some (.mk _ _ _ (some (.call f _))) => f.segs == ["compiler", "halt"]
   | _ => false
 
-/-- The table of a whole program: its namespace-level names and every local one. -/
-partial def buildTable (p : Program) : Check Table := do
-  let script := isScript p
-  let mut t ← collect [] p {} script
+/-- The text of a type with every name resolved, so two files that spell one type differently agree. -/
+partial def Table.resolvedType (t : Table) (scope : FullPath) (ty : TypeExpr) (fuel : Nat := 64) : String :=
+  if fuel == 0 then ty.render else
+  match ty with
+  | .deduce => "_"
+  | .function ps r =>
+    let parameters := ps.map fun
+      | .deduced n => s!"{n}: deduced"
+      | .typed _ ty _ c => (if c then "comptime " else "") ++ t.resolvedType scope ty (fuel - 1)
+    s!"({", ".intercalate parameters}) -> {(r.map (t.resolvedType scope · (fuel - 1))).getD "void"}"
+  | .path p =>
+    match (t.resolveFollow? scope p).toOption.join with
+    | some e => match e.declaration.value with
+      | some (.type ty) => t.resolvedType e.scope ty (fuel - 1)
+      -- An alias that leads out of the program names the core's type.
+      | some (.path q) => toString q
+      | _ => ".".intercalate e.path
+    | none => toString p
+
+/-- The names in the namespace at `base` that `viewer` may see: its own, those of the named lines that fill it, and those opened into it. -/
+partial def Table.names (t : Table) (viewer : FullPath) (seen : List FullPath) (base : FullPath) : List Name :=
+  let own := t.entries.toList.filterMap fun e =>
+    if e.path.length == base.length + 1 && base.isPrefixOf e.path then e.path.getLast? else none
+  let filled := t.openings.toList.zipIdx.flatMap fun (o, i) =>
+    let mark := [s!" {i}"]
+    if o.into != base || seen.contains mark then [] else
+    (t.filled (mark :: seen) o.filling).flatMap (t.names viewer (mark :: seen))
+  (own ++ filled).eraseDups
+
+/-- A prototype is `definition`, for every file that names it.
+It has one definition in a build, since outside the build it is one symbol (`[I-Symbol]`). -/
+def Table.bind (t : Table) (prototype definition : Entry) : Check Table := do
+  if prototype.path == definition.path then return t
+  match t.bound.lookup prototype.path with
+  | none => return { t with bound := (prototype.path, definition.path) :: t.bound }
+  | some path =>
+    unless path == definition.path do
+      fail "WF-Unique" s!"`{prototype.symbol}` is defined by {fileName path} and by {fileName definition.path}"
+    return t
+
+/-- **[I-Merge] Several files may fill one namespace.**
+Each name of a namespace, and of the namespaces in it, means one declaration; two lines that give the same one do not clash.
+A prototype is supplied by the one definition another of the lines gives, whose type is the same; anything else is a name declared twice (`[WF-Unique]`).
+
+**[I-Default] A definition supplies a prototype, whichever of them is imported.**
+This holds for what an unnamed namespace opens into the same place too.
+A prototype is the definition of its name that is written there, and when there is none, the one that is opened there.
+So a file of defaults, such as software versions of what a target lacks, is opened with `_` and gives only what is missing, and a file of declarations is opened with `_` by the file that defines them.
+
+`bases` are the lines that fill the namespace, and `defaults` what is opened into it. -/
+partial def Table.mergeOpenings (t : Table) (viewer : FullPath) (bases defaults : List FullPath) : Check Table := do
+  let mut t := t
+  let distinct (es : List Entry) := es.foldl (init := []) fun kept e => if kept.any (·.path == e.path) then kept else kept ++ [e]
+  let isDefinition (e : Entry) := e.declaration.value.isSome
+  for name in ((bases ++ defaults).flatMap (t.names viewer [])).eraseDups do
+    let seenBy (found : List Found) := found.filter fun f => f.reachable && (f.visible || Table.isNamespace f.entry)
+    let found := seenBy (bases.flatMap (t.members viewer [] · name))
+    let opened := (found.filter (·.opened)).map (·.entry) ++ (seenBy (defaults.flatMap (t.members viewer [] · name))).map (·.entry)
+    let written := found.map (·.entry) ++ opened
+    let followed (es : List Entry) := es.mapM (t.follow · (t.entries.size + 1))
+    let targets := distinct (← followed ((found.filter (!·.opened)).map (·.entry)))
+    let opened := distinct (← followed opened)
+    if targets.all Table.isNamespace then
+      let openedNamespaces := opened.filter Table.isNamespace
+      if targets.length + openedNamespaces.length > 1 then
+        t ← t.mergeOpenings viewer (targets.map (·.path)) (openedNamespaces.map (·.path))
+      if !targets.isEmpty then continue
+    let isFunction (e : Entry) := (t.fnType? e.scope e.declaration.ty).isSome
+    let files := " and of ".intercalate (targets.map fun e => fileName e.path)
+    unless targets.length ≤ 1 || targets.all isFunction do
+      fail "WF-Unique" s!"`{name}`, of {files}, is declared twice in one namespace"
+    let own := targets.filter isDefinition
+    if own.length > 1 then fail "WF-Unique" s!"`{name}`, of {files}, is defined twice in one namespace"
+    unless targets.all isFunction do continue
+    let openedDefinitions := opened.filter fun e => isFunction e && isDefinition e
+    if own.isEmpty && openedDefinitions.length > 1 then
+      -- Without a prototype that needs one of them, they clash only where the name is used (`[R-Open]`).
+      if targets.isEmpty then continue
+      fail "R-Open" s!"`{name}` has a default in {" and in ".intercalate (openedDefinitions.map fun e => fileName e.path)}; define it, or open only one"
+    let some definition := own.head? <|> openedDefinitions.head? | continue
+    let agrees (e : Entry) := t.resolvedType e.scope e.declaration.ty == t.resolvedType definition.scope definition.declaration.ty
+    for e in targets do
+      unless agrees e do
+        fail "I-Extern" s!"`{name}`, of {fileName e.path} and of {fileName definition.path}, is declared with two different signatures"
+    -- An opened prototype of another signature is only hidden.
+    let prototypes := (targets ++ written).filter fun e => isFunction e && !isDefinition e && agrees e
+    for e in prototypes do t ← t.bind e definition
+  return t
+
+/-- **[I-Symbol]** A prototype in an imported file stands for a symbol, so what the file the build runs exports under that name defines it, whether or not a namespace joins the two. -/
+def Table.bindSymbols (t : Table) : Check Table := do
+  let isFunction (e : Entry) := (t.fnType? e.scope e.declaration.ty).isSome
+  let exports := t.entries.toList.filter fun e =>
+    fileOf e.path == [] && e.exported && isFunction e && e.declaration.value matches some (.block _)
+  let mut t := t
   for e in t.entries do
-    if let some (.block body) := e.declaration.value then
-      if (t.fnType? e.scope e.declaration.ty).isSome then t ← collectLocals t e.path body
-      else if e.declaration.ty.isMarker "namespace" then
-        t ← collectLocals t e.path body false true
-  t ← if script then collectLocals t ["%root"] p false else collectLocals t [] p false true
+    if e.declaration.value.isSome || fileOf e.path == [] || (t.bound.lookup e.path).isSome || !isFunction e then continue
+    let some definition := exports.find? (·.symbol == e.symbol) | continue
+    unless t.resolvedType e.scope e.declaration.ty == t.resolvedType definition.scope definition.declaration.ty do
+      fail "I-Extern" s!"`{e.symbol}`, a prototype of {fileName e.path}, is exported by {fileName definition.path} with a different signature"
+    t ← t.bind e definition
+  return t
+
+/-- The table of a build: each file's namespace-level names and every local one.
+**[M-Freeze]** A file is finished before another sees it, so a modifier changes only a type of its own file. -/
+partial def buildTable (files : List SourceFile) : Check Table := do
+  let mut t : Table := { surfaceFiles := (files.filter (·.surface)).map (·.root) }
+  for file in files do
+    let script := isScript file.program
+    let before := t.entries.size
+    t ← collect file.root file.program t script
+    for e in t.entries.extract before t.entries.size do
+      if let some (.block body) := e.declaration.value then
+        if (t.fnType? e.scope e.declaration.ty).isSome then t ← collectLocals t e.path body
+        else if e.declaration.ty.isMarker "namespace" then
+          t ← collectLocals t e.path body false true
+    t ← if script then collectLocals t (file.root ++ ["%root"]) file.program false
+      else collectLocals t file.root file.program false true
+  for e in t.localAliases do
+    if !(t.namespaces [] e).isEmpty then t := { t with entries := t.entries.push e }
+  for into in (t.openings.toList.map (·.into)).eraseDups do
+    t ← t.mergeOpenings (fileOf into) [into] []
+  t ← t.bindSymbols
+  for m in t.modifiers do
+    if let some (.call f (target :: _)) := m.declaration.value then
+      if let some e ← t.resolveFollow? m.scope target then
+        unless fileOf e.path == fileOf m.path do
+          fail "M-Freeze" s!"`{f}` changes `{target}`, which {fileName e.path} has finished; only that file may change it"
   return t
 
 /-! ## Checker types
@@ -423,6 +716,8 @@ structure FnInfo where
   params : List (Name × ParameterSpecification)
   result : STy
   name : String
+  /-- The part of the name that says which instance it is. -/
+  suffix : String := ""
   header : Function
   body : FnBody
   deriving Inhabited
@@ -470,9 +765,6 @@ structure Context where
   /-- The functions being inlined around this line, so `flatten` stops at recursion. -/
   splicing : List FullPath := []
   flatten : Bool := false
-  /-- `[S-ToRuntime]`: a value known at compile time becomes a runtime value where one is needed, as `compiler.stages.comptime_to_runtime` would make it.
-  Set for surface programs only. -/
-  autoRuntime : Bool := false
   deriving Inhabited
 
 /-- Where `compiler.return` goes.
@@ -589,6 +881,38 @@ def floatBits (f : FloatFormat) (neg : Bool) (m : Nat) (e : Int) : Nat :=
   | .f32 =>
     let b := (Float32.ofScientific m (e < 0) e.natAbs).toBits.toNat
     if neg then b ^^^ 2 ^ 31 else b
+
+/-- **[STD-Prim]** The operation a primitive is, its type and its immediates, for a first operand of type `first` and a result of type `out`; a store has the type of what it stores as `out`.
+Structured code and machine code (`[T-Machine]`) choose their operations here. -/
+def primitiveOperation (name : String) (prim : Std.Prim) (first out : Ty) : Check (Opcode × Ty × List Int) :=
+  match prim with
+  | .arith integer float _ => do
+    let some operation := (match first with | .float _ => float | .int .. | .ptr => integer | _ => none)
+      | fail "N-Kind" s!"`{name}` does not take a {(STy.ofTy first).render}"
+    unless first != .ptr || operation.cls == .compare do fail "N-Kind" s!"`{name}` does not take pointers"
+    pure (operation, first, [])
+  | .overflow operation => pure (operation, first, [])
+  | .squareRoot => pure (.fsqrt, first, [])
+  | .logicalNot => pure (.not, .u1, [])
+  | .logicalAnd => pure (.and, .u1, [])
+  | .convert => match first, out with
+    | .int .., .int .. => pure (if name == "std.numbers.widen" then .widen else .truncate, out, [])
+    | .float _, .float _ => pure (.fConvert, out, [])
+    | .float _, .int .. => pure (.fToI, out, [])
+    | .int .., .float _ => pure (.iToF, out, [])
+    | _, _ => fail "N-Convert" s!"`{name}` converts between numbers"
+  | .reinterpret => do
+    if first == .ptr then return (.ptrToInt, out, [])
+    if out != .ptr then return (.bitcast, out, [])
+    -- [MEM-Expose] An integer becomes a pointer through the block its address exposed.
+    unless first == .u64 do fail "WF-Type" s!"`{name}` makes a pointer of a std.u64, not of a {(STy.ofTy first).render}"
+    pure (.intToPtr, .ptr, [])
+  | .load vol => pure (if vol then .loadVolatile else .load, out, [0])
+  | .store vol => pure (if vol then .storeVolatile else .store, out, [0])
+  | .offset => pure (.ptrAdd, .ptr, [])
+  | .difference => pure (.ptrDiff, .i64, [])
+  | .isNull => pure (.eq, .ptr, [])
+  | _ => fail "T-Machine" s!"`{name}` works on aggregates or functions, not on scalars"
 
 /-! ## Types and aggregates -/
 
@@ -725,8 +1049,8 @@ def runtimeOperand (c : Context) (b : Binding) (what : String) : L VarId := do
     match c.frame.stage with
     | .interpreted => materialize v t
     | .runtime =>
-      -- [S-ToRuntime] Surface code crosses implicitly.
-      if c.autoRuntime then materialize v t
+      -- [S-ToRuntime] In a line of a surface file, a value known at compile time becomes a runtime value where one is needed, as `compiler.stages.comptime_to_runtime` would make it.
+      if c.table.surfaceFiles.contains (fileOf c.frame.scope) then materialize v t
       else lfail "WF-ToRuntime" s!"{what} is known at compile time; convert it with compiler.stages.comptime_to_runtime first"
     | .comptime => lfail "C-Call" s!"{what} would run when the program runs, but this line must be known at compile time"
   | b => lfail "WF-Type" s!"{what} is {describe b}, not a value"
@@ -739,20 +1063,9 @@ def isFoldable : Binding → Bool
 /-- The positions of `rest` after a line. -/
 def scopeAfter (c : Context) (rest : List Decl) : Frame := { c.frame with scope := blockScope c.frame.scope rest }
 
-/-- Saved per-function translation state, around the translation of another function. -/
-structure FnState where
-  next : VarId
-  nodes : Array Node
-  state : VarId
-  types : _root_.Std.HashMap VarId Ty
-  moved : List Nat
-
-def saveFn : L FnState := do
-  let s ← get
-  pure { next := s.next, nodes := s.nodes, state := s.state, types := s.types, moved := s.moved }
-
-def restoreFn (f : FnState) : L Unit :=
-  modify fun s => { s with next := f.next, nodes := f.nodes, state := f.state, types := f.types, moved := f.moved }
+/-- Put back the translation state of the function `saved` was in, after another was translated. -/
+def restoreFn (saved : LState) : L Unit := modify fun s =>
+  { s with next := saved.next, nodes := saved.nodes, state := saved.state, types := saved.types, moved := saved.moved }
 
 /-- A region over `environment`: it takes every runtime value in scope as an argument, so it is closed (`[RV-Scope]`), and the names keep their meaning inside it. -/
 def withRegion (environment : Env) (body : Env → L (List VarId)) : L Region := do
@@ -863,7 +1176,7 @@ partial def needBinding (c : Context) (environment : Env) (p : Path) : L Binding
 partial def entryBinding (c : Context) (e : Entry) : L (Option Binding) := do
   let d := e.declaration
   if c.table.isFunction e then return some (.func e)
-  if d.ty.isMarker "namespace" then
+  if d.ty.isMarker "namespace" || Table.isThisFile e then
     lfail "R-Value" s!"`{".".intercalate e.path}` is a namespace, not a value"
   match d.value with
   | some (.block _) =>
@@ -939,28 +1252,25 @@ partial def finishTypes (c : Context) : L Unit := do
     for (_, t) in ← aggFields c i do discard <| erase t
     i := i + 1
 
-/-- Type modifiers of the table, as `(aggregate, modifier)` pairs (`[M-Flag]`). -/
-partial def aggModifiers (c : Context) : L (List (Nat × String)) := do
-  let mut out := []
-  for m in c.table.modifiers do
-    if let some (.call f [target]) := m.declaration.value then
-      let fname := toString f
-      if Std.typeModifiers.contains fname then
-        match ← elabType (ctxAt c m.scope) [] (.path target) with
-        | .agg i => out := (i, fname) :: out
-        | _ => lfail "M-Flag" s!"`{fname}` modifies an aggregate type"
-  pure out
+/-- The table's type modifiers, as the modifier, its target and the scope of its line (`[M-Flag]`). -/
+partial def Table.modifierLines (t : Table) : List (String × Path × FullPath) := t.modifiers.toList.filterMap fun m =>
+  match m.declaration.value with
+  | some (.call f [target]) => some (toString f, target, m.scope)
+  | _ => none
+
+/-- Those that modify aggregates, as `(aggregate, modifier)` pairs. -/
+partial def aggModifiers (c : Context) : L (List (Nat × String)) :=
+  (Table.modifierLines c.table).filter (Std.typeModifiers.contains ·.1) |>.mapM fun (f, target, scope) => do
+    match ← elabType (ctxAt c scope) [] (.path target) with
+    | .agg i => pure (i, f)
+    | _ => lfail "M-Flag" s!"`{f}` modifies an aggregate type"
 
 /-- The flags the modifiers give a function's type: `never_comptime`, and `always_inline` (`[M-Flag]`). -/
 partial def fnFlags (c : Context) (e : Entry) : List String := Id.run do
   let .path p := e.declaration.ty | return []
   let some te := c.table.resolve? e.scope p | return []
-  let mut out := []
-  for m in c.table.modifiers do
-    if let some (.call f [target]) := m.declaration.value then
-      if let some te' := c.table.resolve? m.scope target then
-        if te'.path == te.path then out := toString f :: out
-  return out
+  return (Table.modifierLines c.table).filterMap fun (f, target, scope) =>
+    if (c.table.resolve? scope target).any (·.path == te.path) then some f else none
 
 /-- The module as it stands: every aggregate, every static, every function lowered so far (a function still being lowered has no body yet). -/
 partial def snapshot (c : Context) : L Module := do
@@ -986,17 +1296,20 @@ partial def instanceOf (_ : Context) (e : Entry) (stage : Stage) (params : List 
   let key := keyText params
   let suffix := (if key.isEmpty then "" else "<" ++ key ++ ">") ++
     (if stage == .interpreted then " (comptime)" else "")
-  let name := ".".intercalate (e.path.filter (!·.startsWith " ")) ++ suffix
+  let isProto := !(e.declaration.value matches some (.block _))
+  let name := e.symbol ++ suffix
   let s ← get
-  match s.functions.findIdx? (·.name == name) with
+  -- A prototype is its symbol, whichever file declares it; a definition is its declaration, so two local functions of one name are two functions.
+  match s.functions.findIdx? fun f => f.suffix == suffix &&
+      (if isProto then f.body matches .proto && f.name == name else f.entry.path == e.path) with
   | some i => pure i
   | none =>
     let runtimeTys := flatRuntime params
     let ps ← runtimeTys.mapM erase
     let r ← if result == .void then pure .void else erase result
-    let isProto := !(e.declaration.value matches some (.block _))
+    let name := if !isProto && s.functions.any (·.name == name) then s!"{name} #{s.functions.size}" else name
     let info : FnInfo :=
-      { entry := e, stage := stage, params := params, result := result, name := name,
+      { entry := e, stage := stage, params := params, result := result, name := name, suffix := suffix,
         header := { name := name, params := ps, result := r },
         body := if isProto then .proto else .pending }
     modify fun s => { s with functions := s.functions.push info }
@@ -1044,9 +1357,17 @@ partial def lowerInstance (c0 : Context) (i : Nat) : L Unit := do
   let some (.block body) := info.entry.declaration.value | pure ()
   if usesMachineTier body then
     modify fun s => { s with functions := s.functions.modify i fun f => { f with body := .machine } }
+    -- `10_Machine` translates the body; the functions it calls are part of the program too.
+    for d in body do
+      if let some (.call written arguments) := d.value then
+        let (_, callee, _) := splitTail written arguments
+        if let some e ← lift (c0.table.resolveFollow? info.entry.path callee) then
+          if c0.table.isFunction e then
+            if let some (ps, rt) ← monomorphic? c0 e then
+              discard <| instanceOf c0 e .runtime (ps.map fun (n, t) => (n, .runtime t)) rt
     return
   modify fun s => { s with functions := s.functions.modify i fun f => { f with body := .lowering } }
-  let saved ← saveFn
+  let saved ← get
   modify fun s => { s with next := 0, nodes := #[], types := {}, moved := [] }
   let view ← freshId
   let exitId ← freshId
@@ -1128,7 +1449,7 @@ partial def foldEntry (c : Context) (e : Entry) : L (Option Binding) := do
   if (← get).folding.contains e.path then
     lfail "Q-Cycle" s!"computing `{".".intercalate e.path}` needs its own value"
   modify fun s => { s with folding := e.path :: s.folding }
-  let saved ← saveFn
+  let saved ← get
   modify fun s => { s with nodes := #[], yielded := none }
   let view ← freshId
   let exitId ← freshId
@@ -1232,7 +1553,7 @@ partial def prepareCall (c : Context) (environment : Env) (e : Entry) (arguments
   -- [D-Assert] the leading assertions of the body.
   if deduced.any (fun n => (solved.lookup n).isNone) then
     if let some (.block body) := e.declaration.value then
-      solved ← deduceFromAssertions c e body solved
+      solved ← deduceFromAssertions body solved
   for n in deduced do
     if (solved.lookup n).isNone && n != " result" then
       lfail "D-Deduce" s!"nothing at this call solves `{n}`, a deduced parameter of `{fname}`"
@@ -1272,33 +1593,23 @@ partial def prepareCall (c : Context) (environment : Env) (e : Entry) (arguments
 /-- Check one argument against its parameter and say how the parameter is bound. -/
 partial def paramArg (cAt : Context) (tyEnv : Env) (pn : Name) (pty : TypeExpr) (isCt : Bool) (b : Binding) :
     L ParamArg := do
-  match pty with
-  | .function .. =>
-    let .func _ := b | lfail "WF-Type" s!"`{pn}` takes a function, but it is given {describe b}"
+  let want ← if pty matches .function .. then pure none else some <$> elabType cAt tyEnv pty
+  let kind (what : String) (fits : Bool) : L ParamArg := do
+    unless fits do lfail "WF-Type" s!"`{pn}` takes a {what}, but it is given {describe b}"
     pure { name := pn, binding := b, specification := .fixed b }
-  | _ =>
-    let want ← elabType cAt tyEnv pty
-    match want with
-    | .block =>
-      let .quoted .. := b | lfail "WF-Type" s!"`{pn}` takes a block, but it is given {describe b}"
-      pure { name := pn, binding := b, specification := .fixed b }
-    | .type =>
-      let .type _ := b | lfail "WF-Type" s!"`{pn}` takes a type, but it is given {describe b}"
-      pure { name := pn, binding := b, specification := .fixed b }
-    | .function .. =>
-      let .func _ := b | lfail "WF-Type" s!"`{pn}` takes a function, but it is given {describe b}"
-      pure { name := pn, binding := b, specification := .fixed b }
-    | want =>
-      checkBinding cAt b want s!"the argument for `{pn}`"
-      if isCt then
-        let .comptime .. := b
-          | lfail "C-Comptime" s!"`{pn}` is a comptime parameter, so its argument is known at compile time"
-        pure { name := pn, binding := b, specification := .fixed b }
-      else pure { name := pn, binding := b, specification := .runtime want }
+  match want with
+  | none | some (.function ..) => kind "function" (b matches .func _)
+  | some .block => kind "block" (b matches .quoted ..)
+  | some .type => kind "type" (b matches .type _)
+  | some want =>
+    checkBinding cAt b want s!"the argument for `{pn}`"
+    if isCt && !(b matches .comptime ..) then
+      lfail "C-Comptime" s!"`{pn}` is a comptime parameter, so its argument is known at compile time"
+    pure { name := pn, binding := b, specification := if isCt then .fixed b else .runtime want }
 
 /-- **[D-Assert] A leading assertion solves a constructed parameter type.**
 The body's opening run of `compiler.diagnostics.assert(compiler.types.is_same_type(P, X), message)` lines, with the type bindings, conditions and messages they name, is read as a set of equations: when `P` is solved and `X` is `compiler.types.pointer(T)` or `compiler.types.array(T, n)` of an unsolved `T`, `T` is what `P` was built from. -/
-partial def deduceFromAssertions (_c : Context) (e : Entry) (body : List Decl) (solved : List (Name × STy)) :
+partial def deduceFromAssertions (body : List Decl) (solved : List (Name × STy)) :
     L (List (Name × STy)) := do
   let mut formers : List (Name × String × Path) := []
   let mut conds : List (Name × Path × Path) := []
@@ -1317,33 +1628,40 @@ partial def deduceFromAssertions (_c : Context) (e : Entry) (body : List Decl) (
       | _, _ => break
     | some (.constant _) => pure ()
     | _ => break
-  let _ := e
   pure solved
 where
   solveEq (formers : List (Name × String × Path)) (solved : List (Name × STy)) (p x : Path) :
       List (Name × STy) := Id.run do
-    let some pt := lookupTy solved formers p | return solved
-    let some (_, kind, inner) := formers.find? (·.1 == toString x) | return solved
-    let elem := match kind, pt with
-      | "pointer", .pointer t => some t
-      | "array", .array t _ => some t
-      | _, _ => none
-    let some t := elem | return solved
-    let n := toString inner
+    let [parameter] := p.segs | return solved
+    let some pt := solved.lookup parameter | return solved
+    let some (n, t) := element formers (toString x) pt | return solved
     if (solved.lookup n).isNone && !(formers.any (·.1 == n)) then return (n, t) :: solved
     -- A constructor applied to a constructor solves recursively.
-    if let some (_, kind2, inner2) := formers.find? (·.1 == n) then
-      let elem2 := match kind2, t with
-        | "pointer", .pointer t2 => some t2
-        | "array", .array t2 _ => some t2
-        | _, _ => none
-      if let some t2 := elem2 then
-        if (solved.lookup (toString inner2)).isNone then return (toString inner2, t2) :: solved
+    if let some (inner, t) := element formers n t then
+      if (solved.lookup inner).isNone then return (inner, t) :: solved
     return solved
-  lookupTy (solved : List (Name × STy)) (_formers : List (Name × String × Path)) (p : Path) : Option STy :=
-    match p.segs with
-    | [n] => solved.lookup n
-    | _ => none
+  /-- What the type former named `former` was given, by its name, when it built `built`. -/
+  element (formers : List (Name × String × Path)) (former : Name) (built : STy) : Option (Name × STy) :=
+    match formers.lookup former, built with
+    | some ("pointer", inner), .pointer t | some ("array", inner), .array t _ => some (toString inner, t)
+    | _, _ => none
+
+/-- Emit a call to `callee`: `ordinary`, or `tail` for a tail call, which ends the function (`[B-Tail]`).
+Through a pointer the rules are the same as for a direct call. -/
+partial def emitCall (c : Context) (environment : Env) (d : Decl) (m : CallModifier) (callee : String) (ordinary tail : Opcode)
+    (ty : Ty) (operands : List VarId) (immediates : List Int) (result : STy) (rest : List Decl) (k : Cont) : L (List VarId) := do
+  let resultTy ← if result == .void then pure none else some <$> erase result
+  let call : L (Option Binding) := return (← emitNode ordinary ty operands immediates resultTy).map (.value · result)
+  if m != .tail then return ← translateDecls c (← bindResult c environment d (← call)) rest k
+  unless k.tailOk do
+    -- In an inlined function a tail call ends the splice with the call's value.
+    if let some ex := (k.exit? c.frame.exit).filter (·.splice) then return ← ex.k environment (← call)
+    lfail "B-Tail" "a tail call ends its function, so it cannot be inside a loop or a block whose value is used"
+  unless result == c.frame.result do
+    lfail "B-Tail" s!"a tail call returns the caller's type: {callee} returns {result}, the caller {c.frame.result}"
+  let outputs ← (resultTy.toList ++ [Ty.state]).mapM freshTy
+  emit (.simple tail ty (operands ++ [(← get).state]) immediates outputs)
+  return outputs
 
 /-- **[X-Call] A call becomes a node, a fold, or a splice.**
 
@@ -1378,23 +1696,7 @@ partial def callFunction (c : Context) (environment : Env) (d : Decl) (m : CallM
   let functionIndex ← instanceOf c e stage specifications result
   let mut values : Array VarId := #[]
   for pa in pas do values := values ++ (← operands c pa.specification pa.binding s!"the argument for `{pa.name}` of `{fname}`")
-  let some info := (← get).functions[functionIndex]? | lfail "IR-Call" "no instance"
-  if m == .tail then
-    unless k.tailOk do
-      if let some ex := k.exit? c.frame.exit then
-        if ex.splice then
-          -- In an inlined function a tail call ends the splice with the call's value.
-          let out ← emitNode .call .void values.toList [functionIndex] (if info.header.result == .void then none else some info.header.result)
-          return ← ex.k environment (out.map fun v => .value v result)
-      lfail "B-Tail" "a tail call ends its function, so it cannot be inside a loop or a block whose value is used"
-    unless result == c.frame.result do
-      lfail "B-Tail" s!"a tail call returns the caller's type: `{fname}` returns {result}, the caller {c.frame.result}"
-    let outputs ← (if info.header.result == .void then [] else [info.header.result]).mapM freshTy
-    let stOut ← freshTy .state
-    emit (.simple .tailCall .void (values.toList ++ [(← get).state]) [functionIndex] (outputs ++ [stOut]))
-    return outputs ++ [stOut]
-  let out ← emitNode .call .void values.toList [functionIndex] (if info.header.result == .void then none else some info.header.result)
-  translateDecls c (← bindResult c environment d (out.map fun v => .value v result)) rest k
+  emitCall c environment d m s!"`{fname}`" .call .tailCall .void values.toList [functionIndex] result rest k
 where
   cvals : ParameterSpecification → Binding → List CVal
     | .runtime _, .comptime v _ => [v]
@@ -1483,6 +1785,11 @@ partial def translateDecls (c : Context) (environment : Env) (ds : List Decl) (k
       if d.ty.isMarker "block" then translateDecls c (← c.bind environment d.name (.quoted body fr)) rest k
       else runBlock c environment d body fr rest k
     | .alias, some (.path p) =>
+      -- An alias of a namespace is a name of the table (`[A-Res]`).
+      let isBound := match p.segs with | [n] => (c.envFind environment n).isSome | _ => false
+      if !isBound then
+        if let some e ← lift (c.table.resolveFollow? c.frame.scope p) then
+          if Table.isNamespace e || Table.isThisFile e then return ← translateDecls c environment rest k
       let b ← resolveValue c environment p
       let environment ← if d.ty.isMarker "alias" then
           match b with
@@ -1495,7 +1802,7 @@ partial def translateDecls (c : Context) (environment : Env) (ds : List Decl) (k
     | .type, some (.call f arguments) => translateCall c environment d f arguments rest k
     | .type, some (.type te) =>
       translateDecls c (← c.bind environment d.name (.type (← elabType c environment te))) rest k
-    | .namespace, _ | .type, _ | .function, _ => translateDecls c environment rest k
+    | .namespace, _ | .type, _ | .function, _ | .alias, some (.call ..) => translateDecls c environment rest k
     | .valueless, none =>
       if (c.table.fnType? c.frame.scope d.ty).isSome then translateDecls c environment rest k
       else lfail "WF-Val" s!"`{d.name}` is a valueless binding, which is a field or a prototype, not a line of a body"
@@ -1940,23 +2247,7 @@ partial def callBinding (c : Context) (environment : Env) (d : Decl) (m : CallMo
     unless bs.length == ps.length do lfail "FP-Call" s!"the function pointer takes {ps.length} arguments"
     for (b, t) in bs.zip ps do checkBinding c b t "an argument of an indirect call"
     let values ← bs.mapM (runtimeOperand c · "an argument of an indirect call")
-    let rt ← if r == .void then pure Ty.void else erase r
-    if m == .tail then
-      -- `[B-Tail]` through a pointer: the same rules as a direct tail call, never an ordinary call in its place, except at the end of a splice as `callFunction` does.
-      unless k.tailOk do
-        if let some ex := k.exit? c.frame.exit then
-          if ex.splice then
-            let out ← emitNode .callIndirect rt (fp :: values) [] (if r == .void then none else some rt)
-            return ← ex.k environment (out.map fun v => .value v r)
-        lfail "B-Tail" "a tail call ends its function, so it cannot be inside a loop or a block whose value is used"
-      unless r == c.frame.result do
-        lfail "B-Tail" s!"a tail call returns the caller's type: the function pointer returns {r}, the caller {c.frame.result}"
-      let outputs ← (if r == .void then [] else [rt]).mapM freshTy
-      let stOut ← freshTy .state
-      emit (.simple .tailCallIndirect rt (fp :: values ++ [(← get).state]) [] (outputs ++ [stOut]))
-      return outputs ++ [stOut]
-    let out ← emitNode .callIndirect rt (fp :: values) [] (if r == .void then none else some rt)
-    translateDecls c (← bindResult c environment d (out.map fun v => .value v r)) rest k
+    emitCall c environment d m "the function pointer" .callIndirect .tailCallIndirect (← erase r) (fp :: values) [] r rest k
   | b => lfail "IR-Call" s!"{describe b} cannot be called"
 
 /-- **[STD-Prim]**, the control-flow functions, the type formers and modifiers, and the compile-time functions of `std`. -/
@@ -1973,6 +2264,8 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
     match arguments[i]? with
     | some p => elabType c environment (.path p)
     | none => lfail "WF-Type" s!"`{fname}` takes a type"
+  let runsLater : L Unit := do
+    if c.frame.stage == .comptime then lfail "C-Call" s!"`{fname}` runs when the program runs, but this line must be known at compile time"
   if m == .tail then lfail "B-Tail" s!"`{fname}` is not a function of the program, so it cannot be a tail call"
   let whileLoop (environment : Env) (k : Cont) (heap : Option HeapCollect) : L (List VarId) := do
     let [cp, bp] := arguments | lfail "B-Loop" s!"`{fname}` takes a condition block and a body block"
@@ -2079,6 +2372,9 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
     for i in [0:arguments.length] do
       unless isFoldable (← arg i) do lfail "X-Location" "compiler.meta.set_location takes values known at compile time"
     continueWith none
+  | "compiler.import" => lfail "I-Import" "`compiler.import` fills a namespace, `name : namespace = compiler.import(path)`"
+  | "compiler.paste" => lfail "I-Paste" "`compiler.paste` writes a file's declarations into a namespace, so it is not a line of a function"
+  | "compiler.this_file" => lfail "I-ThisFile" "`compiler.this_file()` is named by an alias, `here : alias = compiler.this_file()`"
   | "compiler.calls.tail" => lfail "B-Tail" "`compiler.calls.tail` takes the function it calls, then that function's arguments"
   | "compiler.calls.inline" | "compiler.calls.flatten" =>
     let fp :: rest' := arguments | lfail "C-Inline" s!"`{fname}` takes a function and its arguments"
@@ -2165,7 +2461,7 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | .identity => continueWith (some (← arg 0))
   | .stackAllocate =>
     let t ← typeArg 0
-    if c.frame.stage == .comptime then lfail "C-Call" "std.stack.allocate runs when the program runs"
+    runsLater
     -- [MEM-Stack] `std.stack.allocate(T, count)` allocates `count` elements, a `std.u64` known when the program runs.
     let count ← match arguments.length with
       | 1 => pure []
@@ -2213,13 +2509,12 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | .fence =>
     let [op] := arguments | lfail "WF-Atomic" "std.atomics.fence takes its ordering"
     let o ← orderingArgument c environment fname op
-    if c.frame.stage == .comptime then lfail "C-Call" "std.atomics.fence runs when the program runs"
+    runsLater
     discard <| emitNode .fence .void [] [o]
     continueWith none
   | .atomic integer float =>
     -- [MEM-Atomic] An atomic operation: the pointer, its operands, then the ordering.
-    if c.frame.stage == .comptime then
-      lfail "C-Call" s!"`{fname}` runs when the program runs, but this line must be known at compile time"
+    runsLater
     let some op := arguments.getLast? | lfail "WF-Atomic" s!"`{fname}` takes its ordering last"
     let o ← orderingArgument c environment fname op
     let p :: values ← arguments.dropLast.mapM (needBinding c environment)
@@ -2242,8 +2537,7 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
     else continueWith (some (.value (← emitValue operation ty operands [o] ty) pt))
   | .operatingSystem params result =>
     -- [OS-Thread] A function of the operating system layer: a call of its prototype.
-    if c.frame.stage == .comptime then
-      lfail "C-Call" s!"`{fname}` runs when the program runs, but this line must be known at compile time"
+    runsLater
     let bs ← arguments.mapM (needBinding c environment)
     if bs.length != params.length then
       lfail "WF-Type" s!"`{fname}` takes {params.length} arguments"
@@ -2273,63 +2567,35 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   let sameAll (what : String) : L Unit := do
     for t in types do
       unless t == some t0 do lfail "WF-Type" s!"`{fname}` takes {what} of one type"
-  let ((operation, ty, immediates, out) : Opcode × Ty × List Int × STy) ← match prim with
-    | .arith i fo _ =>
-      sameAll "operands"
-      match t0 with
-      | .float _ =>
-        let some operation := fo | lfail "N-Kind" s!"`{fname}` takes integers"
-        pure (operation, ← erase t0, [], if operation.cls == .floatCompare then STy.u1 else t0)
-      | .int .. =>
-        let some operation := i | lfail "N-Kind" s!"`{fname}` takes floats"
-        pure (operation, ← erase t0, [], if operation.cls == .compare then STy.u1 else t0)
-      | .pointer _ =>
-        let some operation := i | lfail "N-Kind" s!"`{fname}` takes floats"
-        unless operation.cls == .compare do lfail "N-Kind" s!"`{fname}` does not take pointers"
-        pure (operation, Ty.ptr, [], STy.u1)
-      | t => lfail "N-Kind" s!"`{fname}` takes numbers, not {t}"
-    | .overflow operation => sameAll "operands"; pure (operation, ← erase t0, [], STy.u1)
-    | .squareRoot => pure (.fsqrt, ← erase t0, [], t0)
-    | .logicalNot => pure (.not, .u1, [], STy.u1)
-    | .logicalAnd => pure (.and, .u1, [], STy.u1)
-    | .convert =>
-      let dest ← declared
-      let operation : Opcode ← match t0, dest with
-        | .int .., .int .. => pure (if fname == "std.numbers.widen" then .widen else .truncate)
-        | .float _, .float _ => pure .fConvert
-        | .float _, .int .. => pure .fToI
-        | .int .., .float _ => pure .iToF
-        | _, _ => lfail "N-Convert" s!"`{fname}` converts between numbers"
-      pure (operation, ← erase dest, [], dest)
-    | .reinterpret =>
-      let dest ← declared
-      if t0.isPointer then pure (.ptrToInt, ← erase dest, [], dest)
-      else if dest.isPointer then
-        -- [MEM-Expose] An integer becomes a pointer through the block its address exposed.
-        unless t0 == STy.u64 do lfail "WF-Type" s!"std.reinterpret_bits makes a pointer of a std.u64, not of a {t0}"
-        pure (.intToPtr, Ty.ptr, [], dest)
-      else pure (.bitcast, ← erase dest, [], dest)
-    | .load vol =>
-      let .pointer pt := t0 | lfail "WF-Type" "std.pointers.load takes a pointer"
+  let pointee : L STy := match t0 with
+    | .pointer t => pure t
+    | t => lfail "WF-Type" s!"`{fname}` takes a pointer, not {t}"
+  -- The type of the result, and of what a store stores.
+  let out ← match prim with
+    | .arith .. => sameAll "operands"; pure t0
+    | .overflow _ => sameAll "operands"; pure STy.u1
+    | .convert | .reinterpret => declared
+    | .load _ =>
+      let pt ← pointee
       if d.ty != .deduce then
         let dt ← declared
         unless dt == pt do lfail "WF-Type" s!"a load through a pointer to {pt} yields a {pt}, not {dt}"
-      pure (if vol then .loadVolatile else .load, ← erase pt, [0], pt)
-    | .store vol =>
-      let .pointer pt := t0 | lfail "WF-Type" "std.pointers.store takes a pointer"
+      pure pt
+    | .store _ =>
+      let pt ← pointee
       unless types[1]? == some (some pt) do lfail "WF-Type" s!"a store through a pointer to {pt} stores a {pt}"
-      pure (if vol then .storeVolatile else .store, ← erase pt, [0], STy.void)
-    | .offset => pure (.ptrAdd, Ty.ptr, [], t0)
-    | .difference => pure (.ptrDiff, Ty.i64, [], STy.i64)
-    | .isNull => pure (.eq, Ty.ptr, [], STy.u1)
-    | _ => lfail "I-Extern" s!"`{fname}` is not translated"
+      pure pt
+    | .difference => pure STy.i64
+    | .isNull | .logicalNot | .logicalAnd => pure STy.u1
+    | _ => pure t0
+  let (operation, ty, immediates) ← lift (primitiveOperation fname prim (← erase t0) (← erase out))
+  let out := if prim matches .store _ then .void else if [.compare, .floatCompare].contains operation.cls then STy.u1 else out
   -- [C-Call] A pure primitive folds when all its operands are known.
   if foldable operation && c.frame.stage != .interpreted && ty != .ptr && bs.all (· matches .comptime ..) then
     let values := bs.filterMap fun | .comptime v _ => some v | _ => none
     let argTys ← (types.filterMap id).mapM erase
     return ← continueWith (← foldPrim c operation ty argTys values immediates out)
-  if c.frame.stage == .comptime then
-    lfail "C-Call" s!"`{fname}` runs when the program runs, but this line must be known at compile time"
+  runsLater
   let operandVars ← bs.mapM (runtimeOperand c · s!"an operand of `{fname}`")
   let operandVars ← if prim matches .isNull then
       pure (operandVars ++ [← emitValue .nullptr .ptr [] [] .ptr])
@@ -2398,15 +2664,18 @@ partial def monomorphic? (c : Context) (e : Entry) : L (Option (List (Name × ST
   return some (out.toList, rt)
 
 /-- **[X-Lower] Lowering a program.**
+The files of a build are lowered into one graph, the file the build runs first.
 Declared aggregates take positions in the order they are declared.
 Every function that is not generic is lowered, every namespace-level value is computed (`[C-Call]`), every `_` line at namespace level is run for what it checks, and a script's root becomes its entry, `%root` (`[L-Entry]`).
 Generic functions are lowered only as instances a call or an address asks for (`[C-Specialize]`). -/
 partial def lowerAll (c : Context) (p : Program) : L Unit := do
-  for e in c.table.entries do
+  -- `std`'s own source gives a program only what it uses.
+  let entries := c.table.entries.filter fun e => fileOf e.path != standardRoot
+  for e in entries do
     if Table.isAggregate e then discard <| aggIndex (.declared e.path) (".".intercalate e.path)
-  for e in c.table.entries do
+  for e in entries do
     let d := e.declaration
-    if d.ty.isMarker "namespace" || Table.isAggregate e then continue
+    if d.ty.isMarker "namespace" || Table.isThisFile e || Table.isAggregate e then continue
     if c.table.isFunction e then
       if d.value.isSome && !(fnFlags c e).contains "compiler.stages.always_comptime" then
         if let some (ps, rt) ← monomorphic? c e then
@@ -2419,7 +2688,8 @@ partial def lowerAll (c : Context) (p : Program) : L Unit := do
         match d.value with
         | some (.call ..) | some (.constant _) | some (.block _) => discard <| entryBinding c e
         | _ => pure ()
-  for e in c.table.effects do discard <| foldEntry c e
+  for e in c.table.effects do
+    if fileOf e.path != standardRoot then discard <| foldEntry c e
   if isScript p then
     let root : Entry :=
       { path := ["%root"], declaration := .mk .default "%root" (.function [] none) (some (.block p)), scope := [] }
@@ -2454,29 +2724,28 @@ structure Lowered where
   module : Module
   table : Table
   machine : List (Nat × Entry)
+  /-- The function of the module each declaration that is not generic became. -/
+  instances : List (FullPath × FuncId)
 
-/-- **[X-Lower]** The graph of a program, verified (`[IR-Verify]`).
+/-- **[X-Lower]** The graph of a build, the file it runs first, verified (`[IR-Verify]`).
 A machine-tier function is a function of the module without a body here; `10_Machine` gives it its code. -/
-def lowerProgramFull (p : Program) (autoRuntime : Bool := false) : Check Lowered := do
-  checkBlocks p
-  let t ← buildTable p
+def lowerBuild (files : List SourceFile) : Check Lowered := do
+  let some main := files.head? | fail "X-Lower" "a build has a file"
+  for file in files do checkBlocks file.program
+  let t ← buildTable files
   let c : Context :=
-    { table := t, autoRuntime,
+    { table := t,
       frame := { scope := [], view := 0, exit := 0, result := .void, stage := .comptime } }
-  let (m, s) ← (do lowerAll c p; snapshot c : L Module).run {}
+  let (m, s) ← (do lowerAll c main.program; snapshot c : L Module).run {}
   let keep := s.functions.toList.map (·.stage != .interpreted)
   let m := pruneComptime m keep
   verifyModule m
   let kept := (s.functions.toList.zip keep).filter (·.2) |>.map (·.1)
   let machine := kept.zipIdx.filterMap fun (f, i) => if f.body matches .machine then some (i, f.entry) else none
-  pure { module := m, table := t, machine }
-
-def lowerProgram (p : Program) : Check Module := (·.module) <$> lowerProgramFull p
-
-/-- Read and lower a program's text (`[P-Read]`, `[X-Lower]`). -/
-def checkSource (source : String) : Check Module := do
-  match Parse.parseProgram source with
-  | .ok p => lowerProgram p
-  | .error s => .error (tagged s)
+  -- A prototype several files declare is one function (`[I-Symbol]`).
+  let functionOf (e : Entry) : Option FuncId := kept.findIdx? fun f => f.suffix.isEmpty &&
+    (f.entry.path == e.path || (f.body matches .proto) && !(e.declaration.value matches some (.block _)) && f.name == e.symbol)
+  let instances := t.entries.toList.filterMap fun e => (functionOf e).map (e.path, ·)
+  pure { module := m, table := t, machine, instances }
 
 end Doir.Lower

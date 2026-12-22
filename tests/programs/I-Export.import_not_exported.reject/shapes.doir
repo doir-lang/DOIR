@@ -1,0 +1,2 @@
+geometry_path : std.byte_pointer = "geometry.doir"
+geometry : namespace = compiler.import(geometry_path)

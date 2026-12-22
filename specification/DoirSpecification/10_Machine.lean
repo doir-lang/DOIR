@@ -951,18 +951,7 @@ def selectFunction (m : Module) (function : Function) (body : Region) : MFunctio
 A register holds a scalar; aggregates live in memory. -/
 def machineTy? : String → Option Ty
   | "std.pointer" => some .ptr
-  | "std.f32" => some (.float .f32)
-  | "std.f64" => some (.float .f64)
-  | s =>
-    let cs := s.toList
-    match cs.take 5 with
-    | ['s', 't', 'd', '.', k] =>
-      if k == 'u' || k == 'i' then
-        match (String.ofList (cs.drop 5)).toNat? with
-        | some w => if [1, 8, 16, 32, 64].contains w then some (.int w (k == 'i')) else none
-        | none => none
-      else none
-    | _ => none
+  | s => (Std.types.lookup s).filter (· matches .int .. | .float _)
 
 structure TState where
   next : Reg
@@ -1000,12 +989,10 @@ def labelOf (p : Path) : T Nat := do
     | none => tfail "B-Label" s!"`{n}` is not a label of this function"
   | _ => tfail "B-Label" s!"`{p}` is not a label"
 
-/-- The function a call names: its path in an enclosing namespace of the caller, innermost first (`[R-Unqual]`), among the module's functions. -/
-def calleeOf (m : Module) (scope : List Name) (p : Path) : Option FuncId :=
-  let prefixes := (List.range (scope.length + 1)).reverse.map scope.take
-  prefixes.findSome? fun pre =>
-    let name := ".".intercalate (pre ++ p.segs)
-    m.functions.findIdx? (·.name == name)
+/-- The function a call names, found as every name is (`[R-Unqual]`, `[A-Res]`), among the module's functions. -/
+def calleeOf (lowered : Lower.Lowered) (scope : Lower.FullPath) (p : Path) : Check (Option FuncId) := do
+  let some e ← lowered.table.resolveFollow? scope p | return none
+  return lowered.instances.lookup e.path
 
 /-- **[T-Machine] A machine-tier body.**
 
@@ -1018,7 +1005,7 @@ A function body that places a label, jumps, or shares a register is machine-tier
   A loop carries a value by sharing the register it starts in with the register each iteration writes.
 - `compiler.return(x)`, `compiler.return(nothing)` and `compiler.unreachable()` end a path.
 - Every other `std` primitive is the instruction `[STD-Prim]` names, and a call to a function of the program is a call (`compiler.calls.tail(f, x)` a tail call; a call through a `std.pointer` register an indirect call). -/
-def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T Unit := do
+def translateLine (lowered : Lower.Lowered) (scope : Lower.FullPath) (result : Ty) (d : Decl) : T Unit := do
   let .mk _ name tyExpr value := d
   let declared : Option Ty ← match tyExpr with
     | .path p =>
@@ -1094,20 +1081,13 @@ def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T 
       let r ← needDst
       unless (← tyOfReg s) == (← tyOfReg r) do tfail "WF-Type" s!"`{x}` is not a {repr (← tyOfReg r)}"
       temit (.move r s)
-    | "std.stack.allocate", [t] =>
+    | "std.stack.allocate", t :: count =>
       let some ty := machineTy? (toString t)
         | tfail "T-Machine" s!"`{t}` is not a machine type"
       unless declared == some .ptr do tfail "WF-Type" "std.stack.allocate yields a std.pointer"
-      let r ← needDst
-      temit (.operation .alloca ty [] [0] (some r))
-    | "std.stack.allocate", [t, count] =>
-      let some ty := machineTy? (toString t)
-        | tfail "T-Machine" s!"`{t}` is not a machine type"
-      unless declared == some .ptr do tfail "WF-Type" "std.stack.allocate yields a std.pointer"
-      let n ← regOf count
-      unless (← tyOfReg n) == .u64 do tfail "WF-Type" "the element count of std.stack.allocate is a std.u64"
-      let r ← needDst
-      temit (.operation .alloca ty [n] [0] (some r))
+      let count ← count.mapM regOf
+      unless [[], [Ty.u64]].contains (← count.mapM tyOfReg) do tfail "WF-Type" "the element count of std.stack.allocate is one std.u64"
+      temit (.operation .alloca ty count [0] (some (← needDst)))
     | _, _ =>
     -- [MEM-Atomic] Atomics and fences take their ordering last, as a `std.atomics` constant.
     if let (some prim, some op) := (Std.prims.lookup fname, arguments.getLast?) then
@@ -1134,50 +1114,17 @@ def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T 
       let registers ← arguments.mapM regOf
       let types ← argTys
       let some t0 := types.head? | tfail "WF-Type" s!"`{fname}` takes registers"
-      let mut swapped := false
-      let (operation, ty, immediates) : Opcode × Ty × List Int ← match prim with
-        | .arith i fo swap =>
-          match t0, i, fo with
-          | .float _, _, some operation => swapped := swap; pure (operation, t0, [])
-          | .int .., some operation, _ => pure (operation, t0, [])
-          | .ptr, some operation, _ => pure (operation, t0, [])
-          | _, _, _ => tfail "N-Kind" s!"`{fname}` does not take a {repr t0}"
-        | .overflow operation => pure (operation, t0, [])
-        | .squareRoot => pure (.fsqrt, t0, [])
-        | .logicalNot => pure (.not, .u1, [])
-        | .logicalAnd => pure (.and, .u1, [])
-        | .convert =>
-          let some dest := declared | tfail "WF-Type" "a conversion has the type it converts to"
-          let operation : Opcode ← match t0, dest with
-            | .int .., .int .. => pure (if fname == "std.numbers.widen" then .widen else .truncate)
-            | .float _, .float _ => pure .fConvert
-            | .float _, .int .. => pure .fToI
-            | .int .., .float _ => pure .iToF
-            | _, _ => tfail "N-Convert" s!"`{fname}` converts between numbers"
-          pure (operation, dest, [])
-        | .reinterpret =>
-          let some dest := declared | tfail "WF-Type" "std.reinterpret_bits has the type it gives"
-          pure (if t0 == .ptr then .ptrToInt else if dest == .ptr then .intToPtr else .bitcast, dest, [])
-        | .load vol =>
-          let some dest := declared | tfail "WF-Type" "a load has the type it loads"
-          pure (if vol then .loadVolatile else .load, dest, [0])
-        | .store vol =>
-          let some vt := types[1]? | tfail "WF-Type" "std.pointers.store takes a pointer and a value"
-          pure (if vol then .storeVolatile else .store, vt, [0])
-        | .offset => pure (.ptrAdd, .ptr, [])
-        | .difference => pure (.ptrDiff, .i64, [])
-        | _ => tfail "T-Machine" s!"`{fname}` works on aggregates or functions, which machine-tier code does not name"
+      let isStore := prim matches .store _
+      let some out := (if isStore then types[1]? else if prim matches .convert | .reinterpret | .load _ then declared else some t0)
+        | tfail "WF-Type" (if isStore then s!"`{fname}` takes a pointer and a value" else s!"`{fname}` is written with the type it gives")
+      let (operation, ty, immediates) ← StateT.lift (Lower.primitiveOperation fname prim t0 out)
       -- `[N-Float]` has no greater-than: `a > b` is `b < a`.
-      let registers := if swapped then registers.reverse else registers
+      let mut registers := if prim matches .arith _ _ true && t0 matches .float _ then registers.reverse else registers
       if prim matches .isNull then
-        let z ← newReg .ptr
-        temit (.operation .nullptr .ptr [] [] (some z))
-        let r ← needDst
-        temit (.operation .eq .ptr (registers ++ [z]) [] (some r))
-        return
-      let destination ← if [Opcode.store, .storeVolatile].contains operation then pure none
-        else some <$> needDst
-      temit (.operation operation ty registers immediates destination)
+        let null ← newReg .ptr
+        temit (.operation .nullptr .ptr [] [] (some null))
+        registers := registers ++ [null]
+      temit (.operation operation ty registers immediates (← if isStore then pure none else some <$> needDst))
     | none =>
       -- A call through a pointer register, or to a function of the program.
       let regsNow := (← get).regs
@@ -1195,9 +1142,9 @@ def translateLine (m : Module) (scope : List Name) (result : Ty) (d : Decl) : T 
           let destination ← valueDst
           temit (.callIndirect (declared.getD .void) t registers destination)
       | none =>
-        let some f := calleeOf m scope callee
+        let some f ← calleeOf lowered scope callee
           | tfail "I-Extern" s!"`{callee}` is not a function of this program or of the std core, or a machine-tier function"
-        let some function := m.function? f | tfail "IR-Call" "no function"
+        let some function := lowered.module.function? f | tfail "IR-Call" "no function"
         unless function.params == (← argTys) do tfail "WF-Type" s!"the arguments of `{callee}` do not match its parameters"
         if modifier == .tail then
           unless function.result == result do tfail "B-Tail" "a tail call returns what the function returns"
@@ -1232,8 +1179,8 @@ def MInst.mapRegs (f : Reg → Reg) : MInst → MInst
   | i => i
 
 /-- Translate the machine-tier body of function `functionIndex` (`[T-Machine]`) and check it (`[WF-Order]`, `[M-Term]`). -/
-def translateFunction (m : Module) (functionIndex : FuncId) (e : Lower.Entry) : Check MFunction := do
-  let some function := m.function? functionIndex | fail "IR-Call" "no function"
+def translateFunction (lowered : Lower.Lowered) (functionIndex : FuncId) (e : Lower.Entry) : Check MFunction := do
+  let some function := lowered.module.function? functionIndex | fail "IR-Call" "no function"
   let .mk _ _ (.function ps _) (some (.block body)) := e.declaration
     | fail "T-Machine" s!"`{function.name}` writes its signature and body in place to be machine-tier code"
   let names := ps.map Param.name
@@ -1245,7 +1192,7 @@ def translateFunction (m : Module) (functionIndex : FuncId) (e : Lower.Entry) : 
   unless labelNames.Nodup do fail "B-Label" "a label is placed once"
   let start : TState :=
     { next := ps.length, regs, types, labels := labelNames.zipIdx }
-  let ((), s) ← (body.forM (translateLine m (e.path.dropLast) function.result)).run start
+  let ((), s) ← (body.forM (translateLine lowered e.path function.result)).run start
   let allRegs := s.types.map (·.1)
   let rep := shareClasses s.shares allRegs
   let machineFunction : MFunction :=
@@ -1267,54 +1214,8 @@ def ofLowered (lowered : Lower.Lowered) : Check MProgram := do
       let machineFunction := selectFunction m function r
       checkFunction machineFunction |>.inFunc i
       code := code.push (some machineFunction)
-    | none, some e => code := code.push (some (← translateFunction m i e))
+    | none, some e => code := code.push (some (← translateFunction lowered i e))
     | none, none => code := code.push none
   pure { module := m, code }
-
-def checkSource (source : String) : Check MProgram := do
-  match Parse.parseProgram source with
-  | .ok p => ofLowered (← Lower.lowerProgramFull p)
-  | .error s => .error (Lower.tagged s)
-
-/-! ## The end goal
-
-`roadmap.md` §4.1 states what certified DOIR will prove: for any `.ir.doir` program, every binary `bin/doir --certified` emits refines the Lean specification's meaning of that program.
-This section states it as a Lean proposition with no proof yet, so a design choice that would make it false or unprovable is an error now rather than a surprise in the certification phase. -/
-
-/-- **[Goal-Meaning] What a program means.**
-The specification's run of function `f` of the program `source` on `arguments` with `fuel` steps and `host`: on the graph semantics, or on Mizu when the program has machine-tier code (`[M-Run]`).
-`none` when the program is rejected; it has no meaning. -/
-def meaning (source : String) (f : FuncId) (arguments : List Value) (fuel : Nat) (host : Host) :
-    Option (Outcome × List Event) :=
-  match (Parse.parseProgram source).mapError Lower.tagged >>= fun p => do
-      let lowered ← Lower.lowerProgramFull p
-      pure (lowered, ← ofLowered lowered) with
-  | .error _ => none
-  | .ok (lowered, machineProgram) =>
-    let (outcome, events) :=
-      if lowered.machine.isEmpty then Doir.run lowered.module f arguments fuel host
-      else runMachine machineProgram f arguments fuel host
-    some (outcome, events.toList)
-
-/-- A compilation target: the binaries it runs and the model that runs them.
-For the native backend the model is the trusted base of §4.1 (the Sail x86-64 model, the loader and the hardware); for Mizu it is `runMachine`. -/
-structure Target where
-  Binary : Type
-  run : Binary → FuncId → List Value → (fuel : Nat) → Host → Outcome × List Event
-
-/-- **[Goal-Certified] The end goal.**
-`compile` is certified for `target` when every binary it emits refines the meaning of its program (`[Refine]`): for every function, arguments and host, and every amount of fuel the specification is given, some amount of fuel makes the binary's run refine the specification's.
-A program the specification rejects has no meaning, so `compile` may do anything with it. -/
-def Certified (target : Target) (compile : String → Option target.Binary) : Prop :=
-  ∀ (source : String) (binary : target.Binary), compile source = some binary →
-    ∀ (f : FuncId) (arguments : List Value) (host : Host) (fuel : Nat) specification,
-      meaning source f arguments fuel host = some specification →
-      ∃ fuel', refines (target.run binary f arguments fuel' host) specification = true
-
-/-- **[Goal-Mizu]** The end goal for Mizu, whose binaries are machine programs run by `[M-Run]`, compiled by reading, lowering and `[M-Select]`.
-The Mizu lockstep of `doir-reference --self-test` checks one instance of it per worked program. -/
-def mizuCertified : Prop :=
-  Certified { Binary := MProgram, run := fun p f arguments fuel host => let r := runMachine p f arguments fuel host; (r.1, r.2.toList) }
-    fun source => ((Parse.parseProgram source).mapError Lower.tagged >>= Lower.lowerProgramFull >>= ofLowered).toOption
 
 end Doir.Machine

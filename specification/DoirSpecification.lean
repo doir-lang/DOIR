@@ -4,7 +4,6 @@ import DoirSpecification.«02_Parse»
 import DoirSpecification.«03_Surface»
 import DoirSpecification.«04_Std»
 import DoirSpecification.«05_Lower»
-import DoirSpecification.«06_Programs»
 import MizuSpecification.«00_Numeric»
 import DoirSpecification.«07_Schema»
 import DoirSpecification.«08_Typing»
@@ -16,5 +15,7 @@ import MizuSpecification.«02_Instructions»
 import MizuSpecification.«03_Machine»
 import MizuSpecification.«04_Target»
 import DoirSpecification.«10_Machine»
+import DoirSpecification.«11_Files»
 import DoirSpecification.«12_Codec»
+import DoirSpecification.«06_Programs»
 import DoirSpecification.«13_Examples»

@@ -1,0 +1,4 @@
+inner : namespace = {
+    here_path : std.byte_pointer = "piece.doir"
+    compiler.paste(here_path)
+}

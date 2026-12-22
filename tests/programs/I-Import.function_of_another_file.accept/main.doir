@@ -1,0 +1,7 @@
+// An import is a namespace whose members are what the file exports.
+// outcome: returned 42:u64
+// argument: u64:21
+
+geometry_path : std.byte_pointer = "geometry.doir"
+geometry : namespace = compiler.import(geometry_path)
+main := (n: std.u64) -> std.u64 => geometry.double(n)

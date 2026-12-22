@@ -1,0 +1,8 @@
+// `here` is `geometry.doir`'s root, not this file's, and reaches the `step` a nearer one hides.
+// argument: u64:1
+// outcome: returned 12:u64
+
+geometry_path : std.byte_pointer = "geometry.doir"
+geometry : namespace = compiler.import(geometry_path)
+step := (value: std.u64) -> std.u64 => value
+main := (n: std.u64) -> std.u64 => geometry.inner.both(n)

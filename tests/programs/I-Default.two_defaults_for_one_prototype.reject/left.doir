@@ -1,0 +1,5 @@
+export shared := (value: std.u64) -> std.u64 => value
+export left := (value: std.u64) -> std.u64 => value `std.add` (1 : std.u64)
+export parts : namespace = {
+    first := (value: std.u64) -> std.u64 => value
+}

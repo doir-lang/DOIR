@@ -1,0 +1,10 @@
+// A file of declarations opened by the file that defines them, as a C source includes its header: `user.doir`, which sees only the declaration, calls this definition.
+// argument: u64:21
+// outcome: returned 42:u64
+
+declarations_path : std.byte_pointer = "declarations.doir"
+user_path : std.byte_pointer = "user.doir"
+_ : namespace = compiler.import(declarations_path)
+user : namespace = compiler.import(user_path)
+double := (value: std.u64) -> std.u64 => value `std.add` value
+main := (n: std.u64) -> std.u64 => user.run(n)

@@ -1,0 +1,1 @@
+export triple := (value: std.u64) -> std.u64 => value `std.multiply` (3 : std.u64)

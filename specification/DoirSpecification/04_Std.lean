@@ -185,6 +185,7 @@ A name belongs to `compiler` when code that does not use `std` still needs it: a
 | Packs | `compiler.packs.{count, get, type_of}` | `[F-Pack]` |
 | Bindings | `compiler.{copy, move}` | `[V-Move]` |
 | Attributes | `compiler.meta.set_location`, `compiler.diagnostics.assert` | `[X-Location]`, `[DG-Assert]`, `[D-Assert]` |
+| Files | `compiler.{import, paste, this_file}` | `[I-Import]`, `[I-Paste]`, `[I-ThisFile]` |
 | Machine tier | `compiler.assembler.{place_label, jump_to, jump_to_if, label, share_register}` | `[B-Label]`, `[REG-Share]`, `[T-Machine]` |
 
 The scalar types are the one exception: `std.u32 : alias = machine.u32` is not a second spelling but the point where a target substitutes an emulated type (`[I-Extern]`).
@@ -199,7 +200,7 @@ def compilerNames : List String :=
    "compiler.types.array", "compiler.types.packed", "compiler.types.union",
    "compiler.types.is_same_type", "compiler.packs.count", "compiler.packs.get",
    "compiler.packs.type_of", "compiler.copy", "compiler.move", "compiler.meta.set_location",
-   "compiler.diagnostics.assert", "compiler.assembler.place_label", "compiler.assembler.jump_to",
+   "compiler.diagnostics.assert", "compiler.import", "compiler.paste", "compiler.this_file", "compiler.assembler.place_label", "compiler.assembler.jump_to",
    "compiler.assembler.jump_to_if", "compiler.assembler.label", "compiler.assembler.share_register"]
 
 -- Every primitive and control function is `std`'s or one the `compiler` table lists.

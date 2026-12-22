@@ -1,0 +1,30 @@
+// `std` as written in DOIR: the part of the common language that needs nothing but its own primitives.
+// Every program can name what is exported here without importing it, and gets only what it uses.
+// A piece of `std` in a file of its own is pasted, not imported, so its declarations keep `std`'s names.
+
+integer_path : std.byte_pointer = "standard.integer.doir"
+
+export std : namespace = {
+    // The larger of two values, the left one when neither is larger.
+    maximum := (T: deduced type, left: T, right: T) -> T = {
+        larger : T = std.if(left `std.is_less` right, { right }, { left })
+        larger
+    }
+
+    // The smaller of two values, the left one when neither is smaller.
+    minimum := (T: deduced type, left: T, right: T) -> T = {
+        smaller : T = std.if(right `std.is_less` left, { right }, { left })
+        smaller
+    }
+
+    // The value of `lowest` to `highest` nearest to `value`.
+    clamp := (T: deduced type, value: T, lowest: T, highest: T) -> T => value |> maximum(lowest) |> minimum(highest)
+
+    logical_or := (left: std.u1, right: std.u1) -> std.u1 => std.logical_not(std.logical_not(left) `std.logical_and` std.logical_not(right))
+
+    logical_exclusive_or := (left: std.u1, right: std.u1) -> std.u1 => left `std.integer.is_not_equal` right
+
+    integer : namespace = {
+        compiler.paste(integer_path)
+    }
+}

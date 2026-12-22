@@ -1,0 +1,5 @@
+neighbour_path : std.byte_pointer = "neighbour.doir"
+step := (value: std.u64) -> std.u64 => value `std.add` base()
+deeper : namespace = {
+    compiler.paste(neighbour_path)
+}

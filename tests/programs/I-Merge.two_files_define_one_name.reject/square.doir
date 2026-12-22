@@ -1,0 +1,1 @@
+export area := (side: std.u64) -> std.u64 => side `std.multiply` side

@@ -202,6 +202,12 @@ def checkStorableTy (m : Module) (t : Ty) : Check Unit := do
 
 /-! ## Node typing -/
 
+/-- The function a direct call names. -/
+def callee (m : Module) (operation : Opcode) (immediates : List Int) : Check Function := do
+  let [f] := immediates | fail "WF-Type" s!"`{operation.mnemonic}` takes one immediate, the callee's function index"
+  let some function := (if f ≥ 0 then m.function? f.toNat else none) | fail "IR-Call" s!"there is no function {f}"
+  pure function
+
 /-- **[WF-Result] A simple node's output types follow from its opcode, type operand and immediates alone.**
 
 Because they never depend on the operands' types, the type of every value in a function is known after one pass over its definitions, before any operand is checked.
@@ -226,8 +232,7 @@ def resultTys (m : Module) (operation : Opcode) (ty : Ty) (immediates : List Int
       let some t := d.fields[k.toNat]? | fail "WF-Type" s!"`{d.name}` has no field {k}"
       pure [t]
     | .call | .tailCall => do
-      let [f] := immediates | fail "WF-Type" s!"`{operation.mnemonic}` takes one immediate, the callee's function index"
-      let some function := m.function? f.toNat | fail "IR-Call" s!"there is no function {f}"
+      let function ← callee m operation immediates
       pure ((if function.result == .void then [] else [function.result]) ++ [.state])
     | .callIndirect | .tailCallIndirect => pure ((if ty == .void then [] else [ty]) ++ [.state])
     | _ => pure [ty]
@@ -304,6 +309,9 @@ def checkSimple (m : Module) (operation : Opcode) (ty : Ty) (allArgTys : List Ty
   let isFloat : Ty → Bool := fun | .float _ => true | _ => false
   let noImms : Check Unit :=
     require immediates.isEmpty "WF-Type" s!"`{operation.mnemonic}` takes no immediates"
+  let alignment (rule : String) : Check Unit := do
+    let [a] := immediates | fail "WF-Type" s!"`{operation.mnemonic}` takes one immediate, its byte alignment (0 for natural)"
+    require (alignImmOk a) rule s!"alignment {a} is not 0 or a power of two"
   match operation.cls with
   | .constant => match operation with
     | .nullptr => do expect []; noImms; require (ty == .ptr) "WF-Type" "null has type ptr"
@@ -355,16 +363,13 @@ def checkSimple (m : Module) (operation : Opcode) (ty : Ty) (allArgTys : List Ty
       checkStorableTy m ty
       require (argTys == [] || argTys == [.u64]) "MEM-Stack"
         s!"alloca takes no operand, or one u64, the number of elements it allocates; got {repr argTys}"
-      let [a] := immediates | fail "WF-Type" "alloca takes one immediate, its byte alignment (0 for natural)"
-      require (alignImmOk a) "MEM-Stack" s!"alignment {a} is not 0 or a power of two"
+      alignment "MEM-Stack"
     | .load | .loadVolatile => do
       checkStorableTy m ty; expect [.ptr]
-      let [a] := immediates | fail "WF-Type" "load takes one immediate, its byte alignment (0 for natural)"
-      require (alignImmOk a) "MEM-Access" s!"alignment {a} is not 0 or a power of two"
+      alignment "MEM-Access"
     | .store | .storeVolatile => do
       checkStorableTy m ty; expect [.ptr, ty]
-      let [a] := immediates | fail "WF-Type" "store takes one immediate, its byte alignment (0 for natural)"
-      require (alignImmOk a) "MEM-Access" s!"alignment {a} is not 0 or a power of two"
+      alignment "MEM-Access"
     | .ptrAdd => do
       noImms
       let [p, off] := argTys | fail "WF-Type" "ptr_add takes a pointer and a byte offset"
@@ -426,10 +431,7 @@ def checkSimple (m : Module) (operation : Opcode) (ty : Ty) (allArgTys : List Ty
     | _ => fail "IR-Op" "unreachable opcode class"
   | .call => match operation with
     | .call | .tailCall => do
-      let [f] := immediates | fail "WF-Type" s!"`{operation.mnemonic}` takes one immediate, the callee's function index"
-      let some function := m.function? f.toNat | fail "IR-Call" s!"there is no function {f}"
-      require (f ≥ 0) "IR-Call" "function indices are non-negative"
-      expect function.params
+      expect (← callee m operation immediates).params
     | .callIndirect | .tailCallIndirect => do
       noImms
       match argTys with

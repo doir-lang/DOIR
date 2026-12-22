@@ -1,0 +1,9 @@
+// Machine-tier code finds a function of `std` as any other caller does.
+// argument: u1:1
+// outcome: returned 0:u1
+
+main : (n: std.u1) -> std.u1 = {
+    end : compiler.assembler.label = compiler.assembler.place_label()
+    both : std.u1 = std.logical_exclusive_or(n, n)
+    _ : _ = compiler.return(both)
+}

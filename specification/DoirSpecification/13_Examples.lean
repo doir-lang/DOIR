@@ -222,7 +222,7 @@ def corpusProblem (c : Programs.Case) : Option String :=
   | .ok _, some r => some s!"accepted, expected a rejection naming [{r}]"
   | .ok (lowered, machineProgram), none =>
     let m := lowered.module
-    let roundTrip := c.surface || match Parse.parseProgram c.source with
+    let roundTrip := !c.root.endsWith ".ir.doir" || match Parse.parseProgram c.source with
       | .ok p => Parse.roundTrips p
       | .error _ => false
     let missing := c.emits.find? fun (function, operation) =>
@@ -251,12 +251,26 @@ def corpusProblem (c : Programs.Case) : Option String :=
         else if refines (mizu.1, mizu.2.toList) (graph.1, graph.2.toList) then none
         else some s!"Mizu {mizu.1.render}, graph {graph.1.render}"
 
-/-- The corpus cases under `directory`, read and parsed. -/
+/-- The DOIR files under `directory`, by their paths from it. -/
+partial def sourcesUnder (directory : System.FilePath) (from_ : String := "") : IO (List (String × String)) := do
+  let mut found := []
+  for entry in (← directory.readDir).qsort (·.fileName < ·.fileName) do
+    let path := from_ ++ entry.fileName
+    if ← entry.path.isDir then found := found ++ (← sourcesUnder entry.path (path ++ "/"))
+    else if path.endsWith ".doir" then found := found ++ [(path, ← IO.FS.readFile entry.path)]
+  return found
+
+/-- The corpus cases under `directory`, read and parsed: each `.doir` file, and each folder that has a `main` file. -/
 def readCorpus (directory : System.FilePath) : IO (Array (Except String Programs.Case)) := do
   let entries := (← directory.readDir).qsort (·.fileName < ·.fileName)
   entries.filterMapM fun entry => do
-    if entry.fileName.endsWith ".doir" then
-      return some (Programs.Case.parse entry.fileName (← IO.FS.readFile entry.path))
+    if ← entry.path.isDir then
+      let files ← sourcesUnder entry.path
+      let isMain (path : String) := path == "main.doir" || path == "main.ir.doir"
+      let some (root, source) := files.find? (isMain ·.1) | return some (.error s!"{entry.fileName}: no main.doir or main.ir.doir")
+      return some (Programs.Case.parse entry.fileName root source (files.filter (!isMain ·.1)))
+    else if entry.fileName.endsWith ".doir" then
+      return some (Programs.Case.parse entry.fileName entry.fileName (← IO.FS.readFile entry.path))
     else return none
 
 end Doir.Examples

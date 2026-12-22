@@ -68,9 +68,9 @@ def Param.name : Param → Name
 
 def TypeExpr.named (s : String) : TypeExpr := .path (Path.ofString s)
 
-/-- `export` makes a declaration visible to the levels above; `internal` keeps it in its file. -/
+/-- `export` makes a declaration visible to the levels above; `unexport` keeps it in its file, even inside an exported namespace. -/
 inductive Visibility where
-  | default | export | internal
+  | default | export | unexport
   deriving DecidableEq, Repr, Inhabited
 
 mutual
@@ -132,7 +132,8 @@ The form follows from the declared type and the shape of the value:
 | a value type | block | #2 block, run in place: its value is its `compiler.block_result` (`[B-Result]`) |
 | any | call | #3 call |
 | `alias`, or any | path | #4 alias (`[A-Bind]`: a path value names an existing binding) |
-| `namespace` | block | #5 namespace |
+| `alias` | `compiler.this_file()` | #4 alias, of the file's root namespace (`[I-ThisFile]`) |
+| `namespace` | block, `compiler.import(p)`, or the path of a namespace | #5 namespace (`[I-Import]`, `[R-Open]`) |
 | `type` | block, or function type | #6 type: an aggregate's fields, or a function type |
 | any | none | #7 valueless: a field, or a prototype when its type is a function type |
 | a function type | block | #8 function definition |
@@ -151,7 +152,7 @@ def TypeExpr.isMarker (t : TypeExpr) (m : String) : Bool := t == TypeExpr.named 
 
 /-- **[WF-Val] Each declaration has one form.**
 
-A declaration whose type and value fit no row of the table in `[F-Forms]` is ill-formed: a namespace or an aggregate whose value is not a block, an alias whose value is not a path, a block binding whose value is not a block, or a marker type (`namespace`, `alias`) with no value. -/
+A declaration whose type and value fit no row of the table in `[F-Forms]` is ill-formed: a namespace whose value is not a block, an import or a path, an aggregate whose value is not a block, an alias whose value is neither a path nor `compiler.this_file()`, a block binding whose value is not a block, or a marker type (`namespace`, `alias`) with no value. -/
 def Decl.form (isFunctionType : TypeExpr → Bool) (d : Decl) : Except String Form :=
   let t := d.ty
   match d.value with
@@ -163,12 +164,15 @@ def Decl.form (isFunctionType : TypeExpr → Bool) (d : Decl) : Except String Fo
     if t.isMarker "namespace" || t.isMarker "type" || t.isMarker "block" || t.isMarker "alias" then
       .error s!"[WF-Val] `{d.name}` cannot be a constant"
     else .ok .constant
-  | some (.call ..) =>
-    if t.isMarker "namespace" || t.isMarker "alias" || t.isMarker "block" then
+  | some (.call f arguments) =>
+    if t.isMarker "namespace" && f.segs.take 2 == ["compiler", "import"] then .ok .namespace
+    else if t.isMarker "alias" && f.segs == ["compiler", "this_file"] && arguments.isEmpty then .ok .alias
+    else if t.isMarker "namespace" || t.isMarker "alias" || t.isMarker "block" then
       .error s!"[WF-Val] `{d.name}` cannot be bound to a call"
     else .ok .call
   | some (.path _) =>
-    if t.isMarker "namespace" || t.isMarker "block" then
+    if t.isMarker "namespace" then .ok .namespace
+    else if t.isMarker "block" then
       .error s!"[WF-Val] `{d.name}` cannot be another name for a binding"
     else .ok .alias
   | some (.type _) =>
@@ -251,7 +255,7 @@ def Param.renderList : List Param → String
 end
 
 def Visibility.prefix : Visibility → String
-  | .default => "" | .export => "export " | .internal => "internal "
+  | .default => "" | .export => "export " | .unexport => "unexport "
 
 mutual
 def Value.render (indent : String) : Value → String

@@ -1,0 +1,12 @@
+// Each branch declares its own `helper`, and calls that one.
+// argument: u64:1
+// outcome: returned 11:u64
+
+main := (n: std.u64) -> std.u64 = {
+    std.if(n `std.is_less` (3 : std.u64), {
+        helper := (value: std.u64) -> std.u64 => value `std.add` (10 : std.u64)
+        compiler.return(helper(n))
+    })
+    helper := (value: std.u64) -> std.u64 => value `std.add` (20 : std.u64)
+    helper(n)
+}

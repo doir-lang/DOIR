@@ -33,10 +33,12 @@ DOIR stays **small, simple, and fast** by holding to six tenets:
    If something is stored — syntax, bindings, types, attributes, effects, diagnostics, or lowered IR — it lives in the shared entity-component store as plain-data components keyed by entity id (`[AT-Core]`).
 2. **Libraries over compiler forks.**
    Targets, ABIs, object formats, OS layers, manglers, frontends, the borrow checker and optimization pipelines are ordinary DOIR libraries, composed through levels and bound passes.
-   The same holds for configuration: DOIR is configured by DOIR code, in the build script, not by command-line flags.
-   `bin/doir` takes source files and bare-word modes (`doir check`, `doir lsp`); its only other input is `-D"name : type = value"`, a declaration appended to the builtin block that the script can read.
-   A frontend may offer its language's customary driver, as Creek offers gcc's options so that C build systems can use it unchanged, but the driver only translates those options into the same build-script settings; it never becomes a second configuration mechanism.
-   The build script itself may be written in any frontend's language: a Creek project can use a `build.ck` whose comptime code calls the same `compiler.build` API a `build.doir` does, instead of a separate build system.
+   The same holds for configuration: DOIR is configured by DOIR code, not by command-line flags.
+   There is no separate build script: all DOIR is a script that says how to compile a program, and choosing targets, passes and outputs is ordinary comptime code in it.
+   `bin/doir` takes source files and bare-word modes (`doir check`, `doir lsp`); its only other input is `-D"name : type = value"`, a declaration appended to the builtin block that the program can read.
+   A frontend may offer its language's customary driver, as Creek offers gcc's options so that C build systems can use it unchanged, but the driver only translates those options into the same `compiler.build` calls; it never becomes a second configuration mechanism.
+   Any frontend's language can make those calls: a Creek project says how it is built in its own comptime code, instead of in a separate build system.
+   A project may keep them in a file of their own, such as `build.doir` or `build.ck`, but such a file is an ordinary program.
 3. **DOIR unifies frontends; frontends are thin.**
    Machinery that more than one language needs — name lookup, overload resolution, operators, method-call syntax, conversions, diagnostics — is a DOIR utility, written once and shared.
    A frontend is as small a wrapper over those utilities as possible: it translates its syntax, and where its language differs (C++ ranks conversions differently from Creek, say) it hands DOIR that policy as data or as DOIR comptime code, rather than implementing the mechanism itself.
