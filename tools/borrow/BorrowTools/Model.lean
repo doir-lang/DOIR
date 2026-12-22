@@ -47,10 +47,12 @@ structure Loan where
 - `borrow r k p`: reference `r` now borrows place `p` with kind `k`.
 - `use r`: the program reads or writes through `r`.
 - `read p` / `write p`: the program reads or assigns `p` directly.
-  Assigning a place re-initializes it.
+  Assigning a place re-initializes it, and loses the value it held; changing a value in place, as `arena->reset()` does, is an exclusive `borrow` and a `use`.
 - `move p`: the program moves out of `p`.
   Calling a consuming function such as `arena->destroy()` moves its receiver.
 - `kill p`: `p` goes out of scope.
+
+Every place starts initialized, so a local declared without a value starts with a `move`.
 
 `defer` and `error defer` blocks are lowered before the checker runs (`B-Defer`), so the cleanup they register appears as ordinary `move` facts on every exit path.
 That is how the checker honours Creek's Law 2: it sees exactly the code that runs, nothing hidden. -/
@@ -114,7 +116,7 @@ inductive Failure where
   | useMoved (p : Place)
   /-- `[V-Move]`: a field of a moved place is assigned. -/
   | writeIntoMoved (p : Place)
-  /-- `[BC-Consume]`: a linear resource is not consumed on some exit. -/
+  /-- `[BC-Consume]`: a linear resource is lost before it is consumed, at an exit, a scope's end or an assignment. -/
   | leak (p : Place)
   /-- `[BC-XorMut]`: the static checker found an access that invalidates the loan of a reference used later. -/
   | conflict (r : ReferenceId) (p : Place)
@@ -131,7 +133,7 @@ def Failure.render : Failure → String
   | .unbound r => s!"reference r{r} is used before it borrows anything"
   | .useMoved p => s!"place {p} is used after it was moved"
   | .writeIntoMoved p => s!"place {p} is assigned inside a moved value"
-  | .leak p => s!"linear place {p} is not consumed on this exit; consume it or `defer` its cleanup"
+  | .leak p => s!"linear place {p} is lost here without being consumed; consume it first or `defer` its cleanup"
   | .conflict r p => s!"this access to {p} invalidates reference r{r}, which is used later"
 
 def update {α : Type} (f : ReferenceId → α) (r : ReferenceId) (v : α) : ReferenceId → α :=
@@ -141,14 +143,21 @@ def update {α : Type} (f : ReferenceId → α) (r : ReferenceId) (v : α) : Ref
 def invalidate (state : State) (a : Access) : ReferenceId → Bool :=
   fun r => state.valid r && !((state.references r).any a.invalidates)
 
-/-- The checks on moved places every statement makes. -/
+/-- An unconsumed linear value that assigning `p`, or its scope ending, would lose. -/
+def lostBy (state : State) (p : Place) : Option Place :=
+  state.linear.find? fun l => p.isPrefixOf l && !state.moved.any (·.isPrefixOf l)
+
+/-- The checks on moved and linear places every statement makes. -/
 def movedCheck (state : State) : Statement → Except Failure Unit
   | .borrow _ _ p | .read p | .move p =>
     if state.moved.any (conflicts p) then .error (.useMoved p) else .ok ()
   | .write p =>
-    if state.moved.any (fun q => q.isPrefixOf p && q != p) then .error (.writeIntoMoved p) else .ok ()
+    if state.moved.any (fun q => q.isPrefixOf p && q != p) then .error (.writeIntoMoved p)
+    else match lostBy state p with
+    | some l => .error (.leak l)
+    | none => .ok ()
   | .kill p =>
-    match state.linear.find? (fun l => p.isPrefixOf l && !state.moved.any (·.isPrefixOf l)) with
+    match lostBy state p with
     | some l => .error (.leak l)
     | none => .ok ()
   | .use _ => .ok ()
@@ -171,7 +180,7 @@ def execute (state : State) (s : Statement) : Except Failure State := do
 /-- **[BC-Consume] Linear resources are consumed exactly once.**
 
 At every exit of a function, every linear place must have been moved — consumed by a call such as `destroy()` or handed onward.
-Consuming one twice is a use of a moved place (`[V-Move]`), and letting one go out of scope unconsumed is a leak. -/
+Consuming one twice is a use of a moved place (`[V-Move]`), and letting one go out of scope or assigning over it unconsumed is a leak. -/
 def exitCheck (state : State) : Except Failure Unit :=
   match state.linear.find? (fun l => !state.moved.any (·.isPrefixOf l)) with
   | some l => .error (.leak l)
@@ -638,13 +647,14 @@ def checkStatement (linear : List Place) (f : Facts) (s : Statement) (liveAfter 
     | some a => (f.loans.find? fun (r, l) =>
         !s.redefines r && liveAfter.contains r && a.invalidates l).map fun (r, _) =>
           Failure.conflict r a.place
+  let lost := fun (p : Place) =>
+    (linear.find? fun l => p.isPrefixOf l && !(f.mustMoved.getD []).any (·.isPrefixOf l)).map Failure.leak
   let moved := match s with
     | .borrow _ _ p | .read p | .move p =>
       if f.mayMoved.any (conflicts p) then some (Failure.useMoved p) else none
     | .write p =>
-      if f.mayMoved.any (fun q => q.isPrefixOf p && q != p) then some (Failure.writeIntoMoved p) else none
-    | .kill p =>
-      (linear.find? fun l => p.isPrefixOf l && !(f.mustMoved.getD []).any (·.isPrefixOf l)).map Failure.leak
+      if f.mayMoved.any (fun q => q.isPrefixOf p && q != p) then some (Failure.writeIntoMoved p) else lost p
+    | .kill p => lost p
     | .use _ => none
   unbound <|> conflict <|> moved
 
@@ -733,7 +743,7 @@ def examples : List Example := [
     body := straight [.borrow 1 .shared arena, .borrow 2 .shared arena, .use 1, .use 2, .move arena]
       [arena] },
   { name := "arena_reset_invalidates_allocations",
-    body := straight [.borrow 1 .shared arena, .write arena, .use 1, .move arena] [arena],
+    body := straight [.borrow 1 .shared arena, .borrow 2 .exclusive arena, .use 2, .use 1, .move arena] [arena],
     rejectRule := some "BC-XorMut" },
   { name := "use_after_destroy",
     body := straight [.borrow 1 .shared arena, .move arena, .use 1] [arena],
@@ -744,6 +754,12 @@ def examples : List Example := [
     body := straight [.move arena, .move arena] [arena], rejectRule := some "V-Move" },
   { name := "linear_dropped_by_scope_end",
     body := straight [.kill arena] [arena], rejectRule := some "BC-Consume" },
+  { name := "linear_overwritten",
+    body := straight [.write arena, .move arena] [arena], rejectRule := some "BC-Consume" },
+  { name := "linear_reassigned_after_consuming",
+    body := straight [.move arena, .write arena, .move arena] [arena] },
+  { name := "linear_created_after_an_early_return",
+    body := { blocks := [([.move arena], [1, 2]), ([], []), ([.write arena, .move arena], [])], linear := [arena] } },
   { name := "consumed_on_one_branch_only",
     body := { blocks := [([], [1, 2]), ([.move arena], []), ([], [])], linear := [arena] },
     rejectRule := some "BC-Consume" },
