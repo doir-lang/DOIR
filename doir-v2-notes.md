@@ -186,7 +186,7 @@ Synthesizing the 26-pass whole-stack audit (`DOIRprototype`) and design review i
 - **Shared ECRS Creek + DOIR LSP & `<= 100k` Prod-SLOC Target:**
   - Serve `.doir`, `.ir.doir`, `.ck`, `.hk`, `.c`, and `.h` from **one generic ECRS + lossless-CST LSP + zero-TLS JSON-RPC** (`~4.5k–5.3k` production SLOC total, with Creek contributing only ~500–800 SLOC of type/macro/formatting hooks).
   - Keep a small interactive UTF-8 terminal line editor (`io.reader` pattern) in `base` for future `doir`/`creek` REPLs.
-  - Enforce a **<= 100k production-SLOC ceiling** (complete x86-64 Linux Creek stack + borrow checker + LSP, excluding docs, tests, and external `specification/` + `verify/` proofs; projected **~65.5k–78.5k production SLOC**) via a ratcheting `sloc_budget.py` CI gate.
+  - Enforce a **<= 100k production-SLOC ceiling** (complete x86-64 Linux Creek stack + borrow checker + LSP, counting the Lean specification and proofs, excluding docs and tests; projected **~65.5k–78.5k production SLOC**) via a ratcheting `sloc_budget.py` CI gate.
 
 ---
 

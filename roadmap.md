@@ -289,7 +289,15 @@ flowchart TD
 ## 3. Target `<= 100k` Production-SLOC Budget (Complete x86-64 Linux Creek Stack + LSP)
 
 Baseline in `DOIRprototype` from [Library Lines of Code Counts](t3-thread://v2/89819a37-4f79-4f5e-b9d7-91c7b286395e/f72d9499-c5c6-458e-91a2-9e86730aa0ea): `241,701` production SLOC (all 10 packages, all targets).
-Enforced in `/home/j/Dev/DOIR2/` via `tools/budget` (a Creek `constexpr` tool; v2 has no Python) (**production code SLOC only** — never cutting docstrings, Phase 16 / Creek test suites, or external `verify/` Lean 4 / SMT proofs):
+Enforced in `/home/j/Dev/DOIR2/` via `tools/budget` (a Creek `constexpr` tool; v2 has no Python).
+
+**What counts (2026-12-22):** the 100,000 lines cover all the code of v2, whatever its language: Lean (specification, proofs and tools, Mizu's included), Creek and DOIR.
+Comments, documentation, blank lines and tests do not count.
+A line of Lean is therefore a line less of Creek.
+
+The Lean and DOIR written so far take about 17,300 lines: 7,030 for the DOIR specification, 9,514 for Mizu's, 6,790 of them proofs, 571 for the tools and about 130 for `std`.
+That leaves about 82,700 for everything below, enough for the targets (65,500 to 78,500) but not for every row at its ceiling (97,500).
+Any further proof in Lean, such as the end goal, comes out of the same room.
 
 | Layer in `/home/j/Dev/DOIR2/` | `DOIRprototype` Today | `DOIR2` Target | Ceiling |
 | --- | ---: | ---: | ---: |
@@ -301,7 +309,7 @@ Enforced in `/home/j/Dev/DOIR2/` via `tools/budget` (a Creek `constexpr` tool; v
 | Clean-Sheet `creek` v2 (`source` + `creek.peg` + `creek_stdlib.ck`) | `54,966` | **~18k–20k** | `<= 24.0k` |
 | Shared ECRS Creek + DOIR LSP + Zero-TLS JSON-RPC | `4,440` *(+3k HTTP)* | **~4.5k–5.3k** | `<= 6.5k` |
 | **Total Complete x86-64 Linux Creek Stack + Borrow Checker + LSP** | **`241,701`** | **~65.5k–78.5k** | **`<= 100,000`** |
-| *External `specification/` & `verify/` (Literate Lean 4 Core Specification `specification/*.lean` + `doir.specification.md` renderer + VeriISLE/`doir-tv` SMT + Lean-compiled register-allocation validator)* | *—* | *~5.5k–7.5k (external)* | *not linked into runtime* |
+| *`specification/` & `verify/`, counted in the 100,000 but not in the rows above (Literate Lean 4 Core Specification `specification/*.lean` + `doir.specification.md` renderer + VeriISLE/`doir-tv` SMT + Lean-compiled register-allocation validator)* | *—* | *about 17.3k today* | *not linked into runtime* |
 
 
 ### 3.1 Speed, memory and size budgets
