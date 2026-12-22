@@ -602,7 +602,10 @@ def Body.factsIn (b : Body) : List Facts :=
   let n := b.blocks.length
   let outputOf := fun (inputs : List Facts) (k : Nat) =>
     match b.blocks[k]? with
-    | some (statements, _) => statements.foldl Facts.step (inputs[k]?.getD {})
+    | some (statements, _) =>
+      let facts := inputs[k]?.getD {}
+      -- A block no path reaches passes nothing on.
+      if facts.mustMoved.isNone then facts else statements.foldl Facts.step facts
     | none => {}
   let stepFacts := fun (inputs : List Facts) =>
     (List.range n).map fun j =>
@@ -762,7 +765,9 @@ def examples : List Example := [
     rejectRule := some "BC-XorMut" },
   { name := "bound_on_one_branch_only",
     body := { blocks := [([], [1, 2]), ([.borrow 1 .shared x], [3]), ([], [3]), ([.use 1], [])] },
-    rejectRule := some "BC-Unbound" } ]
+    rejectRule := some "BC-Unbound" },
+  { name := "unreachable_code_changes_nothing",
+    body := { blocks := [([.write x], [2]), ([.move x], [2]), ([.read x], [])] } } ]
 
 #guard examples.all Example.passes
 
