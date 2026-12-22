@@ -1,0 +1,17 @@
+// argument: u16:65527
+// outcome: returned 65527:u16 (-9:i16)
+
+load_from : (P: deduced type, T: deduced type, source: P) -> T = {
+    pointer_to_t : type = compiler.types.pointer(T)
+    same : std.u1 = compiler.types.is_same_type(P, pointer_to_t)
+    message : std.byte_pointer = "load_from takes a pointer"
+    _ : void = compiler.diagnostics.assert(same, message)
+    value : T = std.pointers.load(source)
+    _ : _ = compiler.return(value)
+}
+main : (number: std.i16) -> std.i16 = {
+    cell : _ = std.stack.allocate(std.i16)
+    _ : void = std.pointers.store(cell, number)
+    result : _ = load_from(cell)
+    _ : _ = compiler.return(result)
+}

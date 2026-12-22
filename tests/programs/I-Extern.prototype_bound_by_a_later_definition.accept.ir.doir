@@ -1,0 +1,18 @@
+// A prototype in one opening of a namespace, its definition in another: the call binds to the definition, and no event is recorded (`[I-Extern]`, `[R-Merge]`).
+// outcome: returned 8:u32
+
+math : namespace = {
+    twice : (value: std.u32) -> std.u32
+}
+main : () -> std.u32 = {
+    four_constant : std.u32 = 4
+    four : std.u32 = compiler.stages.comptime_to_runtime(four_constant)
+    result : std.u32 = math.twice(four)
+    _ : _ = compiler.return(result)
+}
+math : namespace = {
+    twice : (value: std.u32) -> std.u32 = {
+        result : std.u32 = std.integer.add(value, value)
+        _ : _ = compiler.return(result)
+    }
+}

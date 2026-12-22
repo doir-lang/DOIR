@@ -1,0 +1,27 @@
+// The program ends when the main thread returns, though its worker still sleeps.
+// schedules: every
+// outcome: returned 1:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+sleeper : (word: u32_pointer) -> std.u64 = {
+    zero_constant : std.u32 = 0
+    zero : std.u32 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : std.u32 = std.os.threads.wait(word, zero)
+    none_constant : std.u64 = 0
+    none : std.u64 = compiler.stages.comptime_to_runtime(none_constant)
+    _ : _ = compiler.return(none)
+}
+sleeper_type : type = (word: u32_pointer) -> std.u64
+sleeper_pointer : type = compiler.types.function_pointer(sleeper_type)
+main : () -> std.u64 = {
+    word : u32_pointer = std.stack.allocate(std.u32)
+    zero_constant : std.u32 = 0
+    zero : std.u32 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(word, zero)
+    address : sleeper_pointer = std.functions.address(sleeper)
+    entry : sleeper_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, word)
+    _ : _ = compiler.return(thread)
+}

@@ -1,0 +1,4 @@
+// rejected: P-Read
+
+main : () -> void = {
+    _ : _ = compiler.return(nothing)

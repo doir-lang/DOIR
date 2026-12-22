@@ -1,0 +1,17 @@
+// A recursion that never ends overflows the stack, a defined trap (`[H-Stack]`): the reference's at `stackCapacity` activations, Mizu's when its 16 MiB stack runs out, which each activation's 8 KiB buffer makes about two thousand activations deep.
+// The two overflow at different depths, and the program does not depend on where.
+// entry: deeper
+// argument: u32:0
+// outcome: trapped stackOverflow
+
+deeper : (number: std.u32) -> std.u32 = {
+    count_constant : std.u64 = 1024
+    count : std.u64 = compiler.stages.comptime_to_runtime(count_constant)
+    _ : _ = std.stack.allocate(std.u64, count)
+    one_constant : std.u32 = 1
+    one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
+    next : std.u32 = std.integer.add(number, one)
+    below : std.u32 = deeper(next)
+    total : std.u32 = std.integer.add(number, below)
+    _ : _ = compiler.return(total)
+}

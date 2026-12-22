@@ -1,0 +1,5 @@
+// rejected: WF-Marker
+
+give_back : (block: std.u32) -> std.u32 = {
+    _ : _ = compiler.return(block)
+}

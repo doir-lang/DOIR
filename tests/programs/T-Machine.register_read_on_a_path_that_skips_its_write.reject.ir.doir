@@ -1,0 +1,9 @@
+// entry: choose
+// rejected: WF-Order
+
+choose : (condition: std.u1) -> std.u32 = {
+    _ : void = compiler.assembler.jump_to_if(condition, skip)
+    value : std.u32 = 7
+    skip : compiler.assembler.label = compiler.assembler.place_label()
+    _ : _ = compiler.return(value)
+}

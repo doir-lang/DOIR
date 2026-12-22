@@ -1,0 +1,52 @@
+// The sleeper sleeps on the first half of a cell; the main thread stores 5 into the second half, then wakes the word until it has woken one sleeper, and joins.
+// A wake before the sleeper sleeps wakes nobody, so the loop tries again; that needs a fair schedule.
+// The woken sleeper reads the second half: the wake that woke it released the store, and waking acquired it, so the read does not race.
+// schedules: fair
+// outcome: returned 5:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+sleeper : (word: u32_pointer) -> std.u64 = {
+    zero_constant : std.u32 = 0
+    zero : std.u32 = compiler.stages.comptime_to_runtime(zero_constant)
+    four_constant : std.u64 = 4
+    four : std.u64 = compiler.stages.comptime_to_runtime(four_constant)
+    _ : std.u32 = std.os.threads.wait(word, zero)
+    data : u32_pointer = std.pointers.offset(word, four)
+    value : std.u32 = std.pointers.load(data)
+    result : std.u64 = std.numbers.widen(value)
+    _ : _ = compiler.return(result)
+}
+sleeper_type : type = (word: u32_pointer) -> std.u64
+sleeper_pointer : type = compiler.types.function_pointer(sleeper_type)
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    word : u32_pointer = std.reinterpret_bits(cell)
+    zero_constant : std.u32 = 0
+    zero : std.u32 = compiler.stages.comptime_to_runtime(zero_constant)
+    one_constant : std.u32 = 1
+    one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
+    four_constant : std.u64 = 4
+    four : std.u64 = compiler.stages.comptime_to_runtime(four_constant)
+    five_constant : std.u32 = 5
+    five : std.u32 = compiler.stages.comptime_to_runtime(five_constant)
+    data : u32_pointer = std.pointers.offset(word, four)
+    _ : void = std.pointers.store(word, zero)
+    _ : void = std.pointers.store(data, zero)
+    address : sleeper_pointer = std.functions.address(sleeper)
+    entry : sleeper_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, word)
+    _ : void = std.pointers.store(data, five)
+    condition : block = {
+        woken : std.u32 = std.os.threads.wake(word, one)
+        more : std.u1 = std.integer.is_equal(woken, zero)
+        _ : _ = compiler.block_result(more)
+    }
+    body : block = {
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.while(condition, body)
+    result : std.u64 = std.os.threads.join(thread)
+    _ : _ = compiler.return(result)
+}

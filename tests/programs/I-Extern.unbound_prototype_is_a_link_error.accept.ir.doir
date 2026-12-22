@@ -1,0 +1,8 @@
+// A prototype nothing binds is a link error, not a behaviour: the run is stuck.
+// outcome: stuck: [I-Extern] nothing is bound to prototype `missing`
+
+missing : () -> void
+main : () -> void = {
+    _ : void = missing()
+    _ : _ = compiler.return(nothing)
+}

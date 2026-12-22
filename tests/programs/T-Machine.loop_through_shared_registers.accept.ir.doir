@@ -1,0 +1,21 @@
+// A loop in machine-tier code: the sum of `0 … limit-1`.
+// `accumulator` and `counter` each share their register with what an iteration writes, so the jump back carries them.
+// entry: sum_below
+// argument: u64:5
+// outcome: returned 10:u64
+
+sum_below : (limit: std.u64) -> std.u64 = {
+    accumulator : std.u64 = 0
+    counter : std.u64 = 0
+    one : std.u64 = 1
+    top : compiler.assembler.label = compiler.assembler.place_label()
+    done : std.u1 = std.integer.is_equal(counter, limit)
+    _ : void = compiler.assembler.jump_to_if(done, finish)
+    next_accumulator : std.u64 = std.integer.add(accumulator, counter)
+    next_counter : std.u64 = std.integer.add(counter, one)
+    _ : std.u64 = compiler.assembler.share_register(accumulator, next_accumulator)
+    _ : std.u64 = compiler.assembler.share_register(counter, next_counter)
+    _ : void = compiler.assembler.jump_to(top)
+    finish : compiler.assembler.label = compiler.assembler.place_label()
+    _ : _ = compiler.return(accumulator)
+}

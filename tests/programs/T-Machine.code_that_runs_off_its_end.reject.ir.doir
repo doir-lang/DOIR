@@ -1,0 +1,7 @@
+// entry: spin
+// rejected: M-Term
+
+spin : (condition: std.u1) -> std.u32 = {
+    top : compiler.assembler.label = compiler.assembler.place_label()
+    _ : void = compiler.assembler.jump_to_if(condition, top)
+}

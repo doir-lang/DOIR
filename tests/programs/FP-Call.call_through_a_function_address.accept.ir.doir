@@ -1,0 +1,16 @@
+// outcome: returned 40:u32
+
+unary : type = (value: std.u32) -> std.u32
+unary_pointer : type = compiler.types.function_pointer(unary)
+double : unary = {
+    result : std.u32 = std.integer.add(value, value)
+    _ : _ = compiler.return(result)
+}
+main : () -> std.u32 = {
+    address : unary_pointer = std.functions.address(double)
+    target : unary_pointer = compiler.stages.comptime_to_runtime(address)
+    twenty_constant : std.u32 = 20
+    twenty : std.u32 = compiler.stages.comptime_to_runtime(twenty_constant)
+    result : std.u32 = target(twenty)
+    _ : _ = compiler.return(result)
+}

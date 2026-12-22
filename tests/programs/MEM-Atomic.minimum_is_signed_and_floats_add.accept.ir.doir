@@ -1,0 +1,33 @@
+// `atomic_minimum` on an `i32` compares signed, so −1 stays (unsigned, 1 would be smaller); `atomic_xor` with −1 makes it 0, `atomic_or` with 1 makes it 1, and `atomic_and` with 3 keeps 1.
+// A float cell adds 1.5 and 2.5.
+// The result is the `i32` plus the float's integer part: 1 + 4.
+// outcome: returned 5:u32
+
+i32_pointer : type = compiler.types.pointer(std.i32)
+f64_pointer : type = compiler.types.pointer(std.f64)
+main : () -> std.i32 = {
+    cell : i32_pointer = std.stack.allocate(std.i32)
+    minus_one_constant : std.i32 = -1
+    minus_one : std.i32 = compiler.stages.comptime_to_runtime(minus_one_constant)
+    one_constant : std.i32 = 1
+    one : std.i32 = compiler.stages.comptime_to_runtime(one_constant)
+    three_constant : std.i32 = 3
+    three : std.i32 = compiler.stages.comptime_to_runtime(three_constant)
+    _ : void = std.pointers.store(cell, minus_one)
+    _ : std.i32 = std.atomics.minimum(cell, one, std.atomics.acquire_release)
+    _ : std.i32 = std.atomics.bitwise_xor(cell, minus_one, std.atomics.acquire_release)
+    _ : std.i32 = std.atomics.bitwise_or(cell, one, std.atomics.acquire_release)
+    _ : std.i32 = std.atomics.bitwise_and(cell, three, std.atomics.acquire_release)
+    signed : std.i32 = std.atomics.load(cell, std.atomics.acquire)
+    real : f64_pointer = std.stack.allocate(std.f64)
+    one_and_a_half : std.f64 = 1.5
+    start : std.f64 = compiler.stages.comptime_to_runtime(one_and_a_half)
+    two_and_a_half : std.f64 = 2.5
+    step : std.f64 = compiler.stages.comptime_to_runtime(two_and_a_half)
+    _ : void = std.pointers.store(real, start)
+    _ : std.f64 = std.atomics.add(real, step, std.atomics.sequentially_consistent)
+    sum : std.f64 = std.atomics.load(real, std.atomics.acquire)
+    whole : std.i32 = std.numbers.truncate(sum)
+    result : std.i32 = std.integer.add(signed, whole)
+    _ : _ = compiler.return(result)
+}

@@ -1,0 +1,18 @@
+// entry: pick
+// argument: u1:0
+// outcome: returned 2:u32
+
+pick : (condition: std.u1) -> std.u32 = {
+    first : block = {
+        one_constant : std.u32 = 1
+        one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
+        _ : _ = compiler.block_result(one)
+    }
+    second : block = {
+        two_constant : std.u32 = 2
+        two : std.u32 = compiler.stages.comptime_to_runtime(two_constant)
+        _ : _ = compiler.block_result(two)
+    }
+    result : std.u32 = std.if(condition, first, second)
+    _ : _ = compiler.return(result)
+}

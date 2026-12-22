@@ -1,0 +1,16 @@
+// rejected: B-Tail
+
+action : type = () -> void
+action_pointer : type = compiler.types.function_pointer(action)
+main : action = {
+    address : action_pointer = std.functions.address(main)
+    target : action_pointer = compiler.stages.comptime_to_runtime(address)
+    condition : block = {
+        _ : _ = compiler.block_result(std.true)
+    }
+    body : block = {
+        result : void = compiler.calls.tail(target)
+    }
+    _ : void = std.while(condition, body)
+    _ : _ = compiler.return(nothing)
+}

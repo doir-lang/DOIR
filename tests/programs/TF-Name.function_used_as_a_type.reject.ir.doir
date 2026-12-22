@@ -1,0 +1,9 @@
+// rejected: TF-Name
+
+action : () -> void = {
+    _ : _ = compiler.return(nothing)
+}
+main : () -> void = {
+    value : action = 1
+    _ : _ = compiler.return(nothing)
+}

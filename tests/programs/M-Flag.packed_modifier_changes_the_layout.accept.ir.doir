@@ -1,0 +1,22 @@
+// outcome: returned 15:u8
+
+bits : type = {
+    flag : std.u1
+    mode : two_bits
+    rest : five_bits
+}
+two_bits : alias = std.u1
+five_bits : alias = std.u8
+_ : type = compiler.types.packed(bits)
+main : () -> std.u8 = {
+    flag_value : std.u1 = 1
+    mode_value : std.u1 = 1
+    rest_value : std.u8 = 3
+    packed_constant : bits = bits(flag_value, mode_value, rest_value)
+    packed : bits = compiler.stages.comptime_to_runtime(packed_constant)
+    slot : _ = std.stack.allocate(bits)
+    _ : void = std.pointers.store(slot, packed)
+    byte : std.byte_pointer = std.reinterpret_bits(slot)
+    raw : std.u8 = std.pointers.load(byte)
+    _ : _ = compiler.return(raw)
+}

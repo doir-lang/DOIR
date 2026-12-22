@@ -1,0 +1,31 @@
+// Tail-call-threaded dispatch: `bounce` tail-calls `count` through a function pointer and `count` tail-calls `bounce` directly.
+// Fifty thousand handoffs run in constant space only because a tail call through a pointer replaces the activation too (`[B-Tail]`).
+// entry: count
+// argument: u64:50000
+// argument: u64:0
+// emits: bounce tail_call_indirect
+// outcome: returned 50000:u64
+
+step : type = (remaining: std.u64, accumulator: std.u64) -> std.u64
+step_pointer : type = compiler.types.function_pointer(step)
+bounce : step = {
+    address : step_pointer = std.functions.address(count)
+    target : step_pointer = compiler.stages.comptime_to_runtime(address)
+    result : std.u64 = compiler.calls.tail(target, remaining, accumulator)
+}
+count : step = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    done : std.u1 = std.integer.is_equal(remaining, zero)
+    finished : block = {
+        _ : _ = compiler.return(accumulator)
+    }
+    again : block = {
+        one_constant : std.u64 = 1
+        one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+        one_less : std.u64 = std.integer.subtract(remaining, one)
+        increased : std.u64 = std.integer.add(accumulator, one)
+        result : std.u64 = compiler.calls.tail(bounce, one_less, increased)
+    }
+    _ : void = std.if(done, finished, again)
+}

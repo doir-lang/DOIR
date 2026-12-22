@@ -16,9 +16,5 @@ import MizuSpecification.«02_Instructions»
 import MizuSpecification.«03_Machine»
 import MizuSpecification.«04_Target»
 import DoirSpecification.«10_Machine»
-import DoirSpecification.«11_Mizu»
 import DoirSpecification.«12_Codec»
-import DoirSpecification.Proofs.Codec
 import DoirSpecification.«13_Examples»
-import DoirSpecification.«14_Borrow»
-import DoirSpecification.Proofs.Refine

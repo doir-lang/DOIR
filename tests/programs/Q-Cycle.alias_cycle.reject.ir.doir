@@ -1,0 +1,8 @@
+// rejected: Q-Cycle
+
+first_alias : alias = second_alias
+second_alias : alias = first_alias
+main : () -> void = {
+    value : first_alias = 1
+    _ : _ = compiler.return(nothing)
+}

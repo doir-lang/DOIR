@@ -1,0 +1,66 @@
+// A loop that returns from its body after `stop` elements, run ten times.
+// Each run's buffer grows to 8 KiB; if a run left its buffer behind, the eighth would find the 64 KiB heap full (`heapCapacity`), its loop would end at once, and it would return 0.
+// outcome: returned 10:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+collect_then_leave : (stop: std.u64) -> std.u64 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    yes_constant : std.u1 = 1
+    yes : std.u1 = compiler.stages.comptime_to_runtime(yes_constant)
+    counter : u64_pointer = std.stack.allocate(std.u64)
+    _ : void = std.pointers.store(counter, zero)
+    condition : block = {
+        _ : _ = compiler.block_result(yes)
+    }
+    body : block = {
+        current : std.u64 = std.pointers.load(counter)
+        done : std.u1 = std.integer.is_equal(current, stop)
+        leave : block = {
+            _ : _ = compiler.return(one)
+        }
+        keep : block = {
+            _ : _ = compiler.block_result(nothing)
+        }
+        _ : void = std.if(done, leave, keep)
+        next : std.u64 = std.integer.add(current, one)
+        _ : void = std.pointers.store(counter, next)
+        _ : _ = compiler.block_result(current)
+    }
+    items : u64_pointer = std.collect_while(condition, body)
+    _ : _ = compiler.return(zero)
+}
+main : () -> std.u64 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    runs_constant : std.u64 = 10
+    runs : std.u64 = compiler.stages.comptime_to_runtime(runs_constant)
+    stop_constant : std.u64 = 600
+    stop : std.u64 = compiler.stages.comptime_to_runtime(stop_constant)
+    runs_done : u64_pointer = std.stack.allocate(std.u64)
+    total : u64_pointer = std.stack.allocate(std.u64)
+    _ : void = std.pointers.store(runs_done, zero)
+    _ : void = std.pointers.store(total, zero)
+    condition : block = {
+        runs_so_far : std.u64 = std.pointers.load(runs_done)
+        more : std.u1 = std.integer.is_less(runs_so_far, runs)
+        _ : _ = compiler.block_result(more)
+    }
+    body : block = {
+        runs_so_far : std.u64 = std.pointers.load(runs_done)
+        runs_after : std.u64 = std.integer.add(runs_so_far, one)
+        _ : void = std.pointers.store(runs_done, runs_after)
+        got : std.u64 = collect_then_leave(stop)
+        so_far : std.u64 = std.pointers.load(total)
+        sum : std.u64 = std.integer.add(so_far, got)
+        _ : void = std.pointers.store(total, sum)
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.while(condition, body)
+    result : std.u64 = std.pointers.load(total)
+    _ : _ = compiler.return(result)
+}

@@ -1,0 +1,10 @@
+// A shift amount is taken modulo the width: shifting a `u32` by 33 shifts it by 1.
+// argument: u32:1
+// outcome: returned 2:u32
+
+main : (value: std.u32) -> std.u32 = {
+    amount_constant : std.u32 = 33
+    amount : std.u32 = compiler.stages.comptime_to_runtime(amount_constant)
+    result : std.u32 = std.integer.shift_left(value, amount)
+    _ : _ = compiler.return(result)
+}

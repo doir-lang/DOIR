@@ -1,0 +1,8 @@
+// outcome: undefined behaviour: access through a null pointer
+
+main : () -> std.u8 = {
+    null_constant : std.byte_pointer = std.pointers.null
+    null : std.byte_pointer = compiler.stages.comptime_to_runtime(null_constant)
+    value : std.u8 = std.pointers.load(null)
+    _ : _ = compiler.return(value)
+}

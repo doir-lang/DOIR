@@ -1,0 +1,7 @@
+// rejected: WF-Atomic
+
+cell_pointer : type = compiler.types.pointer(std.f32)
+main : (cell: cell_pointer, mask: std.f32) -> std.f32 = {
+    old : std.f32 = std.atomics.bitwise_or(cell, mask, std.atomics.acquire)
+    _ : _ = compiler.return(old)
+}

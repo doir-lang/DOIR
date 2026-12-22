@@ -1,0 +1,5 @@
+// rejected: S-Location
+
+point : type = {
+    x : std.u32 <"main.c":2:5>
+}

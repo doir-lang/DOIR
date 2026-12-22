@@ -1,0 +1,12 @@
+// The integer 0 becomes null.
+// outcome: returned 1:u1
+
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+main : () -> std.u1 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    pointer : u32_pointer = std.reinterpret_bits(zero)
+    result : std.u1 = std.pointers.is_null(pointer)
+    _ : _ = compiler.return(result)
+}

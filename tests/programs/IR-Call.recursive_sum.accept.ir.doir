@@ -1,0 +1,22 @@
+// entry: sum
+// argument: u32:100
+// outcome: returned 5050:u32
+
+sum : (number: std.u32) -> std.u32 = {
+    zero_constant : std.u32 = 0
+    zero : std.u32 = compiler.stages.comptime_to_runtime(zero_constant)
+    done : std.u1 = std.integer.is_equal(number, zero)
+    base : block = {
+        _ : _ = compiler.block_result(zero)
+    }
+    step : block = {
+        one_constant : std.u32 = 1
+        one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
+        one_less : std.u32 = std.integer.subtract(number, one)
+        below : std.u32 = sum(one_less)
+        total : std.u32 = std.integer.add(number, below)
+        _ : _ = compiler.block_result(total)
+    }
+    result : std.u32 = std.if(done, base, step)
+    _ : _ = compiler.return(result)
+}

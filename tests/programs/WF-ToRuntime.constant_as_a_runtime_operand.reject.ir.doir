@@ -1,0 +1,7 @@
+// rejected: WF-ToRuntime
+
+main : (value: std.u32) -> std.u32 = {
+    one : std.u32 = 1
+    result : std.u32 = std.integer.add(value, one)
+    _ : _ = compiler.return(result)
+}

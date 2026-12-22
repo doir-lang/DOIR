@@ -1,6 +1,6 @@
 name = "doir-specification"
 version = "0.1.0"
-defaultTargets = ["DoirSpecification", "emit-schema", "doir-reference", "borrow-reference", "render-specification", "specification-gate", "grammar-check"]
+defaultTargets = ["DoirSpecification"]
 
 [[require]]
 name = "mizu-specification"
@@ -12,27 +12,3 @@ relaxedAutoImplicit = false
 
 [[lean_lib]]
 name = "DoirSpecification"
-
-[[lean_exe]]
-name = "emit-schema"
-root = "DoirSpecification.Exe.EmitSchema"
-
-[[lean_exe]]
-name = "doir-reference"
-root = "DoirSpecification.Exe.DoirReference"
-
-[[lean_exe]]
-name = "borrow-reference"
-root = "DoirSpecification.Exe.BorrowReference"
-
-[[lean_exe]]
-name = "render-specification"
-root = "DoirSpecification.Exe.RenderSpecification"
-
-[[lean_exe]]
-name = "specification-gate"
-root = "DoirSpecification.Exe.SpecificationGate"
-
-[[lean_exe]]
-name = "grammar-check"
-root = "DoirSpecification.Exe.GrammarCheck"

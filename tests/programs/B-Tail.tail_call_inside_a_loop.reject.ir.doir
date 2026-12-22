@@ -1,0 +1,12 @@
+// rejected: B-Tail
+
+main : () -> void = {
+    condition : block = {
+        _ : _ = compiler.block_result(std.true)
+    }
+    body : block = {
+        result : void = compiler.calls.tail(main)
+    }
+    _ : void = std.while(condition, body)
+    _ : _ = compiler.return(nothing)
+}

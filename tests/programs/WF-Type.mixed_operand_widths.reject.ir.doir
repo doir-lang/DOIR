@@ -1,0 +1,8 @@
+// rejected: WF-Type
+
+main : () -> std.u32 = {
+    wide_value : std.u32 = 1
+    narrow_value : std.u8 = 1
+    sum : std.u32 = std.integer.add(wide_value, narrow_value)
+    _ : _ = compiler.return(sum)
+}

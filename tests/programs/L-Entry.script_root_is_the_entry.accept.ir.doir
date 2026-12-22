@@ -1,0 +1,11 @@
+// entry: %root
+// event: extern doir.trace(7:u64)
+// outcome: returned
+
+doir : namespace = {
+    trace : (value: std.u64) -> void
+}
+seven_constant : std.u64 = 7
+seven : std.u64 = compiler.stages.comptime_to_runtime(seven_constant)
+_ : void = doir.trace(seven)
+_ : void = compiler.halt()

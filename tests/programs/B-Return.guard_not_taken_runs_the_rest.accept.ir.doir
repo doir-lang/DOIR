@@ -1,0 +1,20 @@
+// entry: clamp
+// argument: u32:5
+// outcome: returned 6:u32
+
+clamp : (value: std.i32) -> std.i32 = {
+    limit_constant : std.i32 = 100
+    limit : std.i32 = compiler.stages.comptime_to_runtime(limit_constant)
+    too_big : std.u1 = std.integer.is_greater(value, limit)
+    give_limit : block = {
+        _ : _ = compiler.return(limit)
+    }
+    keep_going : block = {
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.if(too_big, give_limit, keep_going)
+    one_constant : std.i32 = 1
+    one : std.i32 = compiler.stages.comptime_to_runtime(one_constant)
+    result : std.i32 = std.integer.add(value, one)
+    _ : _ = compiler.return(result)
+}

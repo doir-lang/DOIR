@@ -1,0 +1,6 @@
+// rejected: WF-Arg
+
+main : () -> std.u32 = {
+    sum : std.u32 = std.integer.add(1, 2)
+    _ : _ = compiler.return(sum)
+}

@@ -1,0 +1,21 @@
+// The padding between an aggregate's fields is never written, so loading it is undefined.
+// outcome: undefined behaviour: load of memory that was never written
+
+pair : type = {
+    small : std.u8
+    large : std.u32
+}
+main : () -> std.u8 = {
+    seven : std.u8 = 7
+    one : std.u32 = 1
+    value_constant : pair = pair(seven, one)
+    value : pair = compiler.stages.comptime_to_runtime(value_constant)
+    slot : _ = std.stack.allocate(pair)
+    _ : void = std.pointers.store(slot, value)
+    bytes : std.byte_pointer = std.reinterpret_bits(slot)
+    one_offset_constant : std.u64 = 1
+    one_offset : std.u64 = compiler.stages.comptime_to_runtime(one_offset_constant)
+    padding : std.byte_pointer = std.pointers.offset(bytes, one_offset)
+    result : std.u8 = std.pointers.load(padding)
+    _ : _ = compiler.return(result)
+}

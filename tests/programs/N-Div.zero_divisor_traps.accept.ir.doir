@@ -1,0 +1,8 @@
+// argument: u32:7
+// argument: u32:0
+// outcome: trapped divideByZero
+
+main : (dividend: std.i32, divisor: std.i32) -> std.i32 = {
+    quotient : std.i32 = std.integer.divide(dividend, divisor)
+    _ : _ = compiler.return(quotient)
+}

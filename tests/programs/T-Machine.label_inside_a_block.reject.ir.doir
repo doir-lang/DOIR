@@ -1,0 +1,13 @@
+// entry: labelled
+// rejected: T-Tier
+
+labelled : (condition: std.u1) -> std.u32 = {
+    body : block = {
+        inner_label : compiler.assembler.label = compiler.assembler.place_label()
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = compiler.run_block(body)
+    one_constant : std.u32 = 1
+    one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : _ = compiler.return(one)
+}

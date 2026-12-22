@@ -1,0 +1,11 @@
+// outcome: returned 105:u8
+
+main : () -> std.u8 = {
+    text_constant : std.byte_pointer = "hi"
+    text : std.byte_pointer = compiler.stages.comptime_to_runtime(text_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    second : std.byte_pointer = std.pointers.offset(text, one)
+    character : std.u8 = std.pointers.load(second)
+    _ : _ = compiler.return(character)
+}

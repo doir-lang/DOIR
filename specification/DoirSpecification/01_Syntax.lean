@@ -60,28 +60,7 @@ inductive Param where
   deriving Repr, Inhabited
 end
 
-mutual
-def TypeExpr.beq : TypeExpr → TypeExpr → Bool
-  | .path p, .path q => p == q
-  | .deduce, .deduce => true
-  | .function ps r, .function qs s => Param.beqList ps qs && TypeExpr.beqOpt r s
-  | _, _ => false
-def TypeExpr.beqOpt : Option TypeExpr → Option TypeExpr → Bool
-  | none, none => true
-  | some a, some b => TypeExpr.beq a b
-  | _, _ => false
-def Param.beq : Param → Param → Bool
-  | .deduced a, .deduced b => a == b
-  | .typed a t d c, .typed b u e k => a == b && TypeExpr.beq t u && d == e && c == k
-  | _, _ => false
-def Param.beqList : List Param → List Param → Bool
-  | [], [] => true
-  | a :: as, b :: bs => Param.beq a b && Param.beqList as bs
-  | _, _ => false
-end
-
-instance : BEq TypeExpr := ⟨TypeExpr.beq⟩
-instance : BEq Param := ⟨Param.beq⟩
+deriving instance BEq for TypeExpr, Param
 
 def Param.name : Param → Name
   | .deduced n => n
@@ -116,28 +95,7 @@ def Decl.ty : Decl → TypeExpr | .mk _ _ t _ => t
 def Decl.value : Decl → Option Value | .mk _ _ _ v => v
 def Decl.visibility : Decl → Visibility | .mk v _ _ _ => v
 
-mutual
-def Value.beq : Value → Value → Bool
-  | .constant a, .constant b => a == b
-  | .block a, .block b => Decl.beqList a b
-  | .call f as, .call g bs => f == g && as == bs
-  | .path p, .path q => p == q
-  | .type t, .type u => t == u
-  | _, _ => false
-def Value.beqOpt : Option Value → Option Value → Bool
-  | none, none => true
-  | some a, some b => Value.beq a b
-  | _, _ => false
-def Decl.beq : Decl → Decl → Bool
-  | .mk v n t x, .mk w m u y => v == w && n == m && t == u && Value.beqOpt x y
-def Decl.beqList : List Decl → List Decl → Bool
-  | [], [] => true
-  | a :: as, b :: bs => Decl.beq a b && Decl.beqList as bs
-  | _, _ => false
-end
-
-instance : BEq Value := ⟨Value.beq⟩
-instance : BEq Decl := ⟨Decl.beq⟩
+deriving instance BEq for Value, Decl
 
 /-- A file: the declarations at its root. -/
 abbrev Program := List Decl

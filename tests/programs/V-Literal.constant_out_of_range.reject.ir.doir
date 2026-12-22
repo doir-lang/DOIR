@@ -1,0 +1,6 @@
+// rejected: V-Literal
+
+main : () -> std.u8 = {
+    value : std.u8 = 256
+    _ : _ = compiler.return(value)
+}

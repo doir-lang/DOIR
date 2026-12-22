@@ -1,0 +1,11 @@
+// rejected: I-Extern
+
+math : namespace = {
+    twice : (value: std.u32) -> std.u32
+}
+math : namespace = {
+    twice : (value: std.u64) -> std.u64 = {
+        result : std.u64 = std.integer.add(value, value)
+        _ : _ = compiler.return(result)
+    }
+}

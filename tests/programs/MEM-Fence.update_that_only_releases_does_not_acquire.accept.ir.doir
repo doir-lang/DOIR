@@ -1,0 +1,53 @@
+// The same with fences: the worker releases with a fence and sets the flag with an `atomic_add` that only acquires, so its write passes on what the fence released; the main thread reads the flag with an `atomic_add` of 0 that only releases, so it acquires nothing until its acquire fence.
+// Without that fence (`acquireFence` false), its read of the data races.
+// schedules: fair
+// outcome: undefined behaviour: a data race
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+worker : (word: u32_pointer) -> std.u64 = {
+    four_constant : std.u64 = 4
+    four : std.u64 = compiler.stages.comptime_to_runtime(four_constant)
+    data : u32_pointer = std.pointers.offset(word, four)
+    value_constant : std.u32 = 42
+    value : std.u32 = compiler.stages.comptime_to_runtime(value_constant)
+    one_constant : std.u32 = 1
+    one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : void = std.pointers.store(data, value)
+    _ : void = std.atomics.fence(std.atomics.release)
+    _ : std.u32 = std.atomics.add(word, one, std.atomics.acquire)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : _ = compiler.return(zero)
+}
+worker_type : type = (word: u32_pointer) -> std.u64
+worker_pointer : type = compiler.types.function_pointer(worker_type)
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    word : u32_pointer = std.reinterpret_bits(cell)
+    empty_constant : std.u64 = 0
+    empty : std.u64 = compiler.stages.comptime_to_runtime(empty_constant)
+    _ : void = std.pointers.store(cell, empty)
+    zero_constant : std.u32 = 0
+    zero : std.u32 = compiler.stages.comptime_to_runtime(zero_constant)
+    four_constant : std.u64 = 4
+    four : std.u64 = compiler.stages.comptime_to_runtime(four_constant)
+    address : worker_pointer = std.functions.address(worker)
+    entry : worker_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, word)
+    condition : block = {
+        flag : std.u32 = std.atomics.add(word, zero, std.atomics.release)
+        unset : std.u1 = std.integer.is_equal(flag, zero)
+        _ : _ = compiler.block_result(unset)
+    }
+    body : block = {
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.while(condition, body)
+    data : u32_pointer = std.pointers.offset(word, four)
+    value : std.u32 = std.pointers.load(data)
+    _ : std.u64 = std.os.threads.join(thread)
+    result : std.u64 = std.numbers.widen(value)
+    _ : _ = compiler.return(result)
+}

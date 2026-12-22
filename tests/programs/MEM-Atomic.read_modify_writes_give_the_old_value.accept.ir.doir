@@ -1,0 +1,42 @@
+// Each read-modify-write gives the old value: 10 + 7 + 20 + 20 + 30 + 25 + 20 + 21.
+// outcome: returned 153:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    ten_constant : std.u64 = 10
+    ten : std.u64 = compiler.stages.comptime_to_runtime(ten_constant)
+    seven_constant : std.u64 = 7
+    seven : std.u64 = compiler.stages.comptime_to_runtime(seven_constant)
+    twenty_constant : std.u64 = 20
+    twenty : std.u64 = compiler.stages.comptime_to_runtime(twenty_constant)
+    ninety_nine_constant : std.u64 = 99
+    ninety_nine : std.u64 = compiler.stages.comptime_to_runtime(ninety_nine_constant)
+    thirty_constant : std.u64 = 30
+    thirty : std.u64 = compiler.stages.comptime_to_runtime(thirty_constant)
+    twenty_five_constant : std.u64 = 25
+    twenty_five : std.u64 = compiler.stages.comptime_to_runtime(twenty_five_constant)
+    five_constant : std.u64 = 5
+    five : std.u64 = compiler.stages.comptime_to_runtime(five_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : void = std.atomics.store(cell, ten, std.atomics.sequentially_consistent)
+    a : std.u64 = std.atomics.exchange(cell, seven, std.atomics.acquire_release)
+    b : std.u64 = std.atomics.compare_exchange(cell, seven, twenty, std.atomics.sequentially_consistent)
+    c : std.u64 = std.atomics.compare_exchange(cell, seven, ninety_nine, std.atomics.acquire)
+    d : std.u64 = std.atomics.maximum(cell, thirty, std.atomics.acquire_release)
+    e : std.u64 = std.atomics.minimum(cell, twenty_five, std.atomics.acquire_release)
+    f : std.u64 = std.atomics.subtract(cell, five, std.atomics.release)
+    g : std.u64 = std.atomics.bitwise_or(cell, one, std.atomics.acquire)
+    h : std.u64 = std.atomics.load(cell, std.atomics.acquire)
+    ab : std.u64 = std.integer.add(a, b)
+    cd : std.u64 = std.integer.add(c, d)
+    ef : std.u64 = std.integer.add(e, f)
+    gh : std.u64 = std.integer.add(g, h)
+    abcd : std.u64 = std.integer.add(ab, cd)
+    efgh : std.u64 = std.integer.add(ef, gh)
+    result : std.u64 = std.integer.add(abcd, efgh)
+    _ : _ = compiler.return(result)
+}

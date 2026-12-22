@@ -1,0 +1,29 @@
+// argument: u32:50
+// outcome: returned 50:u32
+
+unless : (condition: std.u1, body: block) -> void = {
+    skip : block = {
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.if(condition, skip, body)
+    _ : _ = compiler.return(nothing)
+}
+double : (value: std.u32) -> std.u32 = {
+    result : std.u32 = std.integer.add(value, value)
+    _ : _ = compiler.return(result)
+}
+main : (value: std.u32) -> std.u32 = {
+    file : std.byte_pointer = "main.doir"
+    line : std.u32 = 12
+    column : std.u32 = 5
+    _ : void = compiler.meta.set_location(file, line, column)
+    ten_constant : std.u32 = 10
+    ten : std.u32 = compiler.stages.comptime_to_runtime(ten_constant)
+    small : std.u1 = std.integer.is_less(value, ten)
+    early : block = {
+        _ : _ = compiler.return(value)
+    }
+    _ : void = unless(small, early)
+    doubled : std.u32 = compiler.calls.inline(double, value)
+    _ : _ = compiler.return(doubled)
+}

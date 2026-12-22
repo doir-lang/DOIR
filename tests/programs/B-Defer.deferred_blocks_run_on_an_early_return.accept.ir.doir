@@ -1,0 +1,35 @@
+// argument: u1:1
+// event: extern doir.trace(2:u64)
+// event: extern doir.trace(1:u64)
+// outcome: returned
+
+doir : namespace = {
+    trace : (value: std.u64) -> void
+}
+main : (early: std.u1) -> void = {
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    two_constant : std.u64 = 2
+    two : std.u64 = compiler.stages.comptime_to_runtime(two_constant)
+    three_constant : std.u64 = 3
+    three : std.u64 = compiler.stages.comptime_to_runtime(three_constant)
+    first : block = {
+        _ : void = doir.trace(one)
+        _ : _ = compiler.block_result(nothing)
+    }
+    second : block = {
+        _ : void = doir.trace(two)
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.defer(first)
+    _ : void = std.defer(second)
+    leave : block = {
+        _ : _ = compiler.return(nothing)
+    }
+    stay : block = {
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.if(early, leave, stay)
+    _ : void = doir.trace(three)
+    _ : _ = compiler.return(nothing)
+}

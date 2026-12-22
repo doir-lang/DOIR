@@ -1,0 +1,7 @@
+// rejected: WF-Atomic
+
+cell_pointer : type = compiler.types.pointer(std.u32)
+main : (cell: cell_pointer, ordering: std.u8) -> std.u32 = {
+    value : std.u32 = std.atomics.load(cell, ordering)
+    _ : _ = compiler.return(value)
+}

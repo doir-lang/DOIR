@@ -1,0 +1,26 @@
+// outcome: returned 3:u32
+
+math : namespace = {
+    vector2 : type = {
+        x : std.i32
+        y : std.i32
+    }
+    flip : (vector: vector2) -> vector2 = {
+        x_value : std.i32 = std.extract_field(vector, vector2.x)
+        y_value : std.i32 = std.extract_field(vector, vector2.y)
+        result : vector2 = vector2(y_value, x_value)
+        _ : _ = compiler.return(result)
+    }
+}
+main : () -> std.i32 = {
+    three : std.i32 = 3
+    four : std.i32 = -4
+    vector : math.vector2 = math.vector2(three, four)
+    flipped_constant : math.vector2 = math.flip(vector)
+    flipped : math.vector2 = compiler.stages.comptime_to_runtime(flipped_constant)
+    slot : _ = std.stack.allocate(math.vector2)
+    _ : void = std.pointers.store(slot, flipped)
+    second : _ = std.types.field_pointer(slot, math.vector2.y)
+    result : std.i32 = std.pointers.load(second)
+    _ : _ = compiler.return(result)
+}

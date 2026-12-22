@@ -1,0 +1,7 @@
+// rejected: V-Move
+
+main : (value: std.u32) -> std.u32 = {
+    moved : std.u32 = compiler.move(value)
+    copied : std.u32 = compiler.copy(value)
+    _ : _ = compiler.return(copied)
+}

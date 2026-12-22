@@ -1,0 +1,7 @@
+// rejected: WF-Type
+
+main : () -> std.u32 = {
+    cell : _ = std.stack.allocate(std.u8)
+    result : std.u32 = std.pointers.load(cell)
+    _ : _ = compiler.return(result)
+}

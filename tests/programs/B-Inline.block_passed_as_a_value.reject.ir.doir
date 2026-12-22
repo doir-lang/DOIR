@@ -1,0 +1,12 @@
+// rejected: B-Inline
+
+use : (value: std.u8) -> void = {
+    _ : _ = compiler.return(nothing)
+}
+main : () -> void = {
+    body : block = {
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = use(body)
+    _ : _ = compiler.return(nothing)
+}

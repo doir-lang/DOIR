@@ -150,26 +150,35 @@ inductive OpClass where
   | atomic
   deriving DecidableEq, Repr
 
-/-- Every opcode, in stable order.
+/-- Every opcode with its mnemonic, its spelling in `.ir.doir`, in stable order.
 An opcode's position in this list is its id.
 Opcodes added by a later schema version go at the end, so every earlier opcode keeps its id. -/
-def Opcode.all : List Opcode :=
-  [.iconst, .fconst, .nullptr,
-   .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
-   .eq, .ne, .lt, .le, .gt, .ge,
-   .addOverflows, .subOverflows, .mulOverflows,
-   .widen, .truncate, .bitcast, .fToI, .iToF, .fConvert,
-   .fadd, .fsub, .fmul, .fdiv, .fneg, .fsqrt, .feq, .fne, .flt, .fle,
-   .select,
-   .alloca, .load, .store, .loadVolatile, .storeVolatile,
-   .ptrAdd, .ptrDiff, .ptrToInt, .fieldPtr, .elemPtr, .globalAddr, .fence,
-   .aggMake, .aggGet, .aggSet,
-   .call, .callIndirect, .funcAddr, .tailCall, .tailCallIndirect,
-   .trap,
-   .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
-   .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
-   .atomicFloatAdd, .atomicFloatSubtract,
-   .intToPtr]
+def Opcode.table : List (Opcode × String) :=
+  [(.iconst, "iconst"), (.fconst, "fconst"), (.nullptr, "null"), (.add, "add"), (.sub, "sub"),
+   (.mul, "mul"), (.neg, "neg"), (.div, "div"), (.rem, "rem"), (.and, "and"), (.or, "or"),
+   (.xor, "xor"), (.not, "not"), (.shl, "shl"), (.shr, "shr"), (.rotl, "rotl"), (.rotr, "rotr"),
+   (.eq, "eq"), (.ne, "ne"), (.lt, "lt"), (.le, "le"), (.gt, "gt"), (.ge, "ge"),
+   (.addOverflows, "add_overflows"), (.subOverflows, "sub_overflows"),
+   (.mulOverflows, "mul_overflows"), (.widen, "widen"), (.truncate, "truncate"),
+   (.bitcast, "bitcast"), (.fToI, "f_to_i"), (.iToF, "i_to_f"), (.fConvert, "f_convert"),
+   (.fadd, "fadd"), (.fsub, "fsub"), (.fmul, "fmul"), (.fdiv, "fdiv"), (.fneg, "fneg"),
+   (.fsqrt, "fsqrt"), (.feq, "feq"), (.fne, "fne"), (.flt, "flt"), (.fle, "fle"),
+   (.select, "select"), (.alloca, "alloca"), (.load, "load"), (.store, "store"),
+   (.loadVolatile, "load_volatile"), (.storeVolatile, "store_volatile"), (.ptrAdd, "ptr_add"),
+   (.ptrDiff, "ptr_diff"), (.ptrToInt, "ptr_to_int"), (.fieldPtr, "field_ptr"),
+   (.elemPtr, "elem_ptr"), (.globalAddr, "global_addr"), (.fence, "fence"), (.aggMake, "agg_make"),
+   (.aggGet, "agg_get"), (.aggSet, "agg_set"), (.call, "call"), (.callIndirect, "call_indirect"),
+   (.funcAddr, "func_addr"), (.tailCall, "tail_call"), (.tailCallIndirect, "tail_call_indirect"),
+   (.trap, "trap"), (.atomicLoad, "atomic_load"), (.atomicStore, "atomic_store"),
+   (.atomicAdd, "atomic_add"), (.atomicSubtract, "atomic_subtract"), (.atomicAnd, "atomic_and"),
+   (.atomicOr, "atomic_or"), (.atomicXor, "atomic_xor"), (.atomicExchange, "atomic_exchange"),
+   (.atomicMinimum, "atomic_minimum"), (.atomicMaximum, "atomic_maximum"),
+   (.atomicCompareExchange, "atomic_compare_exchange"), (.atomicFloatAdd, "atomic_float_add"),
+   (.atomicFloatSubtract, "atomic_float_subtract"), (.intToPtr, "int_to_ptr")]
+
+def Opcode.all : List Opcode := Opcode.table.map (·.1)
+
+def Opcode.mnemonic (operation : Opcode) : String := (Opcode.table.lookup operation).getD ""
 
 /-- The opcode's stable numeric id, used in `.bin.doir` and the generated header. -/
 def Opcode.id (operation : Opcode) : Nat := Opcode.all.idxOf operation
@@ -205,23 +214,7 @@ def frozenOpcodes : Nat → Option (List Opcode)
      .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
      .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
      .atomicFloatAdd, .atomicFloatSubtract]
-  | 2 => some
-    [.iconst, .fconst, .nullptr,
-     .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
-     .eq, .ne, .lt, .le, .gt, .ge,
-     .addOverflows, .subOverflows, .mulOverflows,
-     .widen, .truncate, .bitcast, .fToI, .iToF, .fConvert,
-     .fadd, .fsub, .fmul, .fdiv, .fneg, .fsqrt, .feq, .fne, .flt, .fle,
-     .select,
-     .alloca, .load, .store, .loadVolatile, .storeVolatile,
-     .ptrAdd, .ptrDiff, .ptrToInt, .fieldPtr, .elemPtr, .globalAddr, .fence,
-     .aggMake, .aggGet, .aggSet,
-     .call, .callIndirect, .funcAddr, .tailCall, .tailCallIndirect,
-     .trap,
-     .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
-     .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
-     .atomicFloatAdd, .atomicFloatSubtract,
-     .intToPtr]
+  | 2 => (frozenOpcodes 1).map (· ++ [.intToPtr])
   | _ => none
 
 #guard frozenOpcodes schemaVersion == some Opcode.all
@@ -231,38 +224,6 @@ def frozenOpcodes : Nat → Option (List Opcode)
 #guard match frozenOpcodes 1, frozenOpcodes 2 with
   | some one, some two => one.length == 77 && two.take one.length == one
   | _, _ => false
-
-/-- The textual mnemonic used in `.ir.doir`. -/
-def Opcode.mnemonic : Opcode → String
-  | .iconst => "iconst" | .fconst => "fconst" | .nullptr => "null"
-  | .add => "add" | .sub => "sub" | .mul => "mul" | .neg => "neg"
-  | .div => "div" | .rem => "rem" | .and => "and" | .or => "or" | .xor => "xor"
-  | .not => "not" | .shl => "shl" | .shr => "shr" | .rotl => "rotl" | .rotr => "rotr"
-  | .eq => "eq" | .ne => "ne" | .lt => "lt" | .le => "le" | .gt => "gt" | .ge => "ge"
-  | .addOverflows => "add_overflows" | .subOverflows => "sub_overflows"
-  | .mulOverflows => "mul_overflows"
-  | .widen => "widen" | .truncate => "truncate" | .bitcast => "bitcast"
-  | .fToI => "f_to_i" | .iToF => "i_to_f" | .fConvert => "f_convert"
-  | .fadd => "fadd" | .fsub => "fsub" | .fmul => "fmul" | .fdiv => "fdiv"
-  | .fneg => "fneg" | .fsqrt => "fsqrt"
-  | .feq => "feq" | .fne => "fne" | .flt => "flt" | .fle => "fle"
-  | .select => "select"
-  | .alloca => "alloca" | .load => "load" | .store => "store"
-  | .loadVolatile => "load_volatile" | .storeVolatile => "store_volatile"
-  | .ptrAdd => "ptr_add" | .ptrDiff => "ptr_diff" | .ptrToInt => "ptr_to_int"
-  | .fieldPtr => "field_ptr" | .elemPtr => "elem_ptr" | .globalAddr => "global_addr"
-  | .fence => "fence" | .intToPtr => "int_to_ptr"
-  | .aggMake => "agg_make" | .aggGet => "agg_get" | .aggSet => "agg_set"
-  | .call => "call" | .callIndirect => "call_indirect" | .funcAddr => "func_addr"
-  | .tailCall => "tail_call" | .tailCallIndirect => "tail_call_indirect"
-  | .trap => "trap"
-  | .atomicLoad => "atomic_load" | .atomicStore => "atomic_store"
-  | .atomicAdd => "atomic_add" | .atomicSubtract => "atomic_subtract"
-  | .atomicAnd => "atomic_and" | .atomicOr => "atomic_or" | .atomicXor => "atomic_xor"
-  | .atomicExchange => "atomic_exchange"
-  | .atomicMinimum => "atomic_minimum" | .atomicMaximum => "atomic_maximum"
-  | .atomicCompareExchange => "atomic_compare_exchange"
-  | .atomicFloatAdd => "atomic_float_add" | .atomicFloatSubtract => "atomic_float_subtract"
 
 def Opcode.cls : Opcode → OpClass
   | .iconst | .fconst | .nullptr => .constant
@@ -392,61 +353,8 @@ inductive Node where
   | theta (inputs : List VarId) (body : Region) (outputs : List (VarId × Ty))
 end
 
-mutual
-def Region.decEq : (a b : Region) → Decidable (a = b)
-  | .mk a1 n1 r1, .mk a2 n2 r2 =>
-    if h1 : a1 = a2 then
-      if h3 : r1 = r2 then
-        match Node.decEqList n1 n2 with
-        | isTrue h2 => isTrue (by subst h1 h2 h3; rfl)
-        | isFalse h2 => isFalse (by intro h; injection h; contradiction)
-      else isFalse (by intro h; injection h; contradiction)
-    else isFalse (by intro h; injection h; contradiction)
+deriving instance BEq for Region, Node
 
-def Region.decEqList : (a b : List Region) → Decidable (a = b)
-  | [], [] => isTrue rfl
-  | [], _ :: _ => isFalse (by intro h; cases h)
-  | _ :: _, [] => isFalse (by intro h; cases h)
-  | x :: xs, y :: ys =>
-    match Region.decEq x y, Region.decEqList xs ys with
-    | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
-    | isFalse h1, _ => isFalse (by intro h; injection h; contradiction)
-    | _, isFalse h2 => isFalse (by intro h; injection h; contradiction)
-
-def Node.decEq : (a b : Node) → Decidable (a = b)
-  | .simple o1 t1 a1 i1 u1, .simple o2 t2 a2 i2 u2 =>
-    if h : o1 = o2 ∧ t1 = t2 ∧ a1 = a2 ∧ i1 = i2 ∧ u1 = u2 then
-      isTrue (by obtain ⟨h1, h2, h3, h4, h5⟩ := h; subst h1 h2 h3 h4 h5; rfl)
-    else isFalse (by intro e; injection e; simp_all)
-  | .gamma p1 c1 i1 b1 o1, .gamma p2 c2 i2 b2 o2 =>
-    if h : p1 = p2 ∧ c1 = c2 ∧ i1 = i2 ∧ o1 = o2 then
-      match Region.decEqList b1 b2 with
-      | isTrue hb => isTrue (by obtain ⟨h1, h2, h3, h4⟩ := h; subst h1 h2 h3 h4 hb; rfl)
-      | isFalse hb => isFalse (by intro e; injection e; contradiction)
-    else isFalse (by intro e; injection e; simp_all)
-  | .theta i1 b1 o1, .theta i2 b2 o2 =>
-    if h : i1 = i2 ∧ o1 = o2 then
-      match Region.decEq b1 b2 with
-      | isTrue hb => isTrue (by obtain ⟨h1, h2⟩ := h; subst h1 h2 hb; rfl)
-      | isFalse hb => isFalse (by intro e; injection e; contradiction)
-    else isFalse (by intro e; injection e; simp_all)
-  | .simple .., .gamma .. | .simple .., .theta .. | .gamma .., .simple ..
-  | .gamma .., .theta .. | .theta .., .simple .. | .theta .., .gamma .. =>
-    isFalse (by intro e; cases e)
-
-def Node.decEqList : (a b : List Node) → Decidable (a = b)
-  | [], [] => isTrue rfl
-  | [], _ :: _ => isFalse (by intro h; cases h)
-  | _ :: _, [] => isFalse (by intro h; cases h)
-  | x :: xs, y :: ys =>
-    match Node.decEq x y, Node.decEqList xs ys with
-    | isTrue h1, isTrue h2 => isTrue (by subst h1 h2; rfl)
-    | isFalse h1, _ => isFalse (by intro h; injection h; contradiction)
-    | _, isFalse h2 => isFalse (by intro h; injection h; contradiction)
-end
-
-instance : DecidableEq Region := Region.decEq
-instance : DecidableEq Node := Node.decEq
 instance : Inhabited Region := ⟨.mk [] [] []⟩
 instance : Inhabited Node := ⟨.simple .trap .void [] [] []⟩
 
@@ -467,7 +375,7 @@ structure Function where
   params : List Ty := []
   result : Ty := .void
   body : Option Region := none
-  deriving DecidableEq, Inhabited
+  deriving BEq, Inhabited
 
 /-- Static storage (`MEM-Static`, RVSDG's δ): a named, aligned object with byte contents.
 Contents shorter than the type are zero-filled; `readOnly` storage may not be written. -/
@@ -486,7 +394,7 @@ structure Module where
   types : List AggDef := []
   globals : List Global := []
   functions : List Function := []
-  deriving DecidableEq, Inhabited
+  deriving BEq, Inhabited
 
 def Module.function? (m : Module) (f : FuncId) : Option Function := m.functions[f]?
 def Module.agg? (m : Module) (i : Nat) : Option AggDef := m.types[i]?

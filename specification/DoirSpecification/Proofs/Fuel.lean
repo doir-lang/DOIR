@@ -202,10 +202,10 @@ macro "below" : tactic => `(tactic| repeat' ((try dsimp only); first
   | (rw [Std.Legacy.Range.forIn_eq_forIn_range']; apply EvalBelow.forIn_list; intro a b)
   | (apply EvalBelow.forIn_list; intro a b)
   | apply EvalBelow.discard
-  | (apply EvalBelow.set; rw [Machine.below_iff]; (try simp only [Machine.record, releaseInto]);
+  | (apply EvalBelow.set; rw [Machine.below_iff]; (try simp only [releaseInto]);
       repeat' (first | (simp_all; done) | split | simp_all))
   | below_leaf
-  | (apply EvalBelow.modify_of <;> intro s <;> cases s <;> (try intro n) <;> (try simp only [Machine.record, releaseInto]) <;> (repeat' split) <;> first | rfl | simp_all)
+  | (apply EvalBelow.modify_of <;> intro s <;> cases s <;> (try intro n) <;> (try simp only [releaseInto]) <;> (repeat' split) <;> first | rfl | simp_all)
   | (refine EvalBelow.bind (P := Unreturned) (EvalBelow.forIn_range (by omega) _ (by rfl) fun _ _ _ => ?_) ?_ ?_)
   | (apply EvalBelow.bind (P := Never))
   | (intro a a' h; first | subst h | (obtain ⟨n, le, h⟩ := h; subst h; dsimp only))
@@ -387,23 +387,6 @@ theorem ResumesBelow.push {rs rs' : Array Resume} (h : ResumesBelow rs rs') {r r
   · simp only [same, ↓reduceIte]; exact hr
   · simp only [same, ↓reduceIte]; exact hj
 
-theorem Machine.Below.record {s s' : Machine} (h : s.Below s') (kind : MemoryModel.Kind) (location : Nat)
-    (ordering : MemoryModel.Ordering) (thread : Nat) :
-    (s.record kind location ordering thread).Below (s'.record kind location ordering thread) := by
-  obtain ⟨n, le, rfl⟩ := h
-  rw [Machine.below_iff]
-  unfold Machine.record
-  dsimp only
-  repeat' (first | (simp_all; done) | split | simp_all)
-
-theorem Machine.Below.foldl_record {s s' : Machine} (h : s.Below s') (kind : MemoryModel.Kind) (location : Nat)
-    (ordering : MemoryModel.Ordering) (threads : List Nat) :
-    (threads.foldl (fun s j => s.record kind location ordering j) s).Below
-      (threads.foldl (fun s j => s.record kind location ordering j) s') := by
-  induction threads generalizing s s' with
-  | nil => exact h
-  | cons j threads induction => exact induction (h.record kind location ordering j)
-
 /-- A scheduler result below another: unless the first ran out of fuel, the outcomes agree and the machines differ only in steps left. -/
 def ScheduleBelow (small big : Outcome × Machine) : Prop :=
   small.1 ≠ .outOfFuel → big.1 = small.1 ∧ small.2.Below big.2
@@ -461,10 +444,7 @@ theorem schedule_below {callEntry callEntry' : FuncId → List Value → Eval (O
           | exact hresumes
           | exact ResumesBelow.set! hresumes _ hk
           | exact ResumesBelow.push (ResumesBelow.set! hresumes _ hk) fun _ t t' ht => (entries _ _).run t t' ht
-          | exact Machine.Below.foldl_record ⟨n₂, hn₂, rfl⟩ _ _ _ _
-          | exact (Machine.Below.record ⟨n₂, hn₂, rfl⟩ _ _ _ _).record _ _ _ _
-          | exact ⟨n₂, hn₂, rfl⟩
-          | (rw [Machine.below_iff]; simp only [Machine.record]; repeat' (first | (simp_all; done) | split | simp_all)))
+          | exact ⟨n₂, hn₂, rfl⟩)
       | split)
 
 theorem ResumesBelow.single {r r' : Resume} (h : ResumeBelow r r') : ResumesBelow #[r] #[r'] :=
@@ -482,12 +462,12 @@ theorem run_fuel (m : Module) (f : FuncId) (arguments : List Value) {fuel more :
   · rfl
   rename_i memory initial
   rw [initial] at ended
-  simp only [runThreads, runThreadsRecording, Bool.false_eq_true, ↓reduceIte] at ended ⊢
+  simp only [runThreads] at ended ⊢
   have evaluation := EvalBelow.evaluation { m, varTys := (m.functions.map (functionVarTys m)).toArray, host } fuel more enough
   have below := schedule_below (fun g xs => evaluation.2.2 g xs) schedule (2 * fuel + threadCapacity + 2)
     (2 * more + threadCapacity + 2) 0 0 #[{ state := .ready none, clock := #[1] }] _ _
-    { memory, events := #[], steps := fuel, environment := {}, allocas := [], recording := none }
-    { memory, events := #[], steps := more, environment := {}, allocas := [], recording := none } (by omega)
+    { memory, events := #[], steps := fuel, environment := {}, allocas := [] }
+    { memory, events := #[], steps := more, environment := {}, allocas := [] } (by omega)
     (ResumesBelow.single fun _ t t' ht => (evaluation.2.2 f arguments).run t t' ht) ⟨more, enough, rfl⟩
   revert ended below
   generalize Doir.schedule _ _ (2 * fuel + threadCapacity + 2) _ _ _ _ _ = small

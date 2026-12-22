@@ -211,11 +211,11 @@ Everything not listed here is plain C23: `bool`, `nullptr`, `constexpr`, `typeof
 
 ### The Lean specification
 
-- Number the modules of `specification/DoirSpecification/` in reading order (`00_Philosophy.lean` … `14_Borrow.lean`), import them quoted (`import DoirSpecification.«05_Lower»`), and keep `specification/DoirSpecification.lean` importing them in that order, which is the order `lake exe render-specification` renders.
+- Number the modules of `specification/DoirSpecification/` in reading order (`00_Philosophy.lean` … `13_Examples.lean`), import them quoted (`import DoirSpecification.«05_Lower»`), and keep `specification/DoirSpecification.lean` importing them in that order, which is the order `render-specification` renders.
 - State each rule in the doc comment of the definition that formalizes it, opening with its tag and title in bold (`/-- **[B-Loop] Iteration is a θ node.** … -/`), and refer to rules elsewhere by tag (`` `[C-Call]` ``).
 - Lean doc comments wrap at 92 columns, since they render into Markdown paragraphs; this is the one place prose is hard-wrapped.
 - Diagnostics carry the tag of the rule they enforce, and a worked program in `06_Programs.lean` exists for each rule a program can break.
-- Check with `#guard`, never `sorry`; `lake exe specification-gate` (run in `specification/`) must pass before a change is done.
+- Check with `#guard`, never `sorry`; `lake -d ../tools/specification exe specification-gate` (run in `specification/`) must pass before a change is done.
 - Use Lean's own naming: `lowerCamelCase` definitions, `UpperCamelCase` types and constructors.
   Spell names out as everywhere else (`context` not `ctx`, `functionIndex` not `fi`).
   Older specification code still has short names; rename them when you touch that code.
@@ -228,4 +228,4 @@ Everything not listed here is plain C23: `bool`, `nullptr`, `constexpr`, `typeof
 - Two exceptions:
   - A shell script that is only a straight run of commands may be kept: no branches, loops, functions or text processing, just the commands one after another.
   - A throwaway Python or shell script used for one job and never committed is fine.
-- The Lean specification's own executables (`lake exe doir-reference`, `emit-schema`, `borrow-reference`, `render-specification`, `specification-gate`, `grammar-check`) are Lean, since they are the specification compiled.
+- The Lean specification's own executables, in `tools/specification` (`doir-reference`, `emit-schema`, `render-specification`, `specification-gate`, `grammar-check`), are Lean, since they are the specification compiled.

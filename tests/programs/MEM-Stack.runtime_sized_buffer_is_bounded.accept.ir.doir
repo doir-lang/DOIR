@@ -1,0 +1,27 @@
+// A stack buffer of `count` `u32`s, `count` an argument: the first and last elements are written and read back.
+// The same buffer with no elements: its first store is past its end.
+// argument: u64:0
+// outcome: undefined behaviour: access outside its block
+
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+main : (count: std.u64) -> std.u32 = {
+    buffer : u32_pointer = std.stack.allocate(std.u32, count)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    four_constant : std.u64 = 4
+    four : std.u64 = compiler.stages.comptime_to_runtime(four_constant)
+    last_index : std.u64 = std.integer.subtract(count, one)
+    last_offset : std.u64 = std.integer.multiply(last_index, four)
+    last : u32_pointer = std.pointers.offset(buffer, last_offset)
+    first_constant : std.u32 = 30
+    first_value : std.u32 = compiler.stages.comptime_to_runtime(first_constant)
+    last_constant : std.u32 = 12
+    last_value : std.u32 = compiler.stages.comptime_to_runtime(last_constant)
+    _ : void = std.pointers.store(buffer, first_value)
+    _ : void = std.pointers.store(last, last_value)
+    first_read : std.u32 = std.pointers.load(buffer)
+    last_read : std.u32 = std.pointers.load(last)
+    result : std.u32 = std.integer.add(first_read, last_read)
+    _ : _ = compiler.return(result)
+}

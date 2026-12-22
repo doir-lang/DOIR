@@ -1,0 +1,4 @@
+// rejected: Q-Cycle
+
+first : std.u32 = std.integer.add(second, second)
+second : std.u32 = std.integer.add(first, first)

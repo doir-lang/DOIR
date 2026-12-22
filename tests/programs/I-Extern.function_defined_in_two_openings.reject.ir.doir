@@ -1,0 +1,16 @@
+// rejected: I-Extern
+
+math : namespace = {
+    one : () -> std.u32 = {
+        result_constant : std.u32 = 1
+        result : std.u32 = compiler.stages.comptime_to_runtime(result_constant)
+        _ : _ = compiler.return(result)
+    }
+}
+math : namespace = {
+    one : () -> std.u32 = {
+        result_constant : std.u32 = 2
+        result : std.u32 = compiler.stages.comptime_to_runtime(result_constant)
+        _ : _ = compiler.return(result)
+    }
+}

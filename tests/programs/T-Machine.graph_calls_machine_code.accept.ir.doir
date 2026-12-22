@@ -1,0 +1,25 @@
+// Structured code calls machine-tier code like any function.
+// outcome: returned 45:u64
+
+sum_below : (limit: std.u64) -> std.u64 = {
+    accumulator : std.u64 = 0
+    counter : std.u64 = 0
+    one : std.u64 = 1
+    top : compiler.assembler.label = compiler.assembler.place_label()
+    done : std.u1 = std.integer.is_equal(counter, limit)
+    _ : void = compiler.assembler.jump_to_if(done, finish)
+    next_accumulator : std.u64 = std.integer.add(accumulator, counter)
+    next_counter : std.u64 = std.integer.add(counter, one)
+    _ : std.u64 = compiler.assembler.share_register(accumulator, next_accumulator)
+    _ : std.u64 = compiler.assembler.share_register(counter, next_counter)
+    _ : void = compiler.assembler.jump_to(top)
+    finish : compiler.assembler.label = compiler.assembler.place_label()
+    _ : _ = compiler.return(accumulator)
+}
+
+main : () -> std.u64 = {
+    ten_constant : std.u64 = 10
+    ten : std.u64 = compiler.stages.comptime_to_runtime(ten_constant)
+    result : std.u64 = sum_below(ten)
+    _ : _ = compiler.return(result)
+}

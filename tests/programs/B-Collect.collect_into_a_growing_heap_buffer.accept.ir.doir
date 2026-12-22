@@ -1,0 +1,40 @@
+// Six values, so the buffer grows from four to eight; then the count and the last.
+// outcome: returned 6015:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+main : () -> std.u64 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    six_constant : std.u64 = 6
+    six : std.u64 = compiler.stages.comptime_to_runtime(six_constant)
+    ten_constant : std.u64 = 10
+    ten : std.u64 = compiler.stages.comptime_to_runtime(ten_constant)
+    counter : u64_pointer = std.stack.allocate(std.u64)
+    _ : void = std.pointers.store(counter, zero)
+    condition : block = {
+        current : std.u64 = std.pointers.load(counter)
+        more : std.u1 = std.integer.is_less(current, six)
+        _ : _ = compiler.block_result(more)
+    }
+    body : block = {
+        current : std.u64 = std.pointers.load(counter)
+        next : std.u64 = std.integer.add(current, one)
+        _ : void = std.pointers.store(counter, next)
+        value : std.u64 = std.integer.add(current, ten)
+        _ : _ = compiler.block_result(value)
+    }
+    items : u64_pointer = std.collect_while(condition, body)
+    count : std.u64 = std.fat_pointers.size(items)
+    forty_constant : std.i64 = 40
+    forty : std.i64 = compiler.stages.comptime_to_runtime(forty_constant)
+    last_at : u64_pointer = std.pointers.offset(items, forty)
+    last : std.u64 = std.pointers.load(last_at)
+    _ : void = std.fat_pointers.free(items)
+    thousand_constant : std.u64 = 1000
+    thousand : std.u64 = compiler.stages.comptime_to_runtime(thousand_constant)
+    scaled : std.u64 = std.integer.multiply(count, thousand)
+    result : std.u64 = std.integer.add(scaled, last)
+    _ : _ = compiler.return(result)
+}

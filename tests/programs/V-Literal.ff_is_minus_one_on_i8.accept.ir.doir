@@ -1,0 +1,8 @@
+// A hexadecimal literal is a bit pattern: `0xFF` is -1 as an `i8`.
+// outcome: returned 255:u8 (-1:i8)
+
+main : () -> std.i8 = {
+    pattern_constant : std.i8 = 0xFF
+    pattern : std.i8 = compiler.stages.comptime_to_runtime(pattern_constant)
+    _ : _ = compiler.return(pattern)
+}

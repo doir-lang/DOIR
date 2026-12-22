@@ -1,0 +1,9 @@
+// rejected: D-Return
+
+main : (condition: std.u1) -> void = {
+    branch : block = {
+        _ : _ = compiler.block_result(nothing)
+    }
+    result : _ = std.if(condition, branch, branch)
+    _ : _ = compiler.return(nothing)
+}

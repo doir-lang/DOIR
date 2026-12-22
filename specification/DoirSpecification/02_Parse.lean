@@ -399,7 +399,7 @@ def parseProgram (text : String) : Except String Program :=
 /-- **[P-RoundTrip] Reading the rendered text gives the program back.** -/
 def roundTrips (p : Program) : Bool :=
   match parseProgram (Program.render p) with
-  | .ok q => Decl.beqList q p
+  | .ok q => q == p
   | .error _ => false
 
 def sample : String := "

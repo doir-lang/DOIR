@@ -1,0 +1,32 @@
+// entry: first_square_over
+// argument: u64:50
+// outcome: returned 8:u64
+
+first_square_over : (limit: std.u64) -> std.u64 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    counter : _ = std.stack.allocate(std.u64)
+    _ : void = std.pointers.store(counter, zero)
+    forever : block = {
+        _ : _ = compiler.block_result(std.true)
+    }
+    body : block = {
+        current : std.u64 = std.pointers.load(counter)
+        square : std.u64 = std.integer.multiply(current, current)
+        over : std.u1 = std.integer.is_greater(square, limit)
+        found : block = {
+            _ : _ = compiler.return(current)
+        }
+        not_yet : block = {
+            _ : _ = compiler.block_result(nothing)
+        }
+        _ : void = std.if(over, found, not_yet)
+        next : std.u64 = std.integer.add(current, one)
+        _ : void = std.pointers.store(counter, next)
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.while(forever, body)
+    _ : _ = compiler.unreachable()
+}

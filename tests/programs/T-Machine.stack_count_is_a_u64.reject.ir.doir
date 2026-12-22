@@ -1,0 +1,9 @@
+// entry: buffer
+// rejected: WF-Type
+
+buffer : (count: std.u32) -> std.u64 = {
+    start : compiler.assembler.label = compiler.assembler.place_label()
+    cells : std.pointer = std.stack.allocate(std.u64, count)
+    zero : std.u64 = 0
+    _ : _ = compiler.return(zero)
+}

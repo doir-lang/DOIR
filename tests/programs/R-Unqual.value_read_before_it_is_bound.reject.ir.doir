@@ -1,0 +1,7 @@
+// rejected: R-Unqual
+
+main : () -> std.u8 = {
+    doubled : std.u8 = std.integer.add(value, value)
+    value : std.u8 = 1
+    _ : _ = compiler.return(doubled)
+}

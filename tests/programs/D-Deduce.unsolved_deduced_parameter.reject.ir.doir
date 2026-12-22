@@ -1,0 +1,9 @@
+// rejected: D-Deduce
+
+make : (T: deduced type) -> void = {
+    _ : _ = compiler.return(nothing)
+}
+main : () -> void = {
+    _ : void = make()
+    _ : _ = compiler.return(nothing)
+}

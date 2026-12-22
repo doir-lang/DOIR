@@ -1,0 +1,31 @@
+// Two workers each add 1 to a counter three times; no update is lost.
+// schedules: every
+// outcome: returned 6:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+worker : (counter: u64_pointer) -> std.u64 = {
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : std.u64 = std.atomics.add(counter, one, std.atomics.acquire_release)
+    _ : std.u64 = std.atomics.add(counter, one, std.atomics.acquire_release)
+    _ : std.u64 = std.atomics.add(counter, one, std.atomics.sequentially_consistent)
+    _ : _ = compiler.return(one)
+}
+worker_type : type = (counter: u64_pointer) -> std.u64
+worker_pointer : type = compiler.types.function_pointer(worker_type)
+main : () -> std.u64 = {
+    counter : u64_pointer = std.stack.allocate(std.u64)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(counter, zero)
+    address : worker_pointer = std.functions.address(worker)
+    entry : worker_pointer = compiler.stages.comptime_to_runtime(address)
+    first : std.u64 = std.os.threads.start(entry, counter)
+    second : std.u64 = std.os.threads.start(entry, counter)
+    _ : std.u64 = std.os.threads.join(first)
+    _ : std.u64 = std.os.threads.join(second)
+    result : std.u64 = std.atomics.load(counter, std.atomics.sequentially_consistent)
+    _ : _ = compiler.return(result)
+}

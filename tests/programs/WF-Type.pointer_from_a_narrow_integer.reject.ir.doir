@@ -1,0 +1,8 @@
+// rejected: WF-Type
+
+u32_pointer : type = compiler.types.pointer(std.u32)
+main : (address: std.u32) -> std.u1 = {
+    pointer : u32_pointer = std.reinterpret_bits(address)
+    result : std.u1 = std.pointers.is_null(pointer)
+    _ : _ = compiler.return(result)
+}

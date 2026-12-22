@@ -1,0 +1,13 @@
+// rejected: V-Move
+
+main : (value: std.u32) -> void = {
+    condition : block = {
+        _ : _ = compiler.block_result(std.false)
+    }
+    body : block = {
+        moved : std.u32 = compiler.move(value)
+        _ : _ = compiler.block_result(nothing)
+    }
+    _ : void = std.while(condition, body)
+    _ : _ = compiler.return(nothing)
+}

@@ -1,0 +1,27 @@
+// The main thread stores to the cell while the worker may be storing to it: neither store happens before the other, whichever runs first.
+// schedules: every
+// outcome: undefined behaviour: a data race
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+worker : (cell: u64_pointer) -> std.u64 = {
+    forty_constant : std.u64 = 40
+    forty : std.u64 = compiler.stages.comptime_to_runtime(forty_constant)
+    _ : void = std.pointers.store(cell, forty)
+    _ : _ = compiler.return(forty)
+}
+worker_type : type = (cell: u64_pointer) -> std.u64
+worker_pointer : type = compiler.types.function_pointer(worker_type)
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(cell, zero)
+    address : worker_pointer = std.functions.address(worker)
+    entry : worker_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, cell)
+    _ : void = std.pointers.store(cell, zero)
+    returned : std.u64 = std.os.threads.join(thread)
+    _ : _ = compiler.return(returned)
+}

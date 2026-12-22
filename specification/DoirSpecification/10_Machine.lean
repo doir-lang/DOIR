@@ -1,5 +1,5 @@
-import DoirSpecification.«06_Programs»
-import MizuSpecification.«03_Machine»
+import DoirSpecification.«05_Lower»
+import MizuSpecification.«04_Target»
 
 /-!
 # The Machine Tier
@@ -64,21 +64,6 @@ def MInst.definitions : MInst → List Reg
   | .move d _ => [d]
   | _ => []
 
-def MInst.render : MInst → String
-  | .operation o ty arguments immediates destination =>
-    (match destination with | some d => s!"r{d} = " | none => "") ++
-      s!"{repr o} {repr ty} {arguments.map (s!"r{·}")} {immediates}"
-  | .call f arguments destination => (match destination with | some d => s!"r{d} = " | none => "") ++ s!"call f{f} {arguments.map (s!"r{·}")}"
-  | .callIndirect _ t arguments destination =>
-    (match destination with | some d => s!"r{d} = " | none => "") ++ s!"call_indirect r{t} {arguments.map (s!"r{·}")}"
-  | .tailCall f arguments => s!"tail_call f{f} {arguments.map (s!"r{·}")}"
-  | .tailCallIndirect _ t arguments => s!"tail_call_indirect r{t} {arguments.map (s!"r{·}")}"
-  | .ret r => s!"ret {r.map (s!"r{·}")}"
-  | .label l => s!"L{l}:"
-  | .jump l => s!"jump L{l}"
-  | .jumpIf c l => s!"jump_if r{c} L{l}"
-  | .move d s => s!"r{d} = r{s}"
-
 /-- A function's machine code: its parameter registers, every register's type, and its instructions. -/
 structure MFunction where
   params : List Reg
@@ -95,9 +80,9 @@ structure MProgram where
 def labelTable (code : Array MInst) : _root_.Std.HashMap Nat Nat :=
   code.toList.zipIdx.foldl (fun h (i, programCounter) => match i with | .label l => h.insert l programCounter | _ => h) {}
 
-/-! ## The machine tier is Mizu's virtual code
+/-! ## The machine tier is Mizu code
 
-Machine code means what the Mizu virtual code `[M-Lower]` makes from it does (`[MZ-Virtual]`): DOIR's machine tier is Mizu's instruction set over virtual registers, with calls, returns and thread starts left abstract, and the Mizu target (`[MZ-Target]`) adds register allocation and the calling convention. -/
+Machine code means what Mizu does with the slot code made of it (`[M-Lower]`, `[M-Run]`): DOIR's machine tier is Mizu's virtual code (`[MZ-Virtual]`), its instruction set over as many registers as a function likes, with calls, returns and thread starts left abstract until Mizu's target lays them out (`[MZ-Target]`), which is proved to keep the meaning (`[MZ-TargetRefines]`). -/
 
 abbrev MizuRegister := _root_.Mizu.Register
 abbrev MizuInstruction := _root_.Mizu.Instruction
@@ -144,7 +129,7 @@ structure LowerContext where
   labelBase : Nat := 0
 
 structure LowerState where
-  code : Array _root_.Mizu.Virtual := #[]
+  code : Array Virtual := #[]
   next : Nat
 
 abbrev Lowering := StateT LowerState Check
@@ -152,7 +137,7 @@ abbrev Lowering := StateT LowerState Check
 def lowerFail {α : Type} (rule message : String) : Lowering α := StateT.lift (fail rule message)
 def lowerCheck {α : Type} (c : Check α) : Lowering α := StateT.lift c
 
-def emitVirtual (v : _root_.Mizu.Virtual) : Lowering Unit := modify fun s => { s with code := s.code.push v }
+def emitVirtual (v : Virtual) : Lowering Unit := modify fun s => { s with code := s.code.push v }
 def emitMizu (i : MizuInstruction) : Lowering Unit := emitVirtual (.instruction i)
 def freshRegister : Lowering MizuRegister := modifyGet fun s => (s.next, { s with next := s.next + 1 })
 
@@ -185,22 +170,26 @@ def LowerContext.copy (c : LowerContext) (t : Ty) (destination source : MizuRegi
 
 /-- Make `r` a 64-bit word: a signed integer narrower than 64 bits is sign-extended, as a pointer offset or an index is (`[MEM-Ptr]`). -/
 def LowerContext.signed64 (c : LowerContext) (r : Reg) : Lowering MizuRegister := do
-  match ← c.typeOf r with
-  | .int w true =>
-    if w < 64 then
-      let t ← freshRegister
-      emitMizu { opcode := .extend, modifier := .scalar (.integer w true), d := t, a := virtual r }
-      pure t
-    else pure (virtual r)
-  | _ => pure (virtual r)
+  let .int w true ← c.typeOf r | pure (virtual r)
+  if w ≥ 64 then return virtual r
+  let t ← freshRegister
+  emitMizu { opcode := .extend, modifier := .scalar (.integer w true), d := t, a := virtual r }
+  pure t
+
+/-- A scalar's load and store modifier: its bytes, whatever its kind. -/
+def storage (s : _root_.Mizu.Scalar) : _root_.Mizu.Modifier := .scalar (.integer (8 * s.bytes) false)
+
+/-- Aggregate type `i`, its layout, and the type and bit offset of its field `k`. -/
+def LowerContext.field (c : LowerContext) (i k : Nat) : Lowering (AggDef × AggLayout × Ty × Nat) := do
+  let some definition := c.module.agg? i | lowerFail "M-Lower" s!"there is no aggregate {i}"
+  let layout ← lowerCheck (c.module.aggLayout i)
+  let (some fieldType, some offset) := (definition.fields[k]?, layout.offsets[k]?) | lowerFail "M-Lower" "no such field"
+  pure (definition, layout, fieldType, offset)
 
 /-- Store field `k` of aggregate type `i`, held in `value`, into the aggregate at `base`.
 A packed field is masked into its bits. -/
 def LowerContext.storeField (c : LowerContext) (i k : Nat) (base : MizuRegister) (value : Reg) : Lowering Unit := do
-  let some d := c.module.agg? i | lowerFail "M-Lower" s!"there is no aggregate {i}"
-  let layout ← lowerCheck (c.module.aggLayout i)
-  let some fieldType := d.fields[k]? | lowerFail "M-Lower" "no such field"
-  let some offset := layout.offsets[k]? | lowerFail "M-Lower" "no such field"
+  let (d, layout, fieldType, offset) ← c.field i k
   if d.packed then
     let bytes := layout.layout.storage / 8
     let width := (← lowerCheck (c.module.layout fieldType)).size
@@ -223,24 +212,20 @@ def LowerContext.storeField (c : LowerContext) (i k : Nat) (base : MizuRegister)
     let address ← freshRegister
     emitMizu { opcode := .addImmediate, d := address, a := base, immediate := offset / 8 }
     if isAggregate fieldType then c.copy fieldType address (virtual value)
-    else
-      let s ← c.scalar fieldType
-      emitMizu { opcode := .store, modifier := .scalar (.integer (8 * s.bytes) false), a := address, b := virtual value }
+    else emitMizu { opcode := .store, modifier := storage (← c.scalar fieldType), a := address, b := virtual value }
 
 /-- The Mizu instructions of one operation. -/
 def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (arguments : List Reg)
     (immediates : List Int) (destination : Option Reg) : Lowering Unit := do
   let d := (destination.map virtual).getD _root_.Mizu.zero
   let v := virtual
-  let integerArithmetic : Option _root_.Mizu.Opcode := match operation with
+  let binary : Option _root_.Mizu.Opcode := match operation with
     | .add => some .add | .sub => some .subtract | .mul => some .multiply | .div => some .divide
     | .rem => some .remainder | .and => some .and | .or => some .or | .xor => some .xor
     | .shl => some .shiftLeft | .shr => some .shiftRight | .rotl => some .rotateLeft
-    | .rotr => some .rotateRight | _ => none
-  let floatArithmetic : Option _root_.Mizu.Opcode := match operation with
-    | .fadd => some .floatAdd | .fsub => some .floatSubtract | .fmul => some .floatMultiply
-    | .fdiv => some .floatDivide | .feq => some .floatEqual | .fne => some .floatNotEqual
-    | .flt => some .floatLess | .fle => some .floatLessEqual | _ => none
+    | .rotr => some .rotateRight | .fadd => some .floatAdd | .fsub => some .floatSubtract
+    | .fmul => some .floatMultiply | .fdiv => some .floatDivide | .feq => some .floatEqual
+    | .fne => some .floatNotEqual | .flt => some .floatLess | .fle => some .floatLessEqual | _ => none
   let atomic : Option _root_.Mizu.Opcode := match operation with
     | .atomicLoad => some .atomicLoad | .atomicStore => some .atomicStore | .atomicAdd => some .atomicAdd
     | .atomicSubtract => some .atomicSubtract | .atomicAnd => some .atomicAnd | .atomicOr => some .atomicOr
@@ -248,8 +233,10 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
     | .atomicMinimum => some .atomicMinimum | .atomicMaximum => some .atomicMaximum
     | .atomicCompareExchange => some .atomicCompareExchange | .atomicFloatAdd => some .atomicFloatAdd
     | .atomicFloatSubtract => some .atomicFloatSubtract | _ => none
-  match operation, arguments, immediates, integerArithmetic, floatArithmetic, atomic with
-  | _, a :: rest, [o], _, _, some mizu =>
+  let alignOf (alignment : Int) : Lowering Nat := do
+    if alignment != 0 then pure alignment.toNat else pure ((← lowerCheck (c.module.layout ty)).memAlign / 8)
+  match operation, arguments, immediates, binary, atomic with
+  | _, a :: rest, [o], _, some mizu =>
     let some ordering := orderingOfImmediate o | lowerFail "M-Lower" "an atomic takes an ordering"
     let s ← c.scalar ty
     let modifier : _root_.Mizu.Modifier := .atomic s ordering
@@ -258,55 +245,52 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
     | [b] => emitMizu { opcode := mizu, modifier, d, a := v a, b := v b }
     | [b, e] => emitMizu { opcode := mizu, modifier, d, a := v a, b := v b, c := v e }
     | _ => lowerFail "M-Lower" "an atomic takes at most three operands"
-  | _, [a, b], _, some mizu, _, _ => emitMizu { opcode := mizu, modifier := .scalar (← c.scalar ty), d, a := v a, b := v b }
-  | _, [a, b], _, _, some mizu, _ => emitMizu { opcode := mizu, modifier := .scalar (← c.scalar ty), d, a := v a, b := v b }
-  | .iconst, [], [k], _, _, _ | .fconst, [], [k], _, _, _ =>
+  | _, [a, b], _, some mizu, _ => emitMizu { opcode := mizu, modifier := .scalar (← c.scalar ty), d, a := v a, b := v b }
+  | .iconst, [], [k], _, _ | .fconst, [], [k], _, _ =>
     let s ← c.scalar ty
     emitMizu { opcode := .loadImmediate, d, immediate := (BitVec.ofInt s.width k).toNat }
-  | .nullptr, [], _, _, _, _ => emitMizu { opcode := .add, modifier := wordModifier, d }
-  | .eq, [a, b], _, _, _, _ | .ne, [a, b], _, _, _, _ | .lt, [a, b], _, _, _, _ | .le, [a, b], _, _, _, _
-  | .gt, [a, b], _, _, _, _ | .ge, [a, b], _, _, _, _ =>
+  | .nullptr, [], _, _, _ => emitMizu { opcode := .add, modifier := wordModifier, d }
+  | .eq, [a, b], _, _, _ | .ne, [a, b], _, _, _ | .lt, [a, b], _, _, _ | .le, [a, b], _, _, _
+  | .gt, [a, b], _, _, _ | .ge, [a, b], _, _, _ =>
     let modifier : _root_.Mizu.Modifier := .scalar (← c.scalar ty)
     -- `[N-Compare]`: greater is less with the operands exchanged.
     let (mizu, x, y) : _root_.Mizu.Opcode × Reg × Reg := match operation with
       | .eq => (.equal, a, b) | .ne => (.notEqual, a, b) | .lt => (.less, a, b)
       | .le => (.lessEqual, a, b) | .gt => (.less, b, a) | _ => (.lessEqual, b, a)
     emitMizu { opcode := mizu, modifier, d, a := v x, b := v y }
-  | .addOverflows, [a, b], _, _, _, _ | .subOverflows, [a, b], _, _, _, _ | .mulOverflows, [a, b], _, _, _, _ =>
+  | .addOverflows, [a, b], _, _, _ | .subOverflows, [a, b], _, _, _ | .mulOverflows, [a, b], _, _, _ =>
     let mizu : _root_.Mizu.Opcode := match operation with
       | .addOverflows => .add | .subOverflows => .subtract | _ => .multiply
     emitMizu { opcode := mizu, modifier := .scalar (← c.scalar ty), d := ← freshRegister, a := v a, b := v b, c := d }
-  | .neg, [a], _, _, _, _ => emitMizu { opcode := .subtract, modifier := .scalar (← c.scalar ty), d, b := v a }
-  | .not, [a], _, _, _, _ => emitMizu { opcode := .not, modifier := .scalar (← c.scalar ty), d, a := v a }
-  | .fneg, [a], _, _, _, _ => emitMizu { opcode := .floatNegate, modifier := .scalar (← c.scalar ty), d, a := v a }
-  | .fsqrt, [a], _, _, _, _ => emitMizu { opcode := .floatSquareRoot, modifier := .scalar (← c.scalar ty), d, a := v a }
-  | .widen, [a], _, _, _, _ =>
+  | .neg, [a], _, _, _ => emitMizu { opcode := .subtract, modifier := .scalar (← c.scalar ty), d, b := v a }
+  | .not, [a], _, _, _ | .fneg, [a], _, _, _ | .fsqrt, [a], _, _, _ =>
+    let mizu : _root_.Mizu.Opcode := match operation with | .not => .not | .fneg => .floatNegate | _ => .floatSquareRoot
+    emitMizu { opcode := mizu, modifier := .scalar (← c.scalar ty), d, a := v a }
+  | .widen, [a], _, _, _ =>
     let source ← c.scalar (← c.typeOf a)
     let target ← c.scalar ty
     emitMizu { opcode := .extend, modifier := .scalar source, d, a := v a }
     if target.width < 64 then emitMizu { opcode := .add, modifier := .scalar target, d, a := d }
-  | .truncate, [a], _, _, _, _ | .bitcast, [a], _, _, _, _ | .ptrToInt, [a], _, _, _, _
-  | .intToPtr, [a], _, _, _, _ =>
+  | .truncate, [a], _, _, _ | .bitcast, [a], _, _, _ | .ptrToInt, [a], _, _, _
+  | .intToPtr, [a], _, _, _ =>
     -- [MEM-Expose] Machine code has no provenance: both conversions keep the address.
     emitMizu { opcode := .add, modifier := .scalar (.integer (← c.scalar ty).width false), d, a := v a }
-  | .fToI, [a], _, _, _, _ | .iToF, [a], _, _, _, _ | .fConvert, [a], _, _, _, _ =>
+  | .fToI, [a], _, _, _ | .iToF, [a], _, _, _ | .fConvert, [a], _, _, _ =>
     let mizu : _root_.Mizu.Opcode := match operation with
       | .fToI => .floatToInteger | .iToF => .integerToFloat | _ => .floatConvert
     emitMizu { opcode := mizu, modifier := .conversion (← c.scalar (← c.typeOf a)) (← c.scalar ty), d, a := v a }
-  | .select, [condition, a, b], _, _, _, _ =>
+  | .select, [condition, a, b], _, _, _ =>
     if isAggregate ty then lowerFail "M-Lower" "Mizu selects between scalars"
     emitMizu { opcode := .select, d, a := v a, b := v b, c := v condition }
-  | .alloca, [], [alignment], _, _, _ =>
+  | .alloca, [], [alignment], _, _ =>
     let bytes ← c.bytes ty
-    let align ← if alignment != 0 then pure alignment.toNat
-      else pure ((← lowerCheck (c.module.layout ty)).memAlign / 8)
+    let align ← alignOf alignment
     -- [MEM-Stack] No stack holds more than `threadStackBytes`.
     if bytes > threadStackBytes then emitMizu { opcode := .trap, immediate := Trap.stackOverflow.code }
     else emitMizu { opcode := .stackAllocate, modifier := .alignment align, d, immediate := bytes }
-  | .alloca, [count], [alignment], _, _, _ =>
+  | .alloca, [count], [alignment], _, _ =>
     let stride := (← lowerCheck (c.module.layout ty)).stride / 8
-    let align ← if alignment != 0 then pure alignment.toNat
-      else pure ((← lowerCheck (c.module.layout ty)).memAlign / 8)
+    let align ← alignOf alignment
     -- [MEM-Stack] `count × stride` bytes, trapping when the product overflows 64 bits or exceeds `threadStackBytes`.
     let size ← freshRegister
     let overflowed ← freshRegister
@@ -322,48 +306,48 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
     emitMizu { opcode := .trap, immediate := Trap.stackOverflow.code }
     emitVirtual (.label fits)
     emitMizu { opcode := .stackAllocate, modifier := .alignment align, d, a := size }
-  | .load, [p], _, _, _, _ | .loadVolatile, [p], _, _, _, _ =>
+  | .load, [p], _, _, _ | .loadVolatile, [p], _, _, _ =>
     if isAggregate ty then
       if operation == .loadVolatile then lowerFail "M-Lower" "a volatile load is of a scalar"
       if destination.isSome then c.copy ty d (v p)
     else
       let s ← c.scalar ty
       if operation == .loadVolatile then emitMizu { opcode := .loadVolatile, modifier := .scalar s, d, a := v p }
-      else emitMizu { opcode := .load, modifier := .scalar (.integer (8 * s.bytes) false), d, a := v p }
-  | .store, [p, x], _, _, _, _ | .storeVolatile, [p, x], _, _, _, _ =>
+      else emitMizu { opcode := .load, modifier := storage s, d, a := v p }
+  | .store, [p, x], _, _, _ | .storeVolatile, [p, x], _, _, _ =>
     if isAggregate ty then
       if operation == .storeVolatile then lowerFail "M-Lower" "a volatile store is of a scalar"
       c.copy ty (v p) (v x)
     else
       let s ← c.scalar ty
       if operation == .storeVolatile then emitMizu { opcode := .storeVolatile, modifier := .scalar s, a := v p, b := v x }
-      else emitMizu { opcode := .store, modifier := .scalar (.integer (8 * s.bytes) false), a := v p, b := v x }
-  | .ptrAdd, [p, o], _, _, _, _ =>
+      else emitMizu { opcode := .store, modifier := storage s, a := v p, b := v x }
+  | .ptrAdd, [p, o], _, _, _ =>
     emitMizu { opcode := .add, modifier := wordModifier, d, a := v p, b := ← c.signed64 o }
-  | .ptrDiff, [p, q], _, _, _, _ => emitMizu { opcode := .subtract, modifier := wordModifier, d, a := v p, b := v q }
-  | .fieldPtr, [p], [k], _, _, _ =>
+  | .ptrDiff, [p, q], _, _, _ => emitMizu { opcode := .subtract, modifier := wordModifier, d, a := v p, b := v q }
+  | .fieldPtr, [p], [k], _, _ =>
     let .agg i := ty | lowerFail "M-Lower" "field_ptr names an aggregate"
     let layout ← lowerCheck (c.module.aggLayout i)
     let some offset := layout.offsets[k.toNat]? | lowerFail "M-Lower" "no such field"
     emitMizu { opcode := .addImmediate, d, a := v p, immediate := offset / 8 }
-  | .elemPtr, [p, x], _, _, _, _ =>
+  | .elemPtr, [p, x], _, _, _ =>
     let stride := (← lowerCheck (c.module.layout ty)).stride / 8
     let index ← c.signed64 x
     let scaled ← freshRegister
     emitMizu { opcode := .loadImmediate, d := scaled, immediate := stride }
     emitMizu { opcode := .multiply, modifier := wordModifier, d := scaled, a := index, b := scaled }
     emitMizu { opcode := .add, modifier := wordModifier, d, a := v p, b := scaled }
-  | .globalAddr, [], [g], _, _, _ =>
+  | .globalAddr, [], [g], _, _ =>
     let some a := c.globalAddresses[g.toNat]? | lowerFail "M-Lower" s!"there is no global {g}"
     emitMizu { opcode := .loadImmediate, d, immediate := a }
-  | .funcAddr, [], [f], _, _, _ =>
+  | .funcAddr, [], [f], _, _ =>
     let some a := c.functionAddresses[f.toNat]? | lowerFail "M-Lower" s!"there is no function {f}"
     emitMizu { opcode := .loadImmediate, d, immediate := a }
-  | .fence, [], [o], _, _, _ =>
+  | .fence, [], [o], _, _ =>
     let some ordering := orderingOfImmediate o | lowerFail "M-Lower" "a fence takes an ordering"
     emitMizu { opcode := .fence, modifier := .ordering ordering }
-  | .trap, _, _, _, _, _ => emitMizu { opcode := .trap, immediate := Trap.unreachable.code }
-  | .aggMake, fields, _, _, _, _ =>
+  | .trap, _, _, _, _ => emitMizu { opcode := .trap, immediate := Trap.unreachable.code }
+  | .aggMake, fields, _, _, _ =>
     let .agg i := ty | lowerFail "M-Lower" "agg_make makes an aggregate"
     if destination.isNone then return
     let some definition := c.module.agg? i | lowerFail "M-Lower" s!"there is no aggregate {i}"
@@ -371,12 +355,9 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
       let bytes := (← lowerCheck (c.module.aggLayout i)).layout.storage / 8
       emitMizu { opcode := .store, modifier := .scalar (.integer (8 * bytes) false), a := d }
     for (field, k) in fields.zipIdx do c.storeField i k d field
-  | .aggGet, [a], [k], _, _, _ =>
+  | .aggGet, [a], [k], _, _ =>
     let .agg i ← c.typeOf a | lowerFail "M-Lower" "agg_get reads an aggregate"
-    let some definition := c.module.agg? i | lowerFail "M-Lower" s!"there is no aggregate {i}"
-    let layout ← lowerCheck (c.module.aggLayout i)
-    let some fieldType := definition.fields[k.toNat]? | lowerFail "M-Lower" "no such field"
-    let some offset := layout.offsets[k.toNat]? | lowerFail "M-Lower" "no such field"
+    let (definition, layout, fieldType, offset) ← c.field i k.toNat
     if destination.isNone then return
     if definition.packed then
       let width := (← lowerCheck (c.module.layout fieldType)).size
@@ -391,18 +372,20 @@ def LowerContext.operation (c : LowerContext) (operation : Opcode) (ty : Ty) (ar
       emitMizu { opcode := .addImmediate, d := address, a := v a, immediate := offset / 8 }
       if isAggregate fieldType then c.copy fieldType d address
       else
-        let s ← c.scalar fieldType
-        emitMizu { opcode := .load, modifier := .scalar (.integer (8 * s.bytes) false), d, a := address }
-  | .aggSet, [a, x], [k], _, _, _ =>
+        emitMizu { opcode := .load, modifier := storage (← c.scalar fieldType), d, a := address }
+  | .aggSet, [a, x], [k], _, _ =>
     let .agg i := ty | lowerFail "M-Lower" "agg_set makes an aggregate"
     if destination.isNone then return
     c.copy ty d (v a)
     c.storeField i k.toNat d x
-  | operation, _, _, _, _, _ => lowerFail "M-Lower" s!"Mizu has no code for {repr operation} with these operands"
+  | operation, _, _, _, _ => lowerFail "M-Lower" s!"Mizu has no code for {repr operation} with these operands"
 
-/-- The names of the thread functions, which are Mizu instructions rather than host calls (`[OS-Thread]`, `[MZ-Thread]`). -/
-def threadFunctions : List String :=
-  ["std.os.threads.start", "std.os.threads.join", "std.os.threads.wait", "std.os.threads.wake"]
+/-- A tail call's arguments: the caller's result address, if it has one, then the arguments, none of them an aggregate. -/
+def LowerContext.tailArguments (c : LowerContext) (arguments : List Reg) : Lowering (List MizuRegister) := do
+  for r in arguments do
+    if isAggregate (← c.typeOf r) then
+      lowerFail "B-Tail" "Mizu passes an aggregate argument by its address in the caller's storage, which a tail call frees"
+  pure ((if c.resultAddress != _root_.Mizu.zero then [c.resultAddress] else []) ++ arguments.map virtual)
 
 /-- **[M-Lower] From the machine tier to Mizu's virtual code.**
 
@@ -428,16 +411,8 @@ def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
     if isAggregate ty then
       emitVirtual (.callIndirect (virtual target) ((destination.map virtual).getD c.discard :: arguments.map virtual) none)
     else emitVirtual (.callIndirect (virtual target) (arguments.map virtual) (destination.map virtual))
-  | .tailCall f arguments => do
-    for r in arguments do
-      if isAggregate (← c.typeOf r) then
-        lowerFail "B-Tail" "Mizu passes an aggregate argument by its address in the caller's storage, which a tail call frees"
-    emitVirtual (.tailCall f ((if c.resultAddress != _root_.Mizu.zero then [c.resultAddress] else []) ++ arguments.map virtual))
-  | .tailCallIndirect _ target arguments => do
-    for r in arguments do
-      if isAggregate (← c.typeOf r) then
-        lowerFail "B-Tail" "Mizu passes an aggregate argument by its address in the caller's storage, which a tail call frees"
-    emitVirtual (.tailCallIndirect (virtual target) ((if c.resultAddress != _root_.Mizu.zero then [c.resultAddress] else []) ++ arguments.map virtual))
+  | .tailCall f arguments => do emitVirtual (.tailCall f (← c.tailArguments arguments))
+  | .tailCallIndirect _ target arguments => do emitVirtual (.tailCallIndirect (virtual target) (← c.tailArguments arguments))
   | .ret r => do
     match r with
     | some r =>
@@ -457,7 +432,7 @@ def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
 
 /-- The virtual code of one machine function. -/
 def lowerFunction (m : Module) (functionAddresses globalAddresses : Array Nat) (signature : Function)
-    (machineFunction : MFunction) : Check _root_.Mizu.VirtualFunction := do
+    (machineFunction : MFunction) : Check VirtualFunction := do
   let types : _root_.Std.HashMap Reg Ty := machineFunction.regTys.foldl (fun h (r, t) => h.insert r t) {}
   let top := machineFunction.regTys.foldl (fun n (r, _) => max n (virtual r + 1)) 1
   let resultAddress := if isAggregate signature.result then top else _root_.Mizu.zero
@@ -534,30 +509,30 @@ def HeapFunctions.of? (functions : HeapFunctions) (name : String) (parameters : 
 
 /-- An instruction on words. -/
 private def onWords (opcode : _root_.Mizu.Opcode) (d a b : MizuRegister) (c : MizuRegister := _root_.Mizu.zero) :
-    _root_.Mizu.Virtual :=
+    Virtual :=
   .instruction { opcode, modifier := wordModifier, d, a, b, c }
 
-private def constant (d : MizuRegister) (value : Int) : _root_.Mizu.Virtual :=
+private def constant (d : MizuRegister) (value : Int) : Virtual :=
   .instruction { opcode := .loadImmediate, d, immediate := value }
 
-private def loadAt (s : _root_.Mizu.Scalar) (d address : MizuRegister) (offset : Int := 0) : _root_.Mizu.Virtual :=
+private def loadAt (s : _root_.Mizu.Scalar) (d address : MizuRegister) (offset : Int := 0) : Virtual :=
   .instruction { opcode := .load, modifier := .scalar s, d, a := address, immediate := offset }
 
-private def storeAt (s : _root_.Mizu.Scalar) (address value : MizuRegister) (offset : Int := 0) : _root_.Mizu.Virtual :=
+private def storeAt (s : _root_.Mizu.Scalar) (address value : MizuRegister) (offset : Int := 0) : Virtual :=
   .instruction { opcode := .store, modifier := .scalar s, a := address, b := value, immediate := offset }
 
-private def jumpTo (label : Nat) : _root_.Mizu.Virtual := .instruction { opcode := .jump, immediate := label }
+private def jumpTo (label : Nat) : Virtual := .instruction { opcode := .jump, immediate := label }
 
-private def jumpWhen (condition : MizuRegister) (label : Nat) : _root_.Mizu.Virtual :=
+private def jumpWhen (condition : MizuRegister) (label : Nat) : Virtual :=
   .instruction { opcode := .jumpIf, a := condition, immediate := label }
 
-private def jumpUnless (condition : MizuRegister) (label : Nat) : _root_.Mizu.Virtual :=
+private def jumpUnless (condition : MizuRegister) (label : Nat) : Virtual :=
   .instruction { opcode := .jumpIfNot, a := condition, immediate := label }
 
 private def byte : _root_.Mizu.Scalar := .integer 8 false
 
 /-- `std.os.heap.allocate(bits, alignment)`, its state at `state`. -/
-def heapAllocateFunction (state : Nat) (functions : HeapFunctions) : _root_.Mizu.VirtualFunction :=
+def heapAllocateFunction (state : Nat) (functions : HeapFunctions) : VirtualFunction :=
   let (bits, alignmentBits, stateAt, one, three, seven, eight, capacity, refusedWord) := (1, 2, 3, 4, 5, 6, 7, 8, 9)
   let (bytes, leftoverBits, inUse, room, tooMany, alignment, alignmentZero, regionEnd, started) := (10, 11, 12, 13, 14, 15, 16, 17, 18)
   let (regionStart, refused, next, address, overflowed, size, empty, newNext, fits, needed, grown, live) :=
@@ -608,7 +583,7 @@ def heapAllocateFunction (state : Nat) (functions : HeapFunctions) : _root_.Mizu
       .ret (some _root_.Mizu.zero)] }
 
 /-- `std.os.heap.free(block)`, its state at `state`. -/
-def heapFreeFunction (state : Nat) : _root_.Mizu.VirtualFunction :=
+def heapFreeFunction (state : Nat) : VirtualFunction :=
   let (block, isNull, stateAt, one, size, inUse, live, someLive, regionStart) := (1, 2, 3, 4, 5, 6, 7, 8, 9)
   let done := 0
   { parameters := [block],
@@ -627,7 +602,7 @@ def heapFreeFunction (state : Nat) : _root_.Mizu.VirtualFunction :=
       .ret none] }
 
 /-- `std.os.heap.reallocate(block, bits, alignment)`. -/
-def heapReallocateFunction (functions : HeapFunctions) : _root_.Mizu.VirtualFunction :=
+def heapReallocateFunction (functions : HeapFunctions) : VirtualFunction :=
   let (block, bits, alignmentBits, isNull, oldBytes, fresh, refused, newBytes, smaller, count) :=
     (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
   let (copied, one, eight, afterWord, wordFits, source, destination, value, more) := (11, 12, 13, 14, 15, 16, 17, 18, 19)
@@ -675,7 +650,7 @@ The heap keeps its state in five words past the module's statics, where the grap
 - Its accesses to its state are plain accesses of the thread that calls it, so a recording (`[MZ-Record]`) of two threads using the heap shows them racing on its state, a race the reference heap does not have.
 
 A prototype of the heap with other arguments stays the host's, as the reference semantics leaves it. -/
-def heapLibrary (state : Nat) (functions : HeapFunctions) : List _root_.Mizu.VirtualEntry :=
+def heapLibrary (state : Nat) (functions : HeapFunctions) : List VirtualEntry :=
   [.prototype { name := "mizu.memory.grow", parameters := 1, returns := true },
    .definition (heapAllocateFunction state functions),
    .definition (heapFreeFunction state),
@@ -688,12 +663,12 @@ def heapState (m : Module) : Check Nat := do
   | .error o => fail "M-Lower" s!"the statics do not lay out: {o.render}"
 
 /-- The Mizu virtual program of a machine program (`[M-Lower]`), with the heap linked in when the module declares one of its functions (`[M-Heap]`). -/
-def lower (p : MProgram) : Check _root_.Mizu.VirtualProgram := do
+def lower (p : MProgram) : Check VirtualProgram := do
   let m := p.module
   let (functionAddresses, globalAddresses, image) ← layoutStatics m
   let state ← heapState m
   let heap := HeapFunctions.after p.code.size
-  let mut functions : Array _root_.Mizu.VirtualEntry := #[]
+  let mut functions : Array VirtualEntry := #[]
   let mut usesHeap := false
   for (machineFunction?, f) in p.code.toList.zipIdx do
     let some signature := m.function? f | fail "M-Lower" s!"there is no function {f}"
@@ -785,20 +760,20 @@ def outcomeOf (m : Module) (function : Function) (resultAddress : Nat)
   | .stopped .outOfSteps => (.outOfFuel, events)
   | .stopped .deadlocked => (.deadlocked, events)
 
-/-- **[M-Run] Running machine code**: the Mizu virtual code of `[M-Lower]`, run by `[MZ-VirtualStep]` under the schedule, its results and events read back as graph values. -/
-def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 8000000)
-    (host : Host := defaultHost)
-    (schedule : Schedule := roundRobin) : Outcome × Array Event :=
+/-- **[M-Run] Running machine code**: the slot code `[MZ-Target]` makes of `[M-Lower]`'s virtual code, run by Mizu (`[MZ-Run]`) under the schedule, its arguments in `a0`, `a1`, …, and its results and events read back as graph values. -/
+def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 60000000)
+    (host : Host := defaultHost) (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let m := p.module
   match lower p, m.function? f with
   | .error d, _ => (.stuck s!"{d}", #[])
   | _, none => (.stuck s!"no function {f}", #[])
   | .ok program, some function =>
-    match entrySetup m function arguments with
-    | none => (.stuck "[M-Run] the arguments do not fit the entry's parameters", #[])
-    | some (resultAddress, stackPointer, words) =>
+    match _root_.Mizu.compile program, entrySetup m function arguments with
+    | .error message, _ => (.stuck s!"[MZ-Target] {message}", #[])
+    | _, none => (.stuck "[M-Run] the arguments do not fit the entry's parameters", #[])
+    | .ok slots, some (resultAddress, stackPointer, words) =>
       outcomeOf m function resultAddress
-        (program.run f words stackPointer fuel (mizuHost m host) schedule)
+        (_root_.Mizu.runCompiled slots program f words stackPointer fuel (mizuHost m host) schedule)
 
 /-! ## What machine code must satisfy -/
 
@@ -856,7 +831,7 @@ def checkOrder (machineFunction : MFunction) : Check Unit := do
     if let some defined := inSets[programCounter]! then
       for r in (machineFunction.code[programCounter]!).uses do
         unless defined.contains r do
-          fail "WF-Order" s!"instruction {programCounter} ({(machineFunction.code[programCounter]!).render}) reads r{r}, which some path reaches without writing"
+          fail "WF-Order" s!"instruction {programCounter} reads r{r}, which some path reaches without writing"
 
 def checkFunction (machineFunction : MFunction) : Check Unit := do
   checkTerm machineFunction
@@ -1291,191 +1266,45 @@ def checkSource (source : String) : Check MProgram := do
   | .ok p => ofLowered (← Lower.lowerProgramFull p)
   | .error s => .error (Lower.tagged s)
 
-def runSource (source : String) (entry : String) (arguments : List Value) : Except Diag (Outcome × Array Event) := do
-  let p ← checkSource source
-  match p.module.functions.findIdx? (·.name == entry) with
-  | some f => pure (runMachine p f arguments)
-  | none => pure (.stuck s!"no function `{entry}`", #[])
+/-! ## The end goal
 
-/-! ## Lockstep with the graph semantics
+`roadmap.md` §4.1 states what certified DOIR will prove: for any `.ir.doir` program, every binary `bin/doir --certified` emits refines the Lean specification's meaning of that program.
+This section states it as a Lean proposition with no proof yet, so a design choice that would make it false or unprovable is an error now rather than a surprise in the certification phase. -/
 
-**[M-Refine] The machine engine refines the graph.**
-For every accepted worked program, running its `[M-Select]` machine code gives an outcome and events that refine running the graph (`[Refine]`), under each schedule the program lists. -/
+/-- **[Goal-Meaning] What a program means.**
+The specification's run of function `f` of the program `source` on `arguments` with `fuel` steps and `host`: on the graph semantics, or on Mizu when the program has machine-tier code (`[M-Run]`).
+`none` when the program is rejected; it has no meaning. -/
+def meaning (source : String) (f : FuncId) (arguments : List Value) (fuel : Nat) (host : Host) :
+    Option (Outcome × List Event) :=
+  match (Parse.parseProgram source).mapError Lower.tagged >>= fun p => do
+      let lowered ← Lower.lowerProgramFull p
+      pure (lowered, ← ofLowered lowered) with
+  | .error _ => none
+  | .ok (lowered, machineProgram) =>
+    let (outcome, events) :=
+      if lowered.machine.isEmpty then Doir.run lowered.module f arguments fuel host
+      else runMachine machineProgram f arguments fuel host
+    some (outcome, events.toList)
 
-def lockstepCase (c : Programs.Case) : Option String :=
-  match c.verdict, c.rejectRule with
-  | .ok m, none =>
-    match m.functions.findIdx? (·.name == c.entry) with
-    | none => none
-    | some f =>
-      match ofLowered { module := m, table := {}, machine := [] } with
-      | .error d => some s!"{c.tag}.{c.name}: no machine code: {d}"
-      | .ok p =>
-        -- Under each schedule the case lists, the same schedule on both (`[H-Det]`).
-        c.schedules.findSome? fun schedule =>
-          let specification := Doir.run m f c.arguments (host := c.host) (schedule := schedule)
-          let impl := runMachine p f c.arguments (host := c.host) (schedule := schedule)
-          -- `[Refine]` accepts running out of fuel against a run that overflowed, so a case stating an overflow checks the engine overflows too (`[H-Stack]`).
-          if c.outcome == some (.trapped .stackOverflow) && impl.1 != .trapped .stackOverflow then
-            some s!"{c.tag}.{c.name}: machine {impl.1.render}, expected a stack overflow"
-          else if refines (impl.1, impl.2.toList) (specification.1, specification.2.toList) then none
-          else some s!"{c.tag}.{c.name}: machine {impl.1.render}, graph {specification.1.render}"
-  | _, _ => none
+/-- A compilation target: the binaries it runs and the model that runs them.
+For the native backend the model is the trusted base of §4.1 (the Sail x86-64 model, the loader and the hardware); for Mizu it is `runMachine`. -/
+structure Target where
+  Binary : Type
+  run : Binary → FuncId → List Value → (fuel : Nat) → Host → Outcome × List Event
 
-#guard (Programs.all.filterMap lockstepCase) == []
+/-- **[Goal-Certified] The end goal.**
+`compile` is certified for `target` when every binary it emits refines the meaning of its program (`[Refine]`): for every function, arguments and host, and every amount of fuel the specification is given, some amount of fuel makes the binary's run refine the specification's.
+A program the specification rejects has no meaning, so `compile` may do anything with it. -/
+def Certified (target : Target) (compile : String → Option target.Binary) : Prop :=
+  ∀ (source : String) (binary : target.Binary), compile source = some binary →
+    ∀ (f : FuncId) (arguments : List Value) (host : Host) (fuel : Nat) specification,
+      meaning source f arguments fuel host = some specification →
+      ∃ fuel', refines (target.run binary f arguments fuel' host) specification = true
 
-/-! ## Machine-tier programs -/
-
-structure Case where
-  name : String
-  source : String
-  entry : String := "main"
-  arguments : List Value := []
-  rejectRule : Option String := none
-  outcome : Option Outcome := none
-
-def Case.passes (c : Case) : Bool :=
-  match runSource c.source c.entry c.arguments, c.rejectRule with
-  | .error d, some r => d.rule == r
-  | .error _, none => false
-  | .ok _, some _ => false
-  | .ok (o, _), none => match c.outcome with
-    | some want => refines (o, []) (want, [])
-    | none => true
-
-/-- A loop in machine-tier code: the sum of `0 … limit-1`.
-`accumulator` and `counter` each share their register with what an iteration writes, so the jump back carries them. -/
-def sumSource : String := "
-sum_below : (limit: std.u64) -> std.u64 = {
-    accumulator : std.u64 = 0
-    counter : std.u64 = 0
-    one : std.u64 = 1
-    top : compiler.assembler.label = compiler.assembler.place_label()
-    done : std.u1 = std.integer.is_equal(counter, limit)
-    _ : void = compiler.assembler.jump_to_if(done, finish)
-    next_accumulator : std.u64 = std.integer.add(accumulator, counter)
-    next_counter : std.u64 = std.integer.add(counter, one)
-    _ : std.u64 = compiler.assembler.share_register(accumulator, next_accumulator)
-    _ : std.u64 = compiler.assembler.share_register(counter, next_counter)
-    _ : void = compiler.assembler.jump_to(top)
-    finish : compiler.assembler.label = compiler.assembler.place_label()
-    _ : _ = compiler.return(accumulator)
-}
-"
-
-def sumLoop : Case :=
-  { name := "loop_through_shared_registers", source := sumSource, entry := "sum_below",
-    arguments := [Programs.u 64 5], outcome := some (.returned (some (Programs.u 64 10))) }
-
-/-- Structured code calls machine-tier code like any function. -/
-def callerSource : String := sumSource ++ "
-main : () -> std.u64 = {
-    ten_constant : std.u64 = 10
-    ten : std.u64 = compiler.stages.comptime_to_runtime(ten_constant)
-    result : std.u64 = sum_below(ten)
-    _ : _ = compiler.return(result)
-}
-"
-
-def calledFromGraph : Case :=
-  { name := "graph_calls_machine_code", source := callerSource,
-    outcome := some (.returned (some (Programs.u 64 45))) }
-
-def unorderedSource : String := "
-choose : (condition: std.u1) -> std.u32 = {
-    _ : void = compiler.assembler.jump_to_if(condition, skip)
-    value : std.u32 = 7
-    skip : compiler.assembler.label = compiler.assembler.place_label()
-    _ : _ = compiler.return(value)
-}
-"
-
-def readBeforeWrite : Case :=
-  { name := "register_read_on_a_path_that_skips_its_write", source := unorderedSource,
-    entry := "choose", rejectRule := some "WF-Order" }
-
-def fallOff : Case :=
-  { name := "code_that_runs_off_its_end", entry := "spin", rejectRule := some "M-Term",
-    source := "
-spin : (condition: std.u1) -> std.u32 = {
-    top : compiler.assembler.label = compiler.assembler.place_label()
-    _ : void = compiler.assembler.jump_to_if(condition, top)
-}
-" }
-
-def shareTypes : Case :=
-  { name := "share_registers_of_different_types", entry := "share", rejectRule := some "REG-Share",
-    source := "
-share : (wide: std.u32, narrow: std.u8) -> std.u32 = {
-    _ : std.u32 = compiler.assembler.share_register(wide, narrow)
-    _ : _ = compiler.return(wide)
-}
-" }
-
-def labelInStructured : Case :=
-  { name := "label_inside_a_block", entry := "labelled", rejectRule := some "T-Tier",
-    source := "
-labelled : (condition: std.u1) -> std.u32 = {
-    body : block = {
-        inner_label : compiler.assembler.label = compiler.assembler.place_label()
-        _ : _ = compiler.block_result(nothing)
-    }
-    _ : void = compiler.run_block(body)
-    one_constant : std.u32 = 1
-    one : std.u32 = compiler.stages.comptime_to_runtime(one_constant)
-    _ : _ = compiler.return(one)
-}
-" }
-
-/-- A run-time-sized stack buffer in machine-tier code (`[MEM-Stack]`), filled by a loop with `0 … count-1` and summed back through an address turned into a pointer (`[MEM-Expose]`). -/
-def bufferSource : String := "
-buffer_sum : (count: std.u64) -> std.u64 = {
-    buffer : std.pointer = std.stack.allocate(std.u64, count)
-    address : std.u64 = std.reinterpret_bits(buffer)
-    accumulator : std.u64 = 0
-    counter : std.u64 = 0
-    one : std.u64 = 1
-    eight : std.u64 = 8
-    top : compiler.assembler.label = compiler.assembler.place_label()
-    done : std.u1 = std.integer.is_equal(counter, count)
-    _ : void = compiler.assembler.jump_to_if(done, finish)
-    offset : std.u64 = std.integer.multiply(counter, eight)
-    element_address : std.u64 = std.integer.add(address, offset)
-    element : std.pointer = std.reinterpret_bits(element_address)
-    _ : void = std.pointers.store(element, counter)
-    stored : std.u64 = std.pointers.load(element)
-    next_accumulator : std.u64 = std.integer.add(accumulator, stored)
-    next_counter : std.u64 = std.integer.add(counter, one)
-    _ : std.u64 = compiler.assembler.share_register(accumulator, next_accumulator)
-    _ : std.u64 = compiler.assembler.share_register(counter, next_counter)
-    _ : void = compiler.assembler.jump_to(top)
-    finish : compiler.assembler.label = compiler.assembler.place_label()
-    _ : _ = compiler.return(accumulator)
-}
-"
-
-def bufferLoop : Case :=
-  { name := "runtime_sized_stack_buffer", source := bufferSource, entry := "buffer_sum",
-    arguments := [Programs.u 64 5], outcome := some (.returned (some (Programs.u 64 10))) }
-
-def bufferCountType : Case :=
-  { name := "stack_count_is_a_u64", entry := "buffer", rejectRule := some "WF-Type",
-    source := "
-buffer : (count: std.u32) -> std.u64 = {
-    start : compiler.assembler.label = compiler.assembler.place_label()
-    cells : std.pointer = std.stack.allocate(std.u64, count)
-    zero : std.u64 = 0
-    _ : _ = compiler.return(zero)
-}
-" }
-
-def all : List Case :=
-  [sumLoop, calledFromGraph, readBeforeWrite, fallOff, shareTypes, labelInStructured, bufferLoop, bufferCountType]
-
--- A function, not a constant, and kept out of closed-term extraction: a compiled program computes its constants when it starts, and these run every example.
-set_option compiler.extract_closed false in
-def failures (_ : Unit) : List String := (all.filter (!·.passes)).map (·.name)
-
-#guard failures () == []
+/-- **[Goal-Mizu]** The end goal for Mizu, whose binaries are machine programs run by `[M-Run]`, compiled by reading, lowering and `[M-Select]`.
+The Mizu lockstep of `doir-reference --self-test` checks one instance of it per worked program. -/
+def mizuCertified : Prop :=
+  Certified { Binary := MProgram, run := fun p f arguments fuel host => let r := runMachine p f arguments fuel host; (r.1, r.2.toList) }
+    fun source => ((Parse.parseProgram source).mapError Lower.tagged >>= Lower.lowerProgramFull >>= ofLowered).toOption
 
 end Doir.Machine

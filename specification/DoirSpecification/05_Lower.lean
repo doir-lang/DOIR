@@ -26,7 +26,7 @@ open _root_.Mizu
 open Doir Doir.Syntax
 
 /-- How a call is made: an ordinary call, or a tail call that ends its function (`[B-Tail]`).
-DOIR IR writes a tail call as a call, `compiler.calls.tail(f, x)`, as it writes the other call requests, `compiler.calls.inline(f, x)` and `compiler.calls.flatten(f, x)` (`[C-Inline]`); surface `.doir` keeps `tail f(x)` as sugar for it (`[S-Desugar]`). -/
+DOIR IR writes a tail call as a call, `compiler.calls.tail(f, x)`, as it writes the other call requests, `compiler.calls.inline(f, x)` and `compiler.calls.flatten(f, x)` (`[C-Inline]`). -/
 inductive CallModifier where
   | none | tail
   deriving DecidableEq, Repr, Inhabited
@@ -525,7 +525,12 @@ def emitValue (operation : Opcode) (ty : Ty) (arguments : List VarId) (immediate
   | some v => pure v
   | none => lfail "WF-Result" s!"`{operation.mnemonic}` yields no value"
 
-def u1const (b : Nat) : L VarId := emitValue .iconst .u1 [] [b] .u1
+def constant (t : Ty) (n : Int) : L VarId := emitValue .iconst t [] [n] t
+def u1const (b : Nat) : L VarId := constant .u1 b
+
+/-- Whether `p` is null (`eq`) or not (`ne`). -/
+def nullTest (operation : Opcode) (p : VarId) : L VarId := do
+  emitValue operation .ptr [p, ← emitValue .nullptr .ptr [] [] .ptr] [] .u1
 
 /-- Finish a region: its results are `values` and the current state. -/
 def finish (values : List VarId) : L (List VarId) := return values ++ [(← get).state]
@@ -669,8 +674,7 @@ partial def materialize (v : CVal) (ty : STy) : L VarId := do
   | .global g o, _ =>
     let p ← emitValue .globalAddr .ptr [] [g] .ptr
     if o == 0 then pure p else
-      let n ← emitValue .iconst .u64 [] [o] .u64
-      emitValue .ptrAdd .ptr [p, n] [] .ptr
+      emitValue .ptrAdd .ptr [p, ← emitValue .iconst .u64 [] [o] .u64] [] .ptr
   | .agg fs, t =>
     let types ← match t with
       | .array e n => pure (List.replicate n e)
@@ -692,6 +696,11 @@ def bindIn (view : Nat) (environment : Env) (n : Name) (b : Binding) : L Env := 
   return { name := n, view, id := ← freshId, b } :: environment
 
 def Context.bind (c : Context) (environment : Env) (n : Name) (b : Binding) : L Env := bindIn c.frame.view environment n b
+
+/-- Bind a name no identifier can spell, giving its id. -/
+def hide (environment : Env) (n : Name) (b : Binding) : L (Env × Nat) := do
+  let environment ← bindIn 0 environment n b
+  pure (environment, environment.head!.id)
 
 def bindingType : Binding → Option STy
   | .value _ t | .comptime _ t => some t
@@ -1681,12 +1690,11 @@ partial def translateLoop (c : Context) (environment : Env) (d : Decl) (cond bod
     let arrTy ← erase t
     let buf ← emitValue .alloca arrTy [] [0] .ptr
     let cnt ← emitValue .alloca .u64 [] [0] .ptr
-    let z ← emitValue .iconst .u64 [] [0] .u64
-    discard <| emitNode .store .u64 [cnt, z] [0]
-    environment ← bindIn 0 environment " buffer" (.value buf (.pointer t))
-    let bufId := environment.head!.id
-    environment ← bindIn 0 environment " count" (.value cnt (.pointer .u64))
-    collect := some (et, n, bufId, environment.head!.id)
+    discard <| emitNode .store .u64 [cnt, ← constant .u64 0] [0]
+    let (e1, bufId) ← hide environment " buffer" (.value buf (.pointer t))
+    let (e2, cntId) ← hide e1 " count" (.value cnt (.pointer .u64))
+    environment := e2
+    collect := some (et, n, bufId, cntId)
   | other, none => lfail "B-Loop" s!"a loop yields void or an array, not {other}; std.collect_while and std.collect_for yield a fat pointer"
   let esc := (escapes c environment cb cf ++ escapes c environment bb bf ++
     (step.map fun (sb, sf) => escapes c environment sb sf).getD []).eraseDups.filter (k.exit? · |>.isSome)
@@ -1694,15 +1702,15 @@ partial def translateLoop (c : Context) (environment : Env) (d : Decl) (cond bod
   let mut flagId := 0
   let mut slots : List (Nat × Nat) := []
   if !esc.isEmpty then
-    let z ← emitValue .iconst .u32 [] [0] .u32
-    environment ← bindIn 0 environment " exit" (.value z .u32)
-    flagId := environment.head!.id
+    let (e1, flag) ← hide environment " exit" (.value (← constant .u32 0) .u32)
+    environment := e1
+    flagId := flag
     for id in esc do
       if let some ex := k.exit? id then
         if ex.result != .void then
-          let zv ← zeroOf c (← erase ex.result)
-          environment ← bindIn 0 environment " exit value" (.value zv ex.result)
-          slots := (id, environment.head!.id) :: slots
+          let (e1, slot) ← hide environment " exit value" (.value (← zeroOf c (← erase ex.result)) ex.result)
+          environment := e1
+          slots := (id, slot) :: slots
   let loopLen := environment.length
   let exitsIn := loopExits c k esc loopLen flagId slots
   let inner (rt : List Ty) (fall : Env → Option Binding → L (List VarId)) : Cont :=
@@ -1727,7 +1735,7 @@ partial def translateLoop (c : Context) (environment : Env) (d : Decl) (cond bod
         | some (et, n, bufId, cntId) =>
           let some yv := v | lfail "B-Loop" "the body of a loop that builds an array yields its next element"
           checkBinding c yv et "the element the body yields"
-          storeElement c e3 et n bufId cntId (← runtimeOperand c yv "the element the body yields")
+          storeElement e3 et n bufId cntId (← runtimeOperand c yv "the element the body yields")
         | none =>
           if v.isSome then lfail "B-Loop" "the body of a loop whose destination is void yields nothing"
       match step with
@@ -1749,9 +1757,7 @@ partial def translateLoop (c : Context) (environment : Env) (d : Decl) (cond bod
     | none => runCond eB
     | some h =>
       -- [B-Collect] A refused allocation ends the loop before the condition runs again.
-      let now ← emitValue .load .ptr [← varOf eB h.cell] [0] .ptr
-      let null ← emitValue .nullptr .ptr [] [] .ptr
-      let live ← emitValue .ne .ptr [now, null] [] .u1
+      let live ← nullTest .ne (← emitValue .load .ptr [← varOf eB h.cell] [0] .ptr)
       let stop : Env → L (List VarId) := fun eg => do
         let ended ← u1const 0
         finish (ended :: Env.vars eg)
@@ -1772,9 +1778,7 @@ partial def translateLoop (c : Context) (environment : Env) (d : Decl) (cond bod
     | some (_, n, bufId, cntId) =>
       let buf ← varOf e bufId
       let cnt ← varOf e cntId
-      let got ← emitValue .load .u64 [cnt] [0] .u64
-      let want ← emitValue .iconst .u64 [] [n] .u64
-      let ok ← emitValue .eq .u64 [got, want] [] .u1
+      let ok ← emitValue .eq .u64 [← emitValue .load .u64 [cnt] [0] .u64, ← constant .u64 n] [] .u1
       discard <| emitGamma e ok [1] [fun _ => finish [], fun _ => do
         discard <| emitNode .trap .void []
         finish []] []
@@ -1815,149 +1819,91 @@ partial def startCollect (c : Context) (environment : Env) (d : Decl) (fname : S
   let t ← yieldType c environment d fname
   let .pointer et := t
     | lfail "B-Collect" s!"`{fname}` yields a fat pointer: write its destination as compiler.types.pointer(T)"
-  let ety ← erase et
   let (stride, align, header) ← collectLayout c et
   let cell ← emitValue .alloca .ptr [] [0] .ptr
   let cap ← emitValue .alloca .u64 [] [0] .ptr
   let cnt ← emitValue .alloca .u64 [] [0] .ptr
-  let null ← emitValue .nullptr .ptr [] [] .ptr
-  let bits ← emitValue .iconst .u64 [] [header * 8 + 4 * stride] .u64
-  let layout ← emitValue .iconst .u64 [] [align] .u64
-  let base ← heapReallocate null bits layout
+  let base ← heapReallocate (← emitValue .nullptr .ptr [] [] .ptr) (← constant .u64 (header * 8 + 4 * stride)) (← constant .u64 align)
   discard <| emitNode .store .ptr [cell, base] [0]
-  let four ← emitValue .iconst .u64 [] [4] .u64
-  discard <| emitNode .store .u64 [cap, four] [0]
-  let none_yet ← emitValue .iconst .u64 [] [0] .u64
-  discard <| emitNode .store .u64 [cnt, none_yet] [0]
-  let environment ← bindIn 0 environment " buffer" (.value cell (.pointer (.pointer et)))
-  let cellId := environment.head!.id
-  let environment ← bindIn 0 environment " capacity" (.value cap (.pointer .u64))
-  let capId := environment.head!.id
-  let environment ← bindIn 0 environment " count" (.value cnt (.pointer .u64))
-  pure (environment, { et, ety, strideBits := stride, alignBits := align, headerBytes := header,
-                       cell := cellId, cap := capId, cnt := environment.head!.id })
+  discard <| emitNode .store .u64 [cap, ← constant .u64 4] [0]
+  discard <| emitNode .store .u64 [cnt, ← constant .u64 0] [0]
+  let (environment, cellId) ← hide environment " buffer" (.value cell (.pointer (.pointer et)))
+  let (environment, capId) ← hide environment " capacity" (.value cap (.pointer .u64))
+  let (environment, cntId) ← hide environment " count" (.value cnt (.pointer .u64))
+  pure (environment, { et, ety := ← erase et, strideBits := stride, alignBits := align, headerBytes := header,
+                       cell := cellId, cap := capId, cnt := cntId })
 
 /-- The deferred release of `[B-Collect]`: free the buffer unless the finished flag is set. -/
 partial def releaseCollect (h : HeapCollect) (e : Env) (next : Env → L (List VarId)) : L (List VarId) := do
-  let cell ← varOf e h.cell
-  let tagged ← emitValue .load .ptr [cell] [0] .ptr
+  let tagged ← emitValue .load .ptr [← varOf e h.cell] [0] .ptr
   let bits ← emitValue .ptrToInt .u64 [tagged] [] .u64
-  let one ← emitValue .iconst .u64 [] [1] .u64
-  let flag ← emitValue .and .u64 [bits, one] [] .u64
-  let clear ← emitValue .iconst .u64 [] [0] .u64
-  let unfinished ← emitValue .eq .u64 [flag, clear] [] .u1
-  let e1 ← bindIn 0 e " buffer pointer" (.value tagged (.pointer h.et))
-  let pId := e1.head!.id
-  discard <| emitGamma e1 unfinished [1]
-    [fun eb => do heapFree (← varOf eb pId); finish [], fun _ => finish []] []
+  let flag ← emitValue .and .u64 [bits, ← constant .u64 1] [] .u64
+  let unfinished ← emitValue .eq .u64 [flag, ← constant .u64 0] [] .u1
+  let (e1, pId) ← hide e " buffer pointer" (.value tagged (.pointer h.et))
+  discard <| emitGamma e1 unfinished [1] [fun eb => do heapFree (← varOf eb pId); finish [], fun _ => finish []] []
   next e
+
+/-- Store `x` at index `i` of the elements starting `headerBytes` past `base`, and make the count at `countCell` `i + 1`. -/
+partial def putElement (ety : Ty) (headerBytes : Nat) (base i x countCell : VarId) : L (List VarId) := do
+  let elements ← if headerBytes == 0 then pure base else emitValue .ptrAdd .ptr [base, ← constant .i64 headerBytes] [] .ptr
+  discard <| emitNode .store ety [← emitValue .elemPtr ety [elements, i] [] .ptr, x] [0]
+  discard <| emitNode .store .u64 [countCell, ← emitValue .add .u64 [i, ← constant .u64 1] [] .u64] [0]
+  finish []
 
 /-- Append an element to a `[B-Collect]` buffer, growing it when full. -/
 partial def storeHeapElement (e : Env) (h : HeapCollect) (x : VarId) : L Unit := do
-  let cell ← varOf e h.cell
-  let capCell ← varOf e h.cap
-  let cntCell ← varOf e h.cnt
-  let base ← emitValue .load .ptr [cell] [0] .ptr
-  let cap ← emitValue .load .u64 [capCell] [0] .u64
-  let n ← emitValue .load .u64 [cntCell] [0] .u64
+  let base ← emitValue .load .ptr [← varOf e h.cell] [0] .ptr
+  let cap ← emitValue .load .u64 [← varOf e h.cap] [0] .u64
+  let n ← emitValue .load .u64 [← varOf e h.cnt] [0] .u64
   let full ← emitValue .eq .u64 [n, cap] [] .u1
-  let e1 ← bindIn 0 e " base" (.value base (.pointer h.et))
-  let baseId := e1.head!.id
-  let e1 ← bindIn 0 e1 " old capacity" (.value cap STy.u64)
-  let capId := e1.head!.id
+  let (e1, baseId) ← hide e " base" (.value base (.pointer h.et))
+  let (e1, capId) ← hide e1 " old capacity" (.value cap STy.u64)
   let grow : Env → L (List VarId) := fun eb => do
-    let b ← varOf eb baseId
-    let oldCap ← varOf eb capId
-    let two ← emitValue .iconst .u64 [] [2] .u64
-    let newCap ← emitValue .mul .u64 [oldCap, two] [] .u64
-    let stride ← emitValue .iconst .u64 [] [h.strideBits] .u64
-    let body ← emitValue .mul .u64 [newCap, stride] [] .u64
-    let head ← emitValue .iconst .u64 [] [h.headerBytes * 8] .u64
-    let bits ← emitValue .add .u64 [body, head] [] .u64
-    let layout ← emitValue .iconst .u64 [] [h.alignBits] .u64
-    let nb ← heapReallocate b bits layout
+    let newCap ← emitValue .mul .u64 [← varOf eb capId, ← constant .u64 2] [] .u64
+    let body ← emitValue .mul .u64 [newCap, ← constant .u64 h.strideBits] [] .u64
+    let bits ← emitValue .add .u64 [body, ← constant .u64 (h.headerBytes * 8)] [] .u64
+    let nb ← heapReallocate (← varOf eb baseId) bits (← constant .u64 h.alignBits)
     discard <| emitNode .store .ptr [← varOf eb h.cell, nb] [0]
     discard <| emitNode .store .u64 [← varOf eb h.cap, newCap] [0]
-    let null ← emitValue .nullptr .ptr [] [] .ptr
-    let refused ← emitValue .eq .ptr [nb, null] [] .u1
-    discard <| emitGamma eb refused [1]
+    discard <| emitGamma eb (← nullTest .eq nb) [1]
       [fun er => do heapFree (← varOf er baseId); finish [], fun _ => finish []] []
     finish []
   discard <| emitGamma e1 full [1] [grow, fun _ => finish []] []
-  let now ← emitValue .load .ptr [cell] [0] .ptr
-  let null ← emitValue .nullptr .ptr [] [] .ptr
-  let live ← emitValue .ne .ptr [now, null] [] .u1
-  let e2 ← bindIn 0 e " base" (.value now (.pointer h.et))
-  let nowId := e2.head!.id
-  let e2 ← bindIn 0 e2 " index" (.value n STy.u64)
-  let idxId := e2.head!.id
-  let e2 ← bindIn 0 e2 " element" (.value x h.et)
-  let elemId := e2.head!.id
+  let now ← emitValue .load .ptr [← varOf e h.cell] [0] .ptr
+  let live ← nullTest .ne now
+  let (e2, nowId) ← hide e " base" (.value now (.pointer h.et))
+  let (e2, indexId) ← hide e2 " index" (.value n STy.u64)
+  let (e2, elementId) ← hide e2 " element" (.value x h.et)
   let put : Env → L (List VarId) := fun eb => do
-    let b ← varOf eb nowId
-    let i ← varOf eb idxId
-    let head ← emitValue .iconst .i64 [] [h.headerBytes] .i64
-    let elems ← emitValue .ptrAdd .ptr [b, head] [] .ptr
-    let p ← emitValue .elemPtr h.ety [elems, i] [] .ptr
-    discard <| emitNode .store h.ety [p, ← varOf eb elemId] [0]
-    let one ← emitValue .iconst .u64 [] [1] .u64
-    let i' ← emitValue .add .u64 [i, one] [] .u64
-    discard <| emitNode .store .u64 [← varOf eb h.cnt, i'] [0]
-    finish []
+    putElement h.ety h.headerBytes (← varOf eb nowId) (← varOf eb indexId) (← varOf eb elementId) (← varOf eb h.cnt)
   discard <| emitGamma e2 live [1] [put, fun _ => finish []] []
 
 /-- End a `[B-Collect]` loop: null if the heap refused, else write the count, set the finished flag, and give the pointer to element 0. -/
 partial def finishHeap (e : Env) (h : HeapCollect) : L VarId := do
   let base ← emitValue .load .ptr [← varOf e h.cell] [0] .ptr
-  let null ← emitValue .nullptr .ptr [] [] .ptr
-  let refused ← emitValue .eq .ptr [base, null] [] .u1
-  let e1 ← bindIn 0 e " base" (.value base (.pointer h.et))
-  let baseId := e1.head!.id
+  let refused ← nullTest .eq base
+  let (e1, baseId) ← hide e " base" (.value base (.pointer h.et))
   let done : Env → L (List VarId) := fun eb => do
     let b ← varOf eb baseId
-    let head ← emitValue .iconst .i64 [] [h.headerBytes] .i64
-    let elems ← emitValue .ptrAdd .ptr [b, head] [] .ptr
-    let back ← emitValue .iconst .i64 [] [-8] .i64
-    let countAt ← emitValue .ptrAdd .ptr [elems, back] [] .ptr
-    let n ← emitValue .load .u64 [← varOf eb h.cnt] [0] .u64
-    discard <| emitNode .store .u64 [countAt, n] [0]
-    let one ← emitValue .iconst .i64 [] [1] .i64
-    let tagged ← emitValue .ptrAdd .ptr [b, one] [] .ptr
-    discard <| emitNode .store .ptr [← varOf eb h.cell, tagged] [0]
-    finish [elems]
-  let none_ : Env → L (List VarId) := fun _ => do finish [← emitValue .nullptr .ptr [] [] .ptr]
-  let outputs ← emitGamma e1 refused [1] [none_, done] [.ptr]
+    let elements ← emitValue .ptrAdd .ptr [b, ← constant .i64 h.headerBytes] [] .ptr
+    let countAt ← emitValue .ptrAdd .ptr [elements, ← constant .i64 (-8)] [] .ptr
+    discard <| emitNode .store .u64 [countAt, ← emitValue .load .u64 [← varOf eb h.cnt] [0] .u64] [0]
+    discard <| emitNode .store .ptr [← varOf eb h.cell, ← emitValue .ptrAdd .ptr [b, ← constant .i64 1] [] .ptr] [0]
+    finish [elements]
+  let outputs ← emitGamma e1 refused [1] [fun _ => do finish [← emitValue .nullptr .ptr [] [] .ptr], done] [.ptr]
   let some r := outputs.head? | lfail "B-Collect" "the γ yields the pointer"
   pure r
 
 /-- Store a loop's next element, trapping if there are already `n` (`[B-Loop]`). -/
-partial def storeElement (c : Context) (environment : Env) (et : STy) (n bufId cntId : Nat) (x : VarId) : L Unit := do
-  let _ := c
-  let cnt ← varOf environment cntId
-  let index ← emitValue .load .u64 [cnt] [0] .u64
-  let lim ← emitValue .iconst .u64 [] [n] .u64
-  let ok ← emitValue .lt .u64 [index, lim] [] .u1
-  let e1 ← bindIn 0 environment " index" (.value index .u64)
-  let idxId := e1.head!.id
-  let e2 ← bindIn 0 e1 " element" (.value x et)
-  let elemId := e2.head!.id
+partial def storeElement (environment : Env) (et : STy) (n bufId cntId : Nat) (x : VarId) : L Unit := do
+  let index ← emitValue .load .u64 [← varOf environment cntId] [0] .u64
+  let ok ← emitValue .lt .u64 [index, ← constant .u64 n] [] .u1
+  let (e1, indexId) ← hide environment " index" (.value index .u64)
+  let (e2, elementId) ← hide e1 " element" (.value x et)
   let ety ← erase et
   let put : Env → L (List VarId) := fun e => do
-    let b ← varOf e bufId
-    let cn ← varOf e cntId
-    let i ← varOf e idxId
-    let v ← varOf e elemId
-    let p ← emitValue .elemPtr ety [b, i] [] .ptr
-    discard <| emitNode .store ety [p, v] [0]
-    let one ← emitValue .iconst .u64 [] [1] .u64
-    let i' ← emitValue .add .u64 [i, one] [] .u64
-    discard <| emitNode .store .u64 [cn, i'] [0]
-    finish []
-  let full : Env → L (List VarId) := fun _ => do
-    discard <| emitNode .trap .void []
-    finish []
-  discard <| emitGamma e2 ok [1] [put, full] []
-
+    putElement ety 0 (← varOf e bufId) (← varOf e indexId) (← varOf e elementId) (← varOf e cntId)
+  discard <| emitGamma e2 ok [1] [put, fun _ => do discard <| emitNode .trap .void []; finish []] []
 
 -- ### `std`
 
@@ -2065,18 +2011,13 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | "std.fat_pointers.size" =>
     let p ← arg 0
     let some (.pointer _) := bindingType p | lfail "WF-Type" "std.fat_pointers.size takes a fat pointer"
-    let pv ← runtimeOperand c p "the fat pointer"
-    let back ← emitValue .iconst .i64 [] [-8] .i64
-    let at8 ← emitValue .ptrAdd .ptr [pv, back] [] .ptr
+    let at8 ← emitValue .ptrAdd .ptr [← runtimeOperand c p "the fat pointer", ← constant .i64 (-8)] [] .ptr
     continueWith (some (.value (← emitValue .load .u64 [at8] [0] .u64) STy.u64))
   | "std.fat_pointers.free" =>
     let p ← arg 0
     let some (.pointer et) := bindingType p | lfail "WF-Type" "std.fat_pointers.free takes a fat pointer"
     let (_, _, header) ← collectLayout c et
-    let pv ← runtimeOperand c p "the fat pointer"
-    let back ← emitValue .iconst .i64 [] [-(header : Int)] .i64
-    let base ← emitValue .ptrAdd .ptr [pv, back] [] .ptr
-    heapFree base
+    heapFree (← emitValue .ptrAdd .ptr [← runtimeOperand c p "the fat pointer", ← constant .i64 (-(header : Int))] [] .ptr)
     continueWith none
   | "compiler.run_block" =>
     let [bp] := arguments | lfail "B-Result" "compiler.run_block takes one block"
@@ -2101,12 +2042,8 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
     k.fall environment (← resolveValue c environment vp)
   | "compiler.unreachable" =>
     discard <| emitNode .trap .void []
-    let zs ← k.resultTys.mapM fun t => match t with
-      | .float f => emitValue .fconst (.float f) [] [0] (.float f)
-      | .ptr => emitValue .nullptr .ptr [] [] .ptr
-      | .agg _ => lfail "WF-Term" "compiler.unreachable where an aggregate is yielded"
-      | t => emitValue .iconst t [] [0] t
-    finish zs
+    finish (← k.resultTys.mapM fun t =>
+      if t matches .agg _ then lfail "WF-Term" "compiler.unreachable where an aggregate is yielded" else zeroOf c t)
   -- Type formers and modifiers.
   | "compiler.types.pointer" => continueWith (some (.type (.pointer (← typeArg 0))))
   | "compiler.types.function_pointer" =>

@@ -1,0 +1,16 @@
+// A stack cell ends with the call that allocated it, so loading through a pointer to it afterwards is undefined.
+// outcome: undefined behaviour: access through a dangling pointer (its frame has returned)
+
+u32_pointer : type = compiler.types.pointer(std.u32)
+leak : (value: std.u32) -> u32_pointer = {
+    cell : u32_pointer = std.stack.allocate(std.u32)
+    _ : void = std.pointers.store(cell, value)
+    _ : _ = compiler.return(cell)
+}
+main : () -> std.u32 = {
+    five_constant : std.u32 = 5
+    five : std.u32 = compiler.stages.comptime_to_runtime(five_constant)
+    cell : u32_pointer = leak(five)
+    value : std.u32 = std.pointers.load(cell)
+    _ : _ = compiler.return(value)
+}

@@ -1,0 +1,23 @@
+// Two joins of one thread: the second is undefined.
+// schedules: every
+// outcome: undefined behaviour: joining twice
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+worker : (cell: u64_pointer) -> std.u64 = {
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : _ = compiler.return(one)
+}
+worker_type : type = (cell: u64_pointer) -> std.u64
+worker_pointer : type = compiler.types.function_pointer(worker_type)
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    address : worker_pointer = std.functions.address(worker)
+    entry : worker_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, cell)
+    first : std.u64 = std.os.threads.join(thread)
+    second : std.u64 = std.os.threads.join(thread)
+    _ : _ = compiler.return(second)
+}

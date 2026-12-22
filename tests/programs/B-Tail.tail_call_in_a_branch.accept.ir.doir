@@ -1,0 +1,21 @@
+// entry: count
+// argument: u64:100000
+// argument: u64:0
+// outcome: returned 100000:u64
+
+count : (remaining: std.u64, accumulator: std.u64) -> std.u64 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    done : std.u1 = std.integer.is_equal(remaining, zero)
+    finished : block = {
+        _ : _ = compiler.return(accumulator)
+    }
+    again : block = {
+        one_constant : std.u64 = 1
+        one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+        one_less : std.u64 = std.integer.subtract(remaining, one)
+        increased : std.u64 = std.integer.add(accumulator, one)
+        result : std.u64 = compiler.calls.tail(count, one_less, increased)
+    }
+    _ : void = std.if(done, finished, again)
+}

@@ -1,0 +1,8 @@
+// rejected: WF-Type
+
+u32_pointer : type = compiler.types.pointer(std.u32)
+main : (count: std.u32) -> std.u1 = {
+    buffer : u32_pointer = std.stack.allocate(std.u32, count)
+    result : std.u1 = std.pointers.is_null(buffer)
+    _ : _ = compiler.return(result)
+}

@@ -1,0 +1,14 @@
+// Pointers into different blocks subtract as addresses: pure nodes are never undefined.
+// Where the blocks are is each engine's own, so the program asks only that they differ.
+// outcome: returned 1:u1
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+main : () -> std.u1 = {
+    first : u64_pointer = std.stack.allocate(std.u64)
+    second : u64_pointer = std.stack.allocate(std.u64)
+    distance : std.i64 = std.pointers.difference(second, first)
+    zero_constant : std.i64 = 0
+    zero : std.i64 = compiler.stages.comptime_to_runtime(zero_constant)
+    result : std.u1 = std.integer.is_not_equal(distance, zero)
+    _ : _ = compiler.return(result)
+}

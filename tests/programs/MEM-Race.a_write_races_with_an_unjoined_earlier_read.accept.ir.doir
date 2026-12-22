@@ -1,0 +1,28 @@
+// Two workers read the cell; the main thread joins only the second before writing it.
+// The first worker's read does not happen before the write, so they race, even when the second worker read the cell after the first.
+// schedules: every
+// outcome: undefined behaviour: a data race
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+reader : (cell: u64_pointer) -> std.u64 = {
+    value : std.u64 = std.pointers.load(cell)
+    _ : _ = compiler.return(value)
+}
+reader_type : type = (cell: u64_pointer) -> std.u64
+reader_pointer : type = compiler.types.function_pointer(reader_type)
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(cell, zero)
+    address : reader_pointer = std.functions.address(reader)
+    entry : reader_pointer = compiler.stages.comptime_to_runtime(address)
+    first : std.u64 = std.os.threads.start(entry, cell)
+    second : std.u64 = std.os.threads.start(entry, cell)
+    _ : std.u64 = std.os.threads.join(second)
+    _ : void = std.pointers.store(cell, zero)
+    result : std.u64 = std.os.threads.join(first)
+    _ : _ = compiler.return(result)
+}

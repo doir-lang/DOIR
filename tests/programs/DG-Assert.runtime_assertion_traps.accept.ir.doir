@@ -1,0 +1,11 @@
+// argument: u8:12
+// outcome: trapped unreachable
+
+main : (value: std.u8) -> std.u8 = {
+    limit_constant : std.u8 = 10
+    limit : std.u8 = compiler.stages.comptime_to_runtime(limit_constant)
+    ok : std.u1 = std.integer.is_less(value, limit)
+    message : std.byte_pointer = "x is small"
+    _ : void = compiler.diagnostics.assert(ok, message)
+    _ : _ = compiler.return(value)
+}

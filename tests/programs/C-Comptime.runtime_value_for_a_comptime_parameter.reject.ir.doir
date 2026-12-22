@@ -1,0 +1,9 @@
+// rejected: C-Comptime
+
+scale : (value: std.u32, factor: comptime std.u32) -> std.u32 = {
+    _ : _ = compiler.return(value)
+}
+main : (value: std.u32) -> std.u32 = {
+    result : std.u32 = scale(value, value)
+    _ : _ = compiler.return(result)
+}

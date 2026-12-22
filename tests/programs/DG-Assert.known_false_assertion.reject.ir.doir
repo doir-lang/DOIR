@@ -1,0 +1,4 @@
+// rejected: DG-Assert
+
+message : std.byte_pointer = "never"
+_ : void = compiler.diagnostics.assert(std.false, message)

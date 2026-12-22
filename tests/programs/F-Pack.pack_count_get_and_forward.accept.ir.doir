@@ -1,0 +1,25 @@
+// argument: u32:1
+// argument: u32:40
+// outcome: returned 43:u64
+
+count : (values: pack) -> std.u64 = {
+    how_many : std.u64 = compiler.packs.count(values)
+    result : std.u64 = compiler.stages.comptime_to_runtime(how_many)
+    _ : _ = compiler.return(result)
+}
+second : (values: pack) -> std.u32 = {
+    one_constant : std.u64 = 1
+    value : std.u32 = compiler.packs.get(values, one_constant)
+    _ : _ = compiler.return(value)
+}
+forward : (values: pack) -> std.u32 = {
+    result : std.u32 = second(values)
+    _ : _ = compiler.return(result)
+}
+main : (left: std.u32, right: std.u32) -> std.u64 = {
+    how_many : std.u64 = count(left, right, left)
+    value : std.u32 = forward(left, right)
+    widened : std.u64 = std.numbers.widen(value)
+    result : std.u64 = std.integer.add(how_many, widened)
+    _ : _ = compiler.return(result)
+}

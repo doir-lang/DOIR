@@ -1,0 +1,15 @@
+// A pointer, turned into its address and back, reads what it pointed to.
+// outcome: returned 42:u32
+
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+main : () -> std.u32 = {
+    cell : u32_pointer = std.stack.allocate(std.u32)
+    value_constant : std.u32 = 42
+    value : std.u32 = compiler.stages.comptime_to_runtime(value_constant)
+    _ : void = std.pointers.store(cell, value)
+    address : std.u64 = std.reinterpret_bits(cell)
+    back : u32_pointer = std.reinterpret_bits(address)
+    result : std.u32 = std.pointers.load(back)
+    _ : _ = compiler.return(result)
+}

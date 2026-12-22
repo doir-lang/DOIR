@@ -1,0 +1,9 @@
+// rejected: C-Specialize
+
+id : (T: deduced type, value: T) -> T = {
+    _ : _ = compiler.return(value)
+}
+main : () -> void = {
+    address : _ = std.functions.address(id)
+    _ : _ = compiler.return(nothing)
+}

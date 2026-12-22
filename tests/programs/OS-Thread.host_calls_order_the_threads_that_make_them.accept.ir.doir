@@ -1,0 +1,39 @@
+// Host calls synchronize (`[OS-Thread]`): under the schedule that runs the first ready thread, the main thread stores to the cell after starting the worker and calls the host before the worker does, so the worker's read happens after the store.
+// Under a schedule that runs the worker first, the same accesses race, so the program as a whole is undefined; this case checks only the host's edge.
+// schedules: first
+// event: extern doir.trace(1:u64)
+// event: extern doir.trace(2:u64)
+// outcome: returned 42:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+doir : namespace = {
+    trace : (value: std.u64) -> void
+}
+worker : (cell: u64_pointer) -> std.u64 = {
+    two_constant : std.u64 = 2
+    two : std.u64 = compiler.stages.comptime_to_runtime(two_constant)
+    _ : void = doir.trace(two)
+    value : std.u64 = std.pointers.load(cell)
+    _ : _ = compiler.return(value)
+}
+worker_type : type = (cell: u64_pointer) -> std.u64
+worker_pointer : type = compiler.types.function_pointer(worker_type)
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(cell, zero)
+    address : worker_pointer = std.functions.address(worker)
+    entry : worker_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, cell)
+    value_constant : std.u64 = 42
+    value : std.u64 = compiler.stages.comptime_to_runtime(value_constant)
+    _ : void = std.pointers.store(cell, value)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : void = doir.trace(one)
+    result : std.u64 = std.os.threads.join(thread)
+    _ : _ = compiler.return(result)
+}

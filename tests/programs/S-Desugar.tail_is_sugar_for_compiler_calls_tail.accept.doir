@@ -1,0 +1,9 @@
+// `tail f(x)` is sugar for `compiler.calls.tail(f, x)` (`[B-Tail]`).
+// emits: count_down tail_call
+// outcome: returned 2000:u64
+
+count_down := (remaining: std.u64, accumulator: std.u64) -> std.u64 = {
+    std.if(std.integer.is_equal(remaining, (0 : std.u64)), { compiler.return(accumulator) })
+    tail count_down(remaining `std.integer.subtract` (1 : std.u64), accumulator `std.integer.add` (2 : std.u64))
+}
+main := () -> std.u64 => count_down((1000 : std.u64), (0 : std.u64))

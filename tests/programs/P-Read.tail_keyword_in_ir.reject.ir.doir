@@ -1,0 +1,5 @@
+// rejected: P-Read
+
+count : (remaining: std.u64) -> std.u64 = {
+    result : std.u64 = tail count(remaining)
+}

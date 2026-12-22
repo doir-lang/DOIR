@@ -1,0 +1,13 @@
+// A default is a constant, so on a runtime parameter it could reach an emitted call only as a comptime operand; on a `comptime` parameter it selects the instance (`[F-Default]`, `[C-Comptime]`).
+// argument: u32:7
+// outcome: returned 21:u32
+
+scale : (value: std.u32, factor: comptime std.u32 = 3) -> std.u32 = {
+    runtime_factor : std.u32 = compiler.stages.comptime_to_runtime(factor)
+    result : std.u32 = std.integer.multiply(value, runtime_factor)
+    _ : _ = compiler.return(result)
+}
+main : (value: std.u32) -> std.u32 = {
+    result : std.u32 = scale(value)
+    _ : _ = compiler.return(result)
+}

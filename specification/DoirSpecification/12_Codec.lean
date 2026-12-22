@@ -186,7 +186,7 @@ def readString : Decoder String := do
 
 def readTy : Decoder Ty := do
   match (← readByte) with
-  | 0 => do let w ← readUleb; let s ← readFlag; pure (.int w s)
+  | 0 => do pure (.int (← readUleb) (← readFlag))
   | 1 => do
     match (← readByte) with
     | 0 => pure (.float .f32)
@@ -204,53 +204,30 @@ def readOpcode : Decoder Opcode := do
   | some operation => pure operation
   | none => throw s!"[BIN-Layout] unknown opcode {n}"
 
-def readBinding : Decoder (VarId × Ty) := do
-  let v ← readUleb; let t ← readTy; pure (v, t)
+def readBinding : Decoder (VarId × Ty) := do pure ((← readUleb), (← readTy))
 
 mutual
 /-- Read a region nested at most `fuel` deep (see `fileFuel`). -/
 def readRegionWith : Nat → Decoder Region
   | 0 => endOfFile
-  | fuel + 1 => do
-    let arguments ← readList readBinding
-    let nodes ← readList (readNodeWith fuel)
-    let results ← readList readUleb
-    pure (.mk arguments nodes results)
+  | fuel + 1 => do pure (.mk (← readList readBinding) (← readList (readNodeWith fuel)) (← readList readUleb))
 
 def readNodeWith : Nat → Decoder Node
   | 0 => endOfFile
   | fuel + 1 => do
     match (← readByte) with
-    | 0 => do
-      let operation ← readOpcode
-      let ty ← readTy
-      let arguments ← readList readUleb
-      let immediates ← readList readSleb
-      let outputs ← readList readUleb
-      pure (.simple operation ty arguments immediates outputs)
-    | 1 => do
-      let predicate ← readUleb
-      let cases ← readList readSleb
-      let inputs ← readList readUleb
-      let branches ← readList (readRegionWith fuel)
-      let outputs ← readList readBinding
-      pure (.gamma predicate cases inputs branches outputs)
-    | 2 => do
-      let inputs ← readList readUleb
-      let body ← readRegionWith fuel
-      let outputs ← readList readBinding
-      pure (.theta inputs body outputs)
+    | 0 => pure (.simple (← readOpcode) (← readTy) (← readList readUleb) (← readList readSleb) (← readList readUleb))
+    | 1 => pure (.gamma (← readUleb) (← readList readSleb) (← readList readUleb) (← readList (readRegionWith fuel))
+        (← readList readBinding))
+    | 2 => pure (.theta (← readList readUleb) (← readRegionWith fuel) (← readList readBinding))
     | k => throw s!"[BIN-Layout] unknown node kind {k}"
 end
 
 def readRegion : Decoder Region := do readRegionWith (← fileFuel)
 
 def readFunction : Decoder Function := do
-  let name ← readString
-  let params ← readList readTy
-  let result ← readTy
-  let body ← (do if (← readFlag) then pure (some (← readRegion)) else pure none)
-  pure { name, params, result, body }
+  pure { name := ← readString, params := ← readList readTy, result := ← readTy,
+         body := ← (do if (← readFlag) then pure (some (← readRegion)) else pure none) }
 
 def readAgg : Decoder AggDef := do
   let name ← readString
@@ -262,11 +239,7 @@ def readAgg : Decoder AggDef := do
          alignBits := if align == 0 then none else some (align - 1) }
 
 def readGlobal : Decoder Global := do
-  let name ← readString
-  let ty ← readTy
-  let readOnly ← readFlag
-  let init ← readList readByte
-  pure { name, ty, init, readOnly }
+  pure { name := ← readString, ty := ← readTy, readOnly := ← readFlag, init := ← readList readByte }
 
 /-- Read exactly the bytes `expected`. -/
 def readMagic : List UInt8 → Decoder Unit
@@ -294,14 +267,11 @@ def decodeModule (bytes : ByteArray) : Except String Module :=
     match checkVersion v with
     | .ok () => pure ()
     | .error message => throw message
-    let types ← readList readAgg
-    let globals ← readList readGlobal
-    let functions ← readList readFunction
-    pure { types, globals, functions }) bytes
+    pure { types := ← readList readAgg, globals := ← readList readGlobal, functions := ← readList readFunction }) bytes
 
 /-- Whether decoding an encoded module gives the module back.
 
-`[BIN-RoundTrip]` proves it for every module (`decodeModule_encodeModule`, in `Proofs/Codec`); the checks below and `doir-reference --self-test` run it on representative values and every example module, and the compiler's codec is tested against `decodeModule` on its own output. -/
+`[BIN-RoundTrip]`: the checks below and `doir-reference --self-test` run it on representative values and every example module, and the compiler's codec is tested against `decodeModule` on its own output. -/
 def roundTrips (m : Module) : Bool :=
   match decodeModule (encodeModule m) with
   | .ok m' => m' == m

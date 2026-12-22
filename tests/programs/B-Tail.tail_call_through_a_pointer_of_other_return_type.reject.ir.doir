@@ -1,0 +1,14 @@
+// rejected: B-Tail
+
+wide : type = () -> std.u64
+wide_pointer : type = compiler.types.function_pointer(wide)
+seven : wide = {
+    value_constant : std.u64 = 7
+    value : std.u64 = compiler.stages.comptime_to_runtime(value_constant)
+    _ : _ = compiler.return(value)
+}
+main : () -> std.u32 = {
+    address : wide_pointer = std.functions.address(seven)
+    target : wide_pointer = compiler.stages.comptime_to_runtime(address)
+    result : std.u64 = compiler.calls.tail(target)
+}

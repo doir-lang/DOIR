@@ -1,0 +1,21 @@
+// The address of `hidden` is computed from `shown`'s, which is exposed, and their difference, which exposes nothing.
+// The pointer made of it has no provenance, so loading through it is undefined, though the address is right.
+// outcome: undefined behaviour: access through a pointer with no provenance
+
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+main : () -> std.u32 = {
+    hidden : u32_pointer = std.stack.allocate(std.u32)
+    shown : u32_pointer = std.stack.allocate(std.u32)
+    value_constant : std.u32 = 7
+    value : std.u32 = compiler.stages.comptime_to_runtime(value_constant)
+    _ : void = std.pointers.store(hidden, value)
+    _ : void = std.pointers.store(shown, value)
+    shown_address : std.u64 = std.reinterpret_bits(shown)
+    distance : std.i64 = std.pointers.difference(shown, hidden)
+    gap : std.u64 = std.reinterpret_bits(distance)
+    hidden_address : std.u64 = std.integer.subtract(shown_address, gap)
+    forged : u32_pointer = std.reinterpret_bits(hidden_address)
+    result : std.u32 = std.pointers.load(forged)
+    _ : _ = compiler.return(result)
+}

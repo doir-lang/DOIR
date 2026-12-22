@@ -1,0 +1,9 @@
+// Signed division rounds toward zero: -7 / 2 is -3.
+// argument: u32:4294967289
+// argument: u32:2
+// outcome: returned 4294967293:u32 (-3:i32)
+
+main : (dividend: std.i32, divisor: std.i32) -> std.i32 = {
+    quotient : std.i32 = std.integer.divide(dividend, divisor)
+    _ : _ = compiler.return(quotient)
+}

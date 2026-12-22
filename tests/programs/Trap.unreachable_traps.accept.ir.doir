@@ -1,0 +1,5 @@
+// outcome: trapped unreachable
+
+main : () -> void = {
+    _ : void = compiler.unreachable()
+}

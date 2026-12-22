@@ -1,0 +1,14 @@
+// The only thread waits, and nothing can wake it.
+// outcome: deadlocked
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+main : () -> std.u32 = {
+    word : u32_pointer = std.stack.allocate(std.u32)
+    zero_constant : std.u32 = 0
+    zero : std.u32 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(word, zero)
+    result : std.u32 = std.os.threads.wait(word, zero)
+    _ : _ = compiler.return(result)
+}

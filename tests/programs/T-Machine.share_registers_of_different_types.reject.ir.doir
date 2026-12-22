@@ -1,0 +1,7 @@
+// entry: share
+// rejected: REG-Share
+
+share : (wide: std.u32, narrow: std.u8) -> std.u32 = {
+    _ : std.u32 = compiler.assembler.share_register(wide, narrow)
+    _ : _ = compiler.return(wide)
+}

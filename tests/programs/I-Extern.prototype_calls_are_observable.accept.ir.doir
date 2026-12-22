@@ -1,0 +1,16 @@
+// event: extern doir.trace(1:u64)
+// event: extern doir.trace(2:u64)
+// outcome: returned
+
+doir : namespace = {
+    trace : (value: std.u64) -> void
+}
+main : () -> void = {
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : void = doir.trace(one)
+    two_constant : std.u64 = 2
+    two : std.u64 = compiler.stages.comptime_to_runtime(two_constant)
+    _ : void = doir.trace(two)
+    _ : _ = compiler.return(nothing)
+}

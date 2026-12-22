@@ -1,0 +1,7 @@
+// rejected: C-Call
+
+doir : namespace = {
+    trace : (value: std.u64) -> void
+}
+one : std.u64 = 1
+_ : void = doir.trace(one)

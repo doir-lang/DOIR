@@ -1,0 +1,15 @@
+// Only the branch a known condition selects is translated at all (`[C-Splice]`).
+// outcome: returned 7:u8
+
+main : () -> std.u8 = {
+    chosen : block = {
+        seven_constant : std.u8 = 7
+        seven : std.u8 = compiler.stages.comptime_to_runtime(seven_constant)
+        _ : _ = compiler.block_result(seven)
+    }
+    never : block = {
+        _ : _ = compiler.block_result(nothing_is_bound_here)
+    }
+    result : std.u8 = std.if(std.true, chosen, never)
+    _ : _ = compiler.return(result)
+}

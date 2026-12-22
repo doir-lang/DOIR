@@ -1,0 +1,8 @@
+// argument: u32:2147483648
+// argument: u32:4294967295
+// outcome: returned 2147483648:u32 (-2147483648:i32)
+
+main : (dividend: std.i32, divisor: std.i32) -> std.i32 = {
+    quotient : std.i32 = std.integer.divide(dividend, divisor)
+    _ : _ = compiler.return(quotient)
+}

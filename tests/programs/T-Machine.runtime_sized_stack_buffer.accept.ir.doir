@@ -1,0 +1,28 @@
+// A run-time-sized stack buffer in machine-tier code (`[MEM-Stack]`), filled by a loop with `0 … count-1` and summed back through an address turned into a pointer (`[MEM-Expose]`).
+// entry: buffer_sum
+// argument: u64:5
+// outcome: returned 10:u64
+
+buffer_sum : (count: std.u64) -> std.u64 = {
+    buffer : std.pointer = std.stack.allocate(std.u64, count)
+    address : std.u64 = std.reinterpret_bits(buffer)
+    accumulator : std.u64 = 0
+    counter : std.u64 = 0
+    one : std.u64 = 1
+    eight : std.u64 = 8
+    top : compiler.assembler.label = compiler.assembler.place_label()
+    done : std.u1 = std.integer.is_equal(counter, count)
+    _ : void = compiler.assembler.jump_to_if(done, finish)
+    offset : std.u64 = std.integer.multiply(counter, eight)
+    element_address : std.u64 = std.integer.add(address, offset)
+    element : std.pointer = std.reinterpret_bits(element_address)
+    _ : void = std.pointers.store(element, counter)
+    stored : std.u64 = std.pointers.load(element)
+    next_accumulator : std.u64 = std.integer.add(accumulator, stored)
+    next_counter : std.u64 = std.integer.add(counter, one)
+    _ : std.u64 = compiler.assembler.share_register(accumulator, next_accumulator)
+    _ : std.u64 = compiler.assembler.share_register(counter, next_counter)
+    _ : void = compiler.assembler.jump_to(top)
+    finish : compiler.assembler.label = compiler.assembler.place_label()
+    _ : _ = compiler.return(accumulator)
+}

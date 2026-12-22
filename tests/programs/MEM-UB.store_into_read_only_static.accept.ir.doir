@@ -1,0 +1,11 @@
+// A string constant is read-only static storage, so storing into it is undefined.
+// outcome: undefined behaviour: store into read-only static storage
+
+main : () -> void = {
+    text_constant : std.byte_pointer = "hi"
+    text : std.byte_pointer = compiler.stages.comptime_to_runtime(text_constant)
+    letter_constant : std.u8 = 72
+    letter : std.u8 = compiler.stages.comptime_to_runtime(letter_constant)
+    _ : void = std.pointers.store(text, letter)
+    _ : _ = compiler.return(nothing)
+}

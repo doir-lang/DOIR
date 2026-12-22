@@ -1,0 +1,18 @@
+// An atomic location is aligned to its size: a `u32` one byte into a cell, as a packed field may be, is not (`[WF-Atomic]`).
+// outcome: undefined behaviour: a misaligned atomic access
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+main : () -> std.u32 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(cell, zero)
+    word : u32_pointer = std.reinterpret_bits(cell)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    inside : u32_pointer = std.pointers.offset(word, one)
+    value : std.u32 = std.atomics.load(inside, std.atomics.acquire)
+    _ : _ = compiler.return(value)
+}

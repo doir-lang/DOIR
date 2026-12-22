@@ -1,0 +1,10 @@
+// Folded at compile time by the same `[N-Float]` rules the program would run by.
+// outcome: returned 1:u1
+
+main : () -> std.u1 = {
+    zero : std.f64 = 0.0
+    nan : std.f64 = std.float.divide(zero, zero)
+    result_constant : std.u1 = std.float.is_not_equal(nan, nan)
+    result : std.u1 = compiler.stages.comptime_to_runtime(result_constant)
+    _ : _ = compiler.return(result)
+}

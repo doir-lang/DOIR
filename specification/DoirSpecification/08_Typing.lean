@@ -531,7 +531,7 @@ Listing nodes in an order where definitions come first makes the region's datafl
 
 **[RV-State]** also requires each `state` value a region defines to be used exactly once, as an operand or a result, so the region's effects form one chain.
 
-**[B-Tail]** DOIR IR writes a tail call as `compiler.calls.tail(f, x)`, which lowers to `tail_call`, or to `tail_call_indirect` when `f` is a function pointer; surface `.doir` also accepts `tail f(x)`.
+**[B-Tail]** DOIR IR writes a tail call as `compiler.calls.tail(f, x)`, which lowers to `tail_call`, or to `tail_call_indirect` when `f` is a function pointer.
 A `tail_call` must be in tail position: its outputs are exactly the results of its region, nothing else uses them, and the region is a function's own region or a branch of a gamma that is itself in tail position.
 A gamma is in tail position when its outputs are exactly the results of a region in tail position and nothing else uses them.
 So `if c { return x } else { become f(y) }` is a gamma whose second branch ends in the tail call.

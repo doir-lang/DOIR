@@ -1,0 +1,19 @@
+// A host call that unwinds traps `foreignUnwind` where it reaches DOIR code (`[H-Unwind]`): the trace before it is an event, the unwound call and everything after it are not.
+// host: unwinding
+// event: extern doir.trace(1:u64)
+// outcome: trapped foreignUnwind
+
+doir : namespace = {
+    trace : (value: std.u64) -> void
+    unwind : (value: std.u64) -> void
+}
+main : () -> void = {
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    _ : void = doir.trace(one)
+    two_constant : std.u64 = 2
+    two : std.u64 = compiler.stages.comptime_to_runtime(two_constant)
+    _ : void = doir.unwind(two)
+    _ : void = doir.trace(two)
+    _ : _ = compiler.return(nothing)
+}

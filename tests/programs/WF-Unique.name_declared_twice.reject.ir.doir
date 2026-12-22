@@ -1,0 +1,7 @@
+// rejected: WF-Unique
+
+main : () -> void = {
+    value : std.u8 = 1
+    value : std.u8 = 2
+    _ : _ = compiler.return(nothing)
+}

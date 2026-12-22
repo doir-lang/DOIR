@@ -1,0 +1,28 @@
+// More elements than the heap holds: the collection fails fast and yields null.
+// outcome: returned 1:u1
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+main : () -> std.u1 = {
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    one_constant : std.u64 = 1
+    one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+    many_constant : std.u64 = 10000
+    many : std.u64 = compiler.stages.comptime_to_runtime(many_constant)
+    counter : u64_pointer = std.stack.allocate(std.u64)
+    _ : void = std.pointers.store(counter, zero)
+    condition : block = {
+        current : std.u64 = std.pointers.load(counter)
+        more : std.u1 = std.integer.is_less(current, many)
+        _ : _ = compiler.block_result(more)
+    }
+    body : block = {
+        current : std.u64 = std.pointers.load(counter)
+        next : std.u64 = std.integer.add(current, one)
+        _ : void = std.pointers.store(counter, next)
+        _ : _ = compiler.block_result(current)
+    }
+    items : u64_pointer = std.collect_while(condition, body)
+    refused : std.u1 = std.pointers.is_null(items)
+    _ : _ = compiler.return(refused)
+}

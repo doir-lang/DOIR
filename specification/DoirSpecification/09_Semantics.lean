@@ -349,48 +349,6 @@ structure Access where
   location : Option (Int × Nat)
   deriving Repr, BEq
 
-/-- **[MEM-Record] A run as an execution of the memory model.**
-
-A threaded run can record its memory accesses as an execution of Mizu's memory model (`[MM-Execution]`), so an engine's run and the model can be compared (`[Refine-Threads]`).
-Each access is an event of its thread (the model's thread `t + 1`, since the model's thread 0 holds the initial writes) at the location of its first byte, with its ordering: a plain access is `nonAtomic`, an atomic read-modify-write that wrote is an update, and a failed compare-exchange is a read.
-A read reads from the latest write to its location, and the writes to a location take effect in the order they ran, as they do in an interleaving.
-The operations of `[OS-Thread]` become events on locations of their own: starting thread `n` is a release write that the new thread's first event, an acquire read, reads; a thread's end is a release write that the join that takes its result reads with an acquire read; a `wake` is a releasing update of its address that each thread it wakes reads with an acquire read; and a host call is an acquire-release update of one location all host calls share.
-Recording starts when the second thread does. -/
-structure Recording where
-  events : Array MemoryModel.Event := #[]
-  readsFrom : Std.HashMap Nat Nat := {}
-  order : Std.HashMap Nat (Array Nat) := {}
-  deriving Inhabited
-
-/-- The locations of the synchronizing operations: the start and the end of thread `n`, and the host.
-They are past every address. -/
-def startLocation (n : Nat) : Nat := 2 ^ 64 + 2 * n
-def endLocation (n : Nat) : Nat := 2 ^ 64 + 2 * n + 1
-def hostLocation : Nat := 2 ^ 63
-
-/-- Record an event of DOIR thread `thread`.
-A location seen for the first time gets its initial write first. -/
-def Recording.add (r : Recording) (thread : Nat) (kind : MemoryModel.Kind) (location : Nat)
-    (ordering : MemoryModel.Ordering) : Recording := Id.run do
-  let mut r := r
-  if kind != .fence && !r.order.contains location then
-    let initial := r.events.size
-    r := { r with events := r.events.push { thread := 0, kind := .write, location, ordering := .nonAtomic, value := 0 },
-                  order := r.order.insert location #[initial] }
-  let index := r.events.size
-  r := { r with events := r.events.push { thread := thread + 1, kind, location, ordering, value := 0 } }
-  if kind == .read || kind == .update then
-    if let some latest := (r.order[location]?.getD #[]).back? then
-      r := { r with readsFrom := r.readsFrom.insert index latest }
-  if kind == .write || kind == .update then
-    r := { r with order := r.order.insert location ((r.order[location]?.getD #[]).push index) }
-  return r
-
-/-- The recorded execution. -/
-def Recording.execution (r : Recording) : MemoryModel.Execution :=
-  { events := r.events, readsFrom := fun i => r.readsFrom[i]?,
-    modificationOrder := fun l => (r.order[l]?.getD #[]).toList }
-
 /-- The machine: memory, the events so far, the remaining step budget, and the running thread: its number, its current function's values, the stack blocks that function owns, how many activations its stack holds (`[H-Stack]`), and its clock.
 Once a second thread has started (`threaded`), it also keeps what race detection needs: the accesses each byte has had, the clock released by host calls, the clock released at each atomic location and each address threads wait on (`[OS-Thread]`, `[MEM-Atomic]`), and each thread's fence clocks. -/
 structure Machine where
@@ -408,16 +366,7 @@ structure Machine where
   addressClocks : Std.HashMap Int Clock := {}
   /-- Per thread: its clock at its last release fence, and what the atomic reads it has not yet acquired would give an acquire fence (`[MEM-Fence]`). -/
   fenceClocks : Std.HashMap Nat (Clock × Clock) := {}
-  /-- The execution so far, when the run records one (`[MEM-Record]`). -/
-  recording : Option Recording := none
   deriving Inhabited
-
-/-- Record an event of the running thread, once a second thread has started. -/
-def Machine.record (s : Machine) (kind : MemoryModel.Kind) (location : Nat)
-    (ordering : MemoryModel.Ordering) (thread : Nat := s.thread) : Machine :=
-  match s.recording with
-  | some r => if s.threaded then { s with recording := some (r.add thread kind location ordering) } else s
-  | none => s
 
 /-- What a thread asks the scheduler for when it pauses (`[OS-Thread]`). -/
 inductive Request where
@@ -952,18 +901,6 @@ def evalSimple (context : Context) (functionIndex : FuncId) (i : Inst) : Eval (L
     else pure none
   let s ← get
   let effect ← liftExec (evalInst context functionIndex s.environment s.memory i)
-  let location := fun (p : Pointer) => (p.address s.memory).toNat
-  match ordering, effect.access with
-  | some o, some (p, _, wrote) =>
-    let kind : MemoryModel.Kind := match i.operation, wrote with
-      | .atomicLoad, _ => .read
-      | .atomicStore, _ => .write
-      | _, true => .update
-      | _, false => .read
-    modify (·.record kind (location p) o)
-  | some o, none => modify (·.record .fence 0 o)
-  | none, some (p, _, write) => modify (·.record (if write then .write else .read) (location p) .nonAtomic)
-  | none, none => pure ()
   match ordering, effect.access with
   | some o, some (p, n, wrote) =>
     recordAccess p n wrote true
@@ -1106,7 +1043,6 @@ def threadCall (context : Context) (name : String) (arguments : List Value) : Ev
     let bytes ← liftExec (s.memory.readBytes p 4 4)
     let value ← liftExec (decodeValue context.m (.int 32 false) bytes)
     let address := p.address s.memory
-    modify (·.record .read address.toNat .sequentiallyConsistent)
     recordAccess p 4 false true
     modify fun s => { s with clock := s.clock.join (s.addressClocks[address]?.getD #[]) }
     if value != .int 32 expected then return some (some (.int 32 1))
@@ -1118,7 +1054,7 @@ def threadCall (context : Context) (name : String) (arguments : List Value) : Ev
     discard <| liftExec (s.memory.checkAccess p 4 4 false)
     let address := p.address s.memory
     let (s, clock) := releaseInto s (s.addressClocks[address]?.getD #[])
-    set ({ s with addressClocks := s.addressClocks.insert address clock }.record .update address.toNat .release)
+    set { s with addressClocks := s.addressClocks.insert address clock }
     return some (← request (.wake address count.toNat))
   | name, _ =>
     if name.startsWith "std.os.threads." then
@@ -1130,7 +1066,6 @@ def recordFree (name : String) (arguments : List Value) : Eval Unit := do
   match name, arguments with
   | "std.os.heap.free", .ptr p :: _ | "std.os.heap.reallocate", .ptr p :: _ =>
     if let some { kind := .heap, live := true, size, .. } := (← get).memory.blocks[p.block]? then
-      modify fun s => s.record .write (Pointer.address s.memory ⟨p.block, 0⟩).toNat .nonAtomic
       recordAccess ⟨p.block, 0⟩ size true false
   | _, _ => pure ()
 
@@ -1147,7 +1082,6 @@ def callPrototype (context : Context) (function : Function) (xs : List Value) : 
   discard <| request .yield
   let .returned r := answer | throw (.trapped .foreignUnwind)
   synchronizeWithHost
-  modify (·.record .update hostLocation .acquireRelease)
   modify fun s => { s with events := s.events.push (.extern function.name xs r) }
   return r
 
@@ -1359,7 +1293,6 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
       match (List.range threads.size).find? fun j => threads[j]!.state.joins t with
       | some j =>
         let threads := threads.modify j fun w => { w with state := .ready r, clock := w.clock.join s.clock }
-        let s := (s.record .write (endLocation t) .release).record .read (endLocation t) .acquire (thread := j)
         proceed (threads.modify t fun d => { d with state := .finished r true }) s
       | none => proceed threads s
     | .pause s request resume =>
@@ -1378,7 +1311,6 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
           let threads := (threads.modify t fun w =>
             { w with state := .ready (some (.int 64 (BitVec.ofNat 64 n))), clock := s.clock.next t }).push child
           let s := { s with threaded := true }
-          let s := (s.record .write (startLocation n) .release).record .read (startLocation n) .acquire (thread := n)
           proceed threads s (resumes := resumes.push fun _ => callEntry f [argument])
       | .join target =>
         if target == 0 || target == t || target ≥ threads.size then
@@ -1391,8 +1323,6 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
           | .finished r false =>
             let done := threads[target]!.clock
             let threads := threads.modify t fun w => { w with state := .ready r, clock := w.clock.join done }
-            let s := (s.record .write (endLocation target) .release (thread := target)).record .read
-              (endLocation target) .acquire
             proceed (threads.modify target fun d => { d with state := .finished r true }) s
           | _ => proceed (threads.modify t fun w => { w with state := .joining target }) s
       | .wait address =>
@@ -1407,21 +1337,15 @@ def schedule (callEntry : FuncId → List Value → Eval (Option Value)) (choose
           { w with state := .ready (some (.int 32 0)), clock := w.clock.join released }) threads
         let threads := threads.modify t fun w =>
           { w with state := .ready (some (.int 32 (BitVec.ofNat 32 woken.length))) }
-        let s := woken.foldl (fun s j => s.record .read address.toNat .acquire (thread := j)) s
         proceed threads s
 
 /-- Run `main` as the main thread, with `callEntry` running the functions other threads start at, from `memory`, within `fuel` steps. -/
-def runThreadsRecording (callEntry : FuncId → List Value → Eval (Option Value)) (main : Eval (Option Value))
-    (memory : Memory) (fuel : Nat) (choose : Schedule) (record : Bool) : Outcome × Machine :=
-  let start : Machine := { memory, events := #[], steps := fuel, environment := {}, allocas := [],
-                           recording := if record then some {} else none }
-  let mainThread : Thread := { state := .ready none, clock := #[1] }
-  -- Each step pauses at most twice, and each thread ends once.
-  schedule callEntry choose (2 * fuel + threadCapacity + 2) 0 0 #[mainThread] #[fun _ => main] start
-
 def runThreads (callEntry : FuncId → List Value → Eval (Option Value)) (main : Eval (Option Value))
     (memory : Memory) (fuel : Nat) (choose : Schedule) : Outcome × Array Event :=
-  let (o, s) := runThreadsRecording callEntry main memory fuel choose false
+  let start : Machine := { memory, events := #[], steps := fuel, environment := {}, allocas := [] }
+  let mainThread : Thread := { state := .ready none, clock := #[1] }
+  -- Each step pauses at most twice, and each thread ends once.
+  let (o, s) := schedule callEntry choose (2 * fuel + threadCapacity + 2) 0 0 #[mainThread] #[fun _ => main] start
   (o, s.events)
 
 /-- **[IR-Run] Running a function.**
@@ -1440,18 +1364,6 @@ def run (m : Module) (f : FuncId) (arguments : List Value) (fuel : Nat := 100000
   | .error o => (o, #[])
   | .ok memory =>
     runThreads (callFunction context fuel) (callFunction context fuel f arguments) memory fuel schedule
-
-/-- `run`, also giving the execution it recorded (`[MEM-Record]`), or none for a run that never started a second thread. -/
-def runRecording (m : Module) (f : FuncId) (arguments : List Value) (fuel : Nat := 1000000)
-    (host : Host := defaultHost)
-    (schedule : Schedule := roundRobin) : Outcome × Array Event × Option MemoryModel.Execution :=
-  let context : Context := { m, varTys := (m.functions.map (functionVarTys m)).toArray, host }
-  match initialMemory m with
-  | .error o => (o, #[], none)
-  | .ok memory =>
-    let (o, s) := runThreadsRecording (callFunction context fuel) (callFunction context fuel f arguments)
-      memory fuel schedule true
-    (o, s.events, if s.threaded then s.recording.map (·.execution) else none)
 
 /-! ## Refinement -/
 
@@ -1484,49 +1396,6 @@ def eventsAgree (xs ys : List Event) : Bool :=
   xs.length == ys.length && (xs.zip ys).all fun (x, y) => eventAgrees x y
 
 def isPrefix (pre xs : List Event) : Bool := eventsAgree pre (xs.take pre.length)
-
-/-- Whether two values are the same value, bit for bit: unlike `valueAgrees`, NaN payloads and pointers' blocks and offsets must match too.
-It is the test derived `==` makes, written by structural recursion: derived `==` on a nested inductive such as `Value` is opaque, so no theorem can use it, while this one is proved to be equality (`[MZ-RefineChain]`). -/
-def Value.identical : Value → Value → Bool
-  | .int w a, .int w' b => w == w' && a.toNat == b.toNat
-  | .float f a, .float f' b => f == f' && a.toNat == b.toNat
-  | .ptr p, .ptr q => p == q
-  | .agg xs, .agg ys => fieldsIdentical xs ys
-  | .state, .state => true
-  | _, _ => false
-where
-  fieldsIdentical : List Value → List Value → Bool
-    | [], [] => true
-    | x :: xs, y :: ys => Value.identical x y && fieldsIdentical xs ys
-    | _, _ => false
-
-/-- Whether two optional values are both absent or both present and identical. -/
-def Value.identicalOption : Option Value → Option Value → Bool
-  | none, none => true
-  | some x, some y => x.identical y
-  | _, _ => false
-
-/-- Whether two events are the same event, bit for bit. -/
-def Event.identical : Event → Event → Bool
-  | .extern n a r, .extern n' a' r' =>
-    n == n' && Value.identical.fieldsIdentical a a' && Value.identicalOption r r'
-  | .volatileLoad a v, .volatileLoad a' v' => a == a' && v.identical v'
-  | .volatileStore a v, .volatileStore a' v' => a == a' && v.identical v'
-  | _, _ => false
-
-/-- Whether two outcomes are the same outcome, bit for bit. -/
-def Outcome.identical : Outcome → Outcome → Bool
-  | .returned v, .returned w => Value.identicalOption v w
-  | .trapped t, .trapped t' => t == t'
-  | .undefined r, .undefined r' => r == r'
-  | .stuck r, .stuck r' => r == r'
-  | .outOfFuel, .outOfFuel => true
-  | .deadlocked, .deadlocked => true
-  | _, _ => false
-
-/-- Whether two runs end exactly alike: identical outcomes and identical event sequences. -/
-def identicalRuns (x y : Outcome × List Event) : Bool :=
-  x.1.identical y.1 && x.2.length == y.2.length && (x.2.zip y.2).all fun (e, e') => e.identical e'
 
 /-- **[Refine] An engine refines the semantics.**
 
@@ -1562,19 +1431,12 @@ def refines (impl specification : Outcome × List Event) : Bool :=
 /-- **[Refine-Threads] A threaded run refines the memory model.**
 
 An engine on weakly ordered hardware may run a threaded program in a way no interleaving does, so its run is not compared with one schedule's.
-Instead the engine records its run as an execution of the memory model (`[MEM-Record]`), and the run refines the semantics when that execution is consistent (`[MM-Consistent]`) and either it races, so the program is undefined (`[MM-Race]`), or its outcome and events refine those of the specification under some schedule (`specifications`).
-A program whose result depends on an outcome no interleaving gives, such as store buffering, is checked by its litmus test instead: the values its reads saw must be an outcome the model allows (`[MM-Litmus]`).
+Instead the engine records its run as an execution of the memory model, as Mizu does (`[MZ-Record]`), and the run refines the semantics when that execution is consistent (`[MM-Consistent]`) and either it races, so the program is undefined (`[MM-Race]`), or its outcome and events refine those of the specification under some schedule (`specifications`).
 
-The reference semantics itself refines the model: every execution it records is consistent, and it reports a race exactly when the execution has one.
 Single-threaded programs keep the exact lockstep of `[H-Det]`. -/
 def refinesThreaded (recorded : MemoryModel.Execution) (impl : Outcome × List Event)
     (specifications : List (Outcome × List Event)) : Bool :=
   recorded.isConsistent && (recorded.hasRace || specifications.any (refines impl ·))
-
-/-- Whether the reads of a litmus test saw values the memory model allows (`[MM-Litmus]`): `observed` lists them in thread order, then program order. -/
-def litmusAllowed (locations : Nat) (threads : List (List MemoryModel.Operation))
-    (observed : List Nat) : Bool :=
-  (MemoryModel.readOutcomes (MemoryModel.behaviours locations threads)).contains observed
 
 /-- **[H-Det] Every run is reproducible, given its schedule.**
 

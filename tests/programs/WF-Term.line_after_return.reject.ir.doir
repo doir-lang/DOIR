@@ -1,0 +1,6 @@
+// rejected: WF-Term
+
+main : () -> void = {
+    _ : _ = compiler.return(nothing)
+    value : std.u8 = 1
+}

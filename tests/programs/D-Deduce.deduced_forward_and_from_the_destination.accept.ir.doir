@@ -1,0 +1,16 @@
+// argument: u8:200
+// outcome: returned 200:u32
+
+id : (T: deduced type, value: T) -> T = {
+    _ : _ = compiler.return(value)
+}
+widen_to : (T: deduced type, narrow: std.u8) -> T = {
+    result : T = std.numbers.widen(narrow)
+    _ : _ = compiler.return(result)
+}
+main : (narrow: std.u8) -> std.u32 = {
+    copied : std.u8 = id(narrow)
+    widened : std.u32 = widen_to(copied)
+    returned : std.u32 = id(widened)
+    _ : _ = compiler.return(returned)
+}

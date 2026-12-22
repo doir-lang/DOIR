@@ -1,0 +1,34 @@
+// entry: math.factorial
+// argument: u64:10
+// outcome: returned 3628800:u64
+
+math : namespace = {
+    u64_pointer : type = compiler.types.pointer(std.u64)
+    factorial : (number: std.u64) -> std.u64 = {
+        one_constant : std.u64 = 1
+        one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+        zero_constant : std.u64 = 0
+        zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+        accumulator : u64_pointer = std.stack.allocate(std.u64)
+        counter : u64_pointer = std.stack.allocate(std.u64)
+        _ : void = std.pointers.store(accumulator, one)
+        _ : void = std.pointers.store(counter, number)
+        condition : block = {
+            current : std.u64 = std.pointers.load(counter)
+            more : std.u1 = std.integer.is_not_equal(current, zero)
+            _ : _ = compiler.block_result(more)
+        }
+        body : block = {
+            current : std.u64 = std.pointers.load(counter)
+            so_far : std.u64 = std.pointers.load(accumulator)
+            product : std.u64 = std.integer.multiply(so_far, current)
+            _ : void = std.pointers.store(accumulator, product)
+            next : std.u64 = std.integer.subtract(current, one)
+            _ : void = std.pointers.store(counter, next)
+            _ : _ = compiler.block_result(nothing)
+        }
+        _ : void = std.while(condition, body)
+        result : std.u64 = std.pointers.load(accumulator)
+        _ : _ = compiler.return(result)
+    }
+}

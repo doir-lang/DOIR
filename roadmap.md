@@ -150,6 +150,11 @@ flowchart TD
       - `[H-Fuel]`: a run that ends ends the same way with more fuel.
     - The lockstep requires slot code and virtual code to end identically only for programs with a defined meaning; for undefined ones, their stack layouts differ, and each is checked against the graph alone.
     - Known gaps: Mizu's heap state is accessed with plain accesses, so a recording of two threads using the heap shows a race the reference heap does not have; recordings are proved faithful only for uniform accesses (`[MZ-Faithful]`); type safety (progress and preservation) is next, after the `partial` definitions are made total.
+- **Budget pass (2026-12-21):** the specification is 8,062 Lean lines, not counting doc comments, with no change to what a program means.
+  - The worked programs are files of `tests/programs` (`<Tag>.<case>.<accept|reject>.ir.doir`, or `.doir` for surface DOIR), each with its verdict in its leading `//` lines; `doir-reference --self-test` checks all 132, and the 16 hand-built graphs of `13_Examples`.
+  - The executables moved to `tools/specification` (`doir-reference`, `emit-schema`, `render-specification`, `grammar-check`, `specification-gate`); run them from `specification/` as `lake -d ../tools/specification exe NAME`.
+  - Removed: the borrow-checker model (`14_Borrow`, `borrow-reference`; borrow checking is a library, `std/borrow`, which brings its own oracle), `11_Mizu` and `Proofs/Refine` (the Mizu lockstep is now `[M-Refine]` in `10_Machine` and `13_Examples`), `Proofs/Codec` (the codec round trip is checked, not proved), the litmus programs and the run recordings checked against the memory model (`[MEM-Record]`; Mizu keeps `[MZ-Record]`).
+  - Kept: `Proofs/Pure` (`[IR-Pure-Effect]`) and `Proofs/Fuel` (`[H-Fuel]`).
 - **First pass (2026-12-20):** the modules are numbered in reading order (`00_Philosophy` … `14_Borrow`) and include the surface language (`03_Surface`), the machine tier (`10_Machine`) and Lean Mizu (`11_Mizu`).
   `lake exe specification-gate` and `lake exe grammar-check` pass (Lean executables); `doir-reference --self-test` prints its progress and takes about 17 seconds.
   - **Lean Mizu** (`11_Mizu`), DOIR's abstract machine:

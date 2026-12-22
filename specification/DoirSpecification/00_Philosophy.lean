@@ -3,7 +3,7 @@
 
 > **Guiding Principle:** DOIR is a tiny, data-oriented compiler core where targets, ABIs, object formats, debug info, runtimes, frontends, borrow checking, and even `-O2` are all just imported libraries.
 
-This document is generated from the literate Lean 4 sources in `specification/DoirSpecification/*.lean` by `lake exe render-specification`.
+This document is generated from the literate Lean 4 sources in `specification/DoirSpecification/*.lean` by `render-specification`.
 The Lean sources are the specification: every rule below is either an executable Lean definition, a theorem Lean has checked, or, where marked *prose-only*, a rule that has not been formalized yet.
 When this text and the Lean definitions disagree, the Lean definitions win and the text is a bug.
 
@@ -19,51 +19,8 @@ A rule is stated three ways, in this order:
 2. a plain-English explanation of what the rule says and why it exists;
 3. the Lean definition or theorem that *is* the rule, shown as a `lean` code block.
 
-The executables built from these sources are part of the specification too:
-
-| Executable | What it is |
-| --- | --- |
-| `lake exe emit-schema` | Writes `generated/ir_schema.h`, the opcode, type-tag, attribute and `.bin.doir` tables the compiler is built from (`[Schema-Single]`). |
-| `lake exe doir-reference` | Reads a `.ir.doir` program (or a `.bin.doir` graph), checks it, and runs it under the operational semantics of `09_Semantics` (or, with `--engine machine` or `--engine mizu`, on the machine tier or Lean Mizu); the differential oracle for both DOIR v2 execution engines. |
-| `lake exe borrow-reference` | Runs the reference borrow checker of `14_Borrow` over borrow facts; the differential oracle for `std/borrow`. |
-| `lake exe render-specification` | Writes this document from the Lean sources; `--check` fails when it is stale. |
-
-## What changed from DOIR v1
-
-This specification replaces `DOIRprototype/DOIR/doir.specification.md`.
-It keeps that document's ideas and drops its contradictions.
-The main differences:
-
-- **The language is still eight declaration forms, over a common language.**
-  Every line is one of the eight forms of v1 (`[F-Forms]`); control flow, arithmetic and memory are calls.
-  `std` is the common language every frontend is expected, but not required, to speak and every backend implements (`[STD-Prim]`).
-- **`std`-level code is an [RVSDG](https://doi.org/10.1145/3391902).**
-  Its blocks are closed regions, `std.if` is a γ node, `std.while` a θ node, and an explicit state edge orders every effect (`[X-Lower]`, `[RV-State]`).
-  Values cross control flow as region inputs and outputs, never through `share_register` pinning.
-  Passes, `doir-tv` and the reference interpreter work on this graph.
-- **Backends are DOIR and map one-to-one onto assembly.**
-  A backend defines `std`'s functions in its own instructions, and lowering splices those definitions in (β-reduction), so labels, jumps and registers belong to Level 0.
-  `10_Machine` formalizes its machine tier: machine code, its run, and instruction selection from the graph (`[M-Run]`, `[M-Select]`, `[T-Machine]`).
-- **Every integer operation is defined or traps deterministically.**
-  Division by zero traps, the most negative value divided by −1 wraps, and shift amounts are taken modulo the width (`[N-Div]`, `[N-Shift]`).
-  The only undefined behaviour left is in memory (`[MEM-UB]`).
-- **Two execution engines, not eight.**
-  Mizu, DOIR's abstract machine, run by a tail-call-threaded interpreter, and a native x86-64 backend must both refine `09_Semantics` (`[H-Det]`, `[Refine]`).
-  Mizu is specified in Lean in its own package (`mizu/specification`), which also holds the numeric rules and the memory model.
-  `libffi` is gone.
-- **Aggregates are nominal.**
-  A declared aggregate type is its own type; pointers, arrays, vectors and function types stay structural (`[S-Nominal]`).
-- **Overload sets stay, simplified, and move out of the core.**
-  The core keeps one general rule, the call hook: if a function entity carries a call-hook attribute, calling it runs the hook at comptime with the callee, the argument bindings and the destination type, and the hook returns the function to call.
-  A call to a function without a hook is the ordinary direct call, and costs one attribute check.
-  Overload sets are a `std` library on that hook: every function is an overload set of one, so there is no separate overload-set type and no `create_overload_set`; `std.functions.add_overload(f, g)` attaches the hook to `f` and records `g` as a member of `f`'s set, as a relation.
-  Resolution is DOIR code over the frozen set: a member is viable when `[D-Deduce]` and type equivalence accept the arguments, both exposed as comptime queries, and ranking is policy, which a frontend may replace (tenet 3).
-  Taking the address of a set with more than one member is ambiguous unless the destination's function-pointer type selects exactly one member, which is why the hook sees the destination type.
-  v1's `[TF-Overload]` also resolved a call by where it sat; v2 does not.
-  The same hook later serves operators and method-call syntax.
-  Nothing below `std` may use overloads, and the library reports "no viable member" and "ambiguous call" through the diagnostics API.
-  The rules are not yet specified.
-- **Dropped:** `FP-Bind`, the `<"file":line:column>` source annotation syntax and the `inline`/`flatten` call modifiers of `.ir.doir`, in-session entity renumbering (`E-Remap`), `.doirp`, and the `"DOIR+"` name.
+`lake exe doir-reference` is this specification compiled: it reads a `.ir.doir` program (or a `.bin.doir` graph), checks it, and runs it under `09_Semantics`, or on Mizu (`[M-Run]`); it is the differential oracle for both DOIR v2 execution engines.
+The tools in `tools/specification` render this document (`render-specification`), write the compiler's tables (`emit-schema`, `[Schema-Single]`), check the grammars (`grammar-check`) and run the gate (`specification-gate`).
 -/
 
 namespace Doir
@@ -130,7 +87,7 @@ The names are fixed; there is no `.doirp` and no "DOIR+".
 - `.doir` is **DOIR**, the human-authored surface language: expressions, inline literals, nested calls, blocks as values.
   Embedded as `language "doir"`, language-server id `doir`.
   Its bootstrap frontend is `frontends/doir_surface.ir.doir`.
-  *Its sugar is not formalized in this revision.*
+  Its sugar is its translation to DOIR IR (`03_Surface`).
 - `.ir.doir` is **DOIR IR**: the eight declaration forms (`[F-Forms]`) with nothing nested (`[WF-Arg]`), which this specification defines and `02_Parse` reads.
   Embedded as `language "doir-ir"`, language-server id `doir-ir`.
   Its `std`-level code is an RVSDG (`[X-Lower]`).
@@ -191,17 +148,11 @@ DOIR IR keeps this shape, and its graph makes it explicit: a block's value is a 
 Labels and jumps are Level 0, for backends (`[B-Label]`). -/
 def expressionOriented : Bool := true
 
-/-! ## Rules carried over from DOIR v1
-
-These rules keep their v1 meaning and are formalized in `05_Lower`, each with worked programs in `06_Programs`: staging (`[C-Constant]`, `[C-Call]` folding on the reference interpreter, `[C-Interpret]`, `[C-Splice]`, `[C-ToRuntime]`, strict `[WF-ToRuntime]` in `.ir.doir`), `[C-Specialize]` instances, the `comptime` parameter qualifier (`[C-Comptime]`), `[D-Deduce]` forward and from the destination, `[D-Return]`, `[D-Assert]`, `[F-Default]`, `[F-Pack]` with `[F-Forward]`, block splicing and `[C-Inline]`, `std.for` and array-collecting loops (`[B-Loop]`), CFG-aware `[V-Move]`, local types and functions (`[X-Local]`), scripts (`[L-Entry]`), deferred blocks (`[B-Defer]`), heap-collecting loops with the finished flag in the buffer pointer (`[B-Collect]`, over the reference heap `[OS-Heap]` of `09_Semantics`), and prototypes bound by the program's own definitions (`[I-Extern]`).
-
-`.ir.doir` spells `compiler.calls.inline(f, x)` and `compiler.calls.flatten(f, x)` instead of the v1 `inline`/`flatten` keywords; surface `.doir` keeps the keywords as sugar.
-Source locations are attributes: textual `.ir.doir` sets one with `compiler.meta.set_location(file, line, column)` (`[X-Location]`).
-The v1 annotation `<"file":line:column>` is not DOIR IR; surface `.doir` keeps it as sugar for that call (`[S-Location]`, `03_Surface`).
+/-! ## The levels
 
 What every level needs whether or not it speaks `std` — a body's end, stages, inlining, types, packs, locations and the machine tier — is spelled `compiler.*`, once, with no `std` wrapper (`[STD-Compiler]`); the words a line is written with (`type`, `block`, `namespace`, `alias`, `pack`, `void`, `nothing`) are unqualified and may not be names (`[WF-Marker]`).
 
-The surface syntax is formalized as its translation to `.ir.doir` (`03_Surface`), and the machine tier as `10_Machine`, whose machine engine runs in lockstep with `09_Semantics` on every accepted worked program (`[M-Refine]`).
+The surface syntax is formalized as its translation to `.ir.doir` (`03_Surface`), and the machine tier as `10_Machine`, whose Mizu code refines `09_Semantics` on every accepted worked program (`[M-Refine]`).
 What this specification leaves to other documents is what it says it does not define: `language` blocks (`[I-Language]`), the parts of `std` above the core (`[STD-Prim]`), and each target's own backend.
 -/
 

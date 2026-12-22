@@ -1,0 +1,10 @@
+// A NaN has no integer value, so converting one traps.
+// outcome: trapped invalidConversion
+
+main : () -> std.i32 = {
+    zero_constant : std.f64 = 0.0
+    zero : std.f64 = compiler.stages.comptime_to_runtime(zero_constant)
+    nan : std.f64 = std.float.divide(zero, zero)
+    result : std.i32 = std.numbers.float_convert(nan)
+    _ : _ = compiler.return(result)
+}

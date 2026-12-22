@@ -1,0 +1,37 @@
+// outcome: returned 55:u64
+
+math : namespace = {
+    triangle : (number: std.u64) -> std.u64 = {
+        zero_constant : std.u64 = 0
+        zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+        one_constant : std.u64 = 1
+        one : std.u64 = compiler.stages.comptime_to_runtime(one_constant)
+        total : _ = std.stack.allocate(std.u64)
+        counter : _ = std.stack.allocate(std.u64)
+        _ : void = std.pointers.store(total, zero)
+        _ : void = std.pointers.store(counter, number)
+        more : block = {
+            current : std.u64 = std.pointers.load(counter)
+            not_finished : std.u1 = std.integer.is_not_equal(current, zero)
+            _ : _ = compiler.block_result(not_finished)
+        }
+        add : block = {
+            current : std.u64 = std.pointers.load(counter)
+            so_far : std.u64 = std.pointers.load(total)
+            new_total : std.u64 = std.integer.add(so_far, current)
+            _ : void = std.pointers.store(total, new_total)
+            next : std.u64 = std.integer.subtract(current, one)
+            _ : void = std.pointers.store(counter, next)
+            _ : _ = compiler.block_result(nothing)
+        }
+        _ : void = std.while(more, add)
+        result : std.u64 = std.pointers.load(total)
+        _ : _ = compiler.return(result)
+    }
+    ten : std.u64 = 10
+    fifty_five : std.u64 = triangle(ten)
+}
+main : () -> std.u64 = {
+    result : std.u64 = compiler.stages.comptime_to_runtime(math.fifty_five)
+    _ : _ = compiler.return(result)
+}

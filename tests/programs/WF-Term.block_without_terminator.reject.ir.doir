@@ -1,0 +1,5 @@
+// rejected: WF-Term
+
+main : () -> void = {
+    value : std.u8 = 1
+}

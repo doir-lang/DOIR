@@ -1,0 +1,31 @@
+name = "specification-tools"
+version = "0.1.0"
+defaultTargets = ["doir-reference", "emit-schema", "render-specification", "specification-gate", "grammar-check"]
+
+[[require]]
+name = "doir-specification"
+path = "../../specification"
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[lean_exe]]
+name = "emit-schema"
+root = "SpecificationTools.EmitSchema"
+
+[[lean_exe]]
+name = "render-specification"
+root = "SpecificationTools.RenderSpecification"
+
+[[lean_exe]]
+name = "specification-gate"
+root = "SpecificationTools.SpecificationGate"
+
+[[lean_exe]]
+name = "grammar-check"
+root = "SpecificationTools.GrammarCheck"
+
+[[lean_exe]]
+name = "doir-reference"
+root = "SpecificationTools.DoirReference"

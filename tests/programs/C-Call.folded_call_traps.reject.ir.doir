@@ -1,0 +1,9 @@
+// rejected: C-Call
+
+divide : (dividend: std.u32, divisor: std.u32) -> std.u32 = {
+    quotient : std.u32 = std.integer.divide(dividend, divisor)
+    _ : _ = compiler.return(quotient)
+}
+one : std.u32 = 1
+zero : std.u32 = 0
+oops : std.u32 = divide(one, zero)

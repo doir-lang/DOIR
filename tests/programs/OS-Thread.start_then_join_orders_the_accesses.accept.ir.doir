@@ -1,0 +1,35 @@
+// schedules: every
+// outcome: returned 84:u64
+
+u64_pointer : type = compiler.types.pointer(std.u64)
+u32_pointer : type = compiler.types.pointer(std.u32)
+
+worker : (cell: u64_pointer) -> std.u64 = {
+    forty_constant : std.u64 = 40
+    forty : std.u64 = compiler.stages.comptime_to_runtime(forty_constant)
+    _ : void = std.pointers.store(cell, forty)
+    two_constant : std.u64 = 2
+    two : std.u64 = compiler.stages.comptime_to_runtime(two_constant)
+    _ : _ = compiler.return(two)
+}
+worker_type : type = (cell: u64_pointer) -> std.u64
+worker_pointer : type = compiler.types.function_pointer(worker_type)
+main : () -> std.u64 = {
+    cell : u64_pointer = std.stack.allocate(std.u64)
+    zero_constant : std.u64 = 0
+    zero : std.u64 = compiler.stages.comptime_to_runtime(zero_constant)
+    _ : void = std.pointers.store(cell, zero)
+    address : worker_pointer = std.functions.address(worker)
+    entry : worker_pointer = compiler.stages.comptime_to_runtime(address)
+    thread : std.u64 = std.os.threads.start(entry, cell)
+    returned : std.u64 = std.os.threads.join(thread)
+    stored : std.u64 = std.pointers.load(cell)
+    _ : void = std.pointers.store(cell, zero)
+    again : std.u64 = std.os.threads.start(entry, cell)
+    returned_again : std.u64 = std.os.threads.join(again)
+    stored_again : std.u64 = std.pointers.load(cell)
+    first : std.u64 = std.integer.add(stored, returned)
+    second : std.u64 = std.integer.add(stored_again, returned_again)
+    result : std.u64 = std.integer.add(first, second)
+    _ : _ = compiler.return(result)
+}
