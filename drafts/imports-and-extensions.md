@@ -16,6 +16,7 @@ Part 2 is an outline, and nothing of it is in the specification yet.
 | D6 | Are passes and checks named by strings or given as functions? | As functions |
 | D7 | Does the language have library-defined queries? | Yes: a marked pure function that may own attributes |
 | D8 | What does a pass rewrite, declarations or the graph? | The graph; frontends build declarations |
+| D9 | Do closures belong in the core? | No: a `std` library, `std.closures`, over the call hook and the declaration builder |
 
 D1, D5 and D8 shape everything else, so they are the ones to argue with first.
 
@@ -360,6 +361,41 @@ optimize : namespace = compiler.import(optimize_path)
 _ := compiler.levels.lower_to(standard, x86_64, optimize.fold_constants, x86_64.select_instructions)
 ```
 
+### 8. Closures, as a library
+
+A local function captures nothing: it sees the names around it, never the values (`[R-Unqual]`).
+Most languages have functions that do capture, and they agree on what one is: code, and the values it carries.
+`std.closures` is that common part, so two languages can pass closures to each other, and the core does not change.
+
+**What it gives.**
+
+- **`std.closures.make(f, captures…)`** binds the first parameters of `f` to the captures and gives a *known* closure.
+  Its type holds the captures as fields and knows `f`, so a call of it is a direct call that can be inlined, as in Rust and C++.
+  Partial application is the same operation.
+- **`std.closures.closure(signature)`** is the *erased* closure, one type for every closure of a signature: a pointer to code and a pointer to its environment, two words.
+  This is the one to store, return and pass between languages, as functional languages need.
+- **`std.closures.erase(known, environment)`** makes the second from the first, writing the captures where the caller says.
+- **Calling one** looks like calling a function, through the call hook: the erased form calls its code with the environment before the other arguments.
+
+**What stays with the frontend.**
+
+- Which variables a lambda captures, and whether by value or by address: the frontend lists them, so the library guesses nothing.
+- Where an environment lives and who frees it: the stack, `std.os.heap`, a region or a collector.
+  The library takes the memory and never allocates.
+- Currying, and what calling with too few or too many arguments means.
+- A closure that calls itself captures its own erased form, which the frontend writes into the environment after making it.
+
+**What it needs.**
+
+- Reading a signature (step 3), the call hook (step 4) and the declaration builder (step 5), which writes the function that unpacks an environment.
+- No new rule in the core: an erased closure is an aggregate of two pointers, and calling it is an indirect call.
+
+**Open.**
+
+- Whether the environment pointer comes first or last among the arguments; first is proposed.
+- Whether a function that captures nothing should be an erased closure with a null environment without a wrapper; that needs every erased code pointer to take an environment it may ignore.
+- How linear captures behave, once DOIR has linear types: a closure that owns one can be called only once.
+
 ### Simplifications over v1
 
 - **Levels need no making (D5).**
@@ -393,7 +429,7 @@ _ := compiler.levels.lower_to(standard, x86_64, optimize.fold_constants, x86_64.
 2. **A small `standard.doir`:** the parts of `std` with ordinary bodies, such as `std.maximum`, read as the level below every program (`[STD-Source]`). *Done:* `std/standard.doir`, which pastes `std/standard.integer.doir`.
 3. **Attributes for reading, and `compiler.compiles`.**
 4. **Queries and the call hook**, with liveness and overload sets as their tests.
-5. **The declaration builder**, with a toy frontend as its test.
+5. **The declaration builder**, with a toy frontend and `std.closures` as its tests.
 6. **Levels, the graph builder and passes**, with constant folding as its test.
 
 Each step ends with worked programs in the corpus, so the engines have an oracle for it.
@@ -401,5 +437,5 @@ Steps 1 to 5 are wanted before the Phase 2 core is designed; step 6 before its p
 
 **Size.**
 The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at about 7,030.
-Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
+Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the closures, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
 A step that does not fit is a question of what to cut, not of a larger budget.
