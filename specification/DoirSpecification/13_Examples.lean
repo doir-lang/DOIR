@@ -262,7 +262,7 @@ partial def sourcesUnder (directory : System.FilePath) (from_ : String := "") : 
   for entry in (← directory.readDir).qsort (·.fileName < ·.fileName) do
     let path := from_ ++ entry.fileName
     if ← entry.path.isDir then found := found ++ (← sourcesUnder entry.path (path ++ "/"))
-    else if path.endsWith ".doir" then found := found ++ [(path, ← IO.FS.readBinFile entry.path)]
+    else found := found ++ [(path, ← IO.FS.readBinFile entry.path)]
   return found
 
 /-- The corpus cases under `directory`, read and parsed: each `.doir` file, and each folder that has a `main` file. -/

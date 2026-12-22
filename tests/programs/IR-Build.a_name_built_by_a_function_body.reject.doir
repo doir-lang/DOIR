@@ -1,0 +1,11 @@
+// Whether `helper` exists would depend on which function was translated first.
+// rejected: IR-Build
+build : () -> compiler.entity = {
+    entity := std.builder.aggregate(compiler.entities.this_file(), ("helper" : std.byte_pointer))
+    compiler.entities.declare(entity)
+    entity
+}
+main : (n: std.u32) -> std.u32 = {
+    built := build()
+    n
+}

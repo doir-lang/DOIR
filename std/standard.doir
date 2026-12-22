@@ -4,6 +4,8 @@
 
 integer_path : std.byte_pointer = "standard.integer.doir"
 overloads_path : std.byte_pointer = "standard.overloads.doir"
+builder_path : std.byte_pointer = "standard.builder.doir"
+closures_path : std.byte_pointer = "standard.closures.doir"
 
 export std : namespace = {
     // The larger of two values, the left one when neither is larger.
@@ -25,6 +27,14 @@ export std : namespace = {
 
     overloads : namespace = {
         compiler.paste(overloads_path)
+    }
+
+    builder : namespace = {
+        compiler.paste(builder_path)
+    }
+
+    closures : namespace = {
+        compiler.paste(closures_path)
     }
 }
 

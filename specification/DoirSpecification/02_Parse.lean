@@ -5,7 +5,7 @@ import DoirSpecification.«01_Syntax»
 
 The reference reader for DOIR IR, whose grammar is `doir_ir.peg` (in libparse's dialect; `lake exe grammar-check` checks it).
 It is a direct transcription of the grammar's rules into a backtracking recursive-descent parser, so each function below is named after the rule it implements.
-It reads the eight forms (`[F-Forms]`) and nothing else; `language` blocks (`[I-Language]`) hand their text to another frontend, which this specification does not define, so the reference reader rejects them.
+It reads the eight forms (`[F-Forms]`) and nothing else; a `language` block (`[I-Language]`) is a constant, whose text another frontend reads.
 A source location is not syntax: it is the call `compiler.meta.set_location(file, line, column)` (`[X-Location]`).
 
 Identifiers are ASCII letters, digits and `_`, or `%` followed by those, or `%"any text"`.
@@ -359,8 +359,34 @@ partial def value : Parser Value := do
   wsc
   return .path p
 
+/-- What follows `language` (`language_block` in `doir_ir.peg`): the language's name, then its text, a raw string or whatever is between braces that balance.
+Braces in the text's string literals do not count.
+It is a constant, whose type names the language (`[I-Language]`). -/
+partial def languageBlock : Parser Decl := do
+  ws
+  let .string name ← constant | failHere "a `language` block names its language, `language \"name\" { … }`"
+  ws
+  let text ← if ← lit "{" then do
+      let start := (← get).pos
+      let mut depth := 1
+      while depth > 0 do
+        match ← peek with
+        | none => failHere "the braces of this `language` block do not balance"
+        | some '"' => if (← attempt constant).isNone then advance
+        | some c => depth := if c == '{' then depth + 1 else if c == '}' then depth - 1 else depth; advance
+      let s ← get
+      pure (String.ofList (s.chars.extract start (s.pos - 1)).toList).toUTF8.data.toList
+    else do
+      let .string text ← constant | failHere "the text of a `language` block is in braces or a raw string"
+      pure text
+  return .mk .default "_" (.path ⟨["compiler", "languages", (String.fromUTF8? ⟨name.toArray⟩).getD ""]⟩) (some (.constant (.string text)))
+
 partial def declaration : Parser Decl := do
-  if (← keyword "language") then failHere "`language` blocks are not read by the reference reader"
+  if (← keyword "language") then
+    let block ← languageBlock
+    wsc
+    terminator
+    return block
   let vis ← visibility
   let n ← identifier
   ws; expect ":"; ws

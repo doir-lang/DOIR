@@ -187,7 +187,8 @@ A name belongs to `compiler` when code that does not use `std` still needs it: a
 | Packs | `compiler.packs.{count, get, type_of}` | `[F-Pack]` |
 | Bindings | `compiler.{copy, move}` | `[V-Move]` |
 | Attributes | `compiler.meta.set_location`, `compiler.diagnostics.{assert, report}` | `[X-Location]`, `[DG-Assert]`, `[D-Assert]`, `[DG-Report]` |
-| Entities | `compiler.entities.{of, none, create, declare}`, `compiler.attributes.{has, get, set, remove, count, at}`, `compiler.types.of` | `[AT-Get]`, `[AT-Set]`, `[IR-Build]` |
+| Entities | `compiler.entities.{of, this_file, none, create, declare}`, `compiler.attributes.{has, get, set, remove, count, at}`, `compiler.{types, functions}.of` | `[AT-Get]`, `[AT-Set]`, `[IR-Build]` |
+| Frontends | `compiler.languages.add` | `[I-Language]` |
 | Asking | `compiler.compiles`, `compiler.queries.add` | `[C-Compiles]`, `[Q-Library]` |
 | Files | `compiler.{import, paste, this_file}` | `[I-Import]`, `[I-Paste]`, `[I-ThisFile]` |
 | Machine tier | `compiler.assembler.{place_label, jump_to, jump_to_if, label, share_register}` | `[B-Label]`, `[REG-Share]`, `[T-Machine]` |
@@ -207,7 +208,7 @@ def compilerNames : List String :=
    "compiler.diagnostics.assert", "compiler.diagnostics.report", "compiler.compiles", "compiler.queries.add",
    "compiler.entities.of", "compiler.entities.none", "compiler.entities.create", "compiler.entities.declare",
    "compiler.attributes.has", "compiler.attributes.get", "compiler.attributes.set", "compiler.attributes.remove",
-   "compiler.attributes.count", "compiler.attributes.at", "compiler.types.of",
+   "compiler.attributes.count", "compiler.attributes.at", "compiler.types.of", "compiler.functions.of", "compiler.entities.this_file", "compiler.languages.add",
    "compiler.import", "compiler.paste", "compiler.this_file", "compiler.assembler.place_label", "compiler.assembler.jump_to",
    "compiler.assembler.jump_to_if", "compiler.assembler.label", "compiler.assembler.share_register"]
 

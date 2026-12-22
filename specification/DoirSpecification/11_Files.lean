@@ -87,9 +87,11 @@ def writeBinary (program : Program) (surface : Bool) (graph : Module := {}) : By
 /-- Read a file by its suffix (`[X-Suffix]`), as lines of the eight forms, and whether it is surface DOIR. -/
 def readFile {m : Type → Type} [Monad m] (read : Read m) (file : String) (main : Bool) :
     Loader m (Program × Bool) := do
-  let some kind := SourceKind.ofPath file
-    | throw { rule := "I-Path", message := s!"nothing reads `{file}`: a DOIR file ends in .doir, .ir.doir or .bin.doir" }
   let some bytes ← (read file : m (Option ByteArray)) | throw { rule := "I-Path", message := s!"there is no file `{file}`" }
+  let some kind := SourceKind.ofPath file
+    | -- [I-Language] A file of another language is one block of it.
+      let language := (file.splitOn ".").getLast!
+      return ([.mk .default "_" (.path ⟨["compiler", "languages", language]⟩) (some (.constant (.string bytes.data.toList)))], false)
   let located (message : String) : Diag :=
     let d := tagged message
     if main then d else { d with message := s!"{file}:{d.message}" }
@@ -200,7 +202,9 @@ def Sources.single (root text : String) : Sources := { root, read := fun path =>
 def standardFiles : List (String × String) :=
   [("standard.doir", include_str "../../std/standard.doir"),
    ("standard.integer.doir", include_str "../../std/standard.integer.doir"),
-   ("standard.overloads.doir", include_str "../../std/standard.overloads.doir")]
+   ("standard.overloads.doir", include_str "../../std/standard.overloads.doir"),
+   ("standard.builder.doir", include_str "../../std/standard.builder.doir"),
+   ("standard.closures.doir", include_str "../../std/standard.closures.doir")]
 
 /-- `std/standard.doir`, read as any file is. -/
 def standardLoaded : Check (List SourceFile) :=

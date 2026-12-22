@@ -156,7 +156,7 @@ def expressionOriented : Bool := true
 What every level needs whether or not it speaks `std` — a body's end, stages, inlining, types, packs, locations and the machine tier — is spelled `compiler.*`, once, with no `std` wrapper (`[STD-Compiler]`); the words a line is written with (`type`, `block`, `namespace`, `alias`, `pack`, `void`, `nothing`) are unqualified and may not be names (`[WF-Marker]`).
 
 The surface syntax is formalized as its translation to `.ir.doir` (`03_Surface`), and the machine tier as `10_Machine`, whose Mizu code refines `09_Semantics` on every accepted worked program (`[M-Refine]`).
-What this specification leaves to other documents is what it says it does not define: `language` blocks (`[I-Language]`), the parts of `std` above the core (`[STD-Prim]`), and each target's own backend.
+What this specification leaves to other documents is what it says it does not define: the parts of `std` above the core (`[STD-Prim]`), and each target's own backend.
 -/
 
 end Doir

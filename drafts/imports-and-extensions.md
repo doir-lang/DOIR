@@ -305,6 +305,11 @@ The name lookup below is not needed yet: a frontend that builds declarations (`[
 
 ### 4. The declaration builder
 
+*Done* (`[IR-Build]`, `[I-Language]`).
+The core has only `compiler.entities.{create, declare}`; the forms are `std.builder`, in `std/standard.builder.doir`, written over `compiler.attributes`.
+A frontend takes the text and the namespace to build into, is named by `compiler.languages.add`, and serves `language` blocks and imports by suffix.
+A function's body may build only what has no name, so no name's existence depends on which function is translated first.
+
 - `compiler.builder` makes the eight declaration forms, taking entities instead of names, so what a frontend has resolved is not looked up again.
 - **[IR-Build] Building is writing.**
   A program made with the builder means what the same program written as `.ir.doir` means, and is checked by the same rules.
@@ -391,6 +396,11 @@ _ := compiler.levels.lower_to(standard, x86_64, optimize.fold_constants, x86_64.
 
 ### 8. Closures, as a library
 
+*Done*, in `std/standard.closures.doir`, with two changes to the outline below.
+`std.closures.known(f, n)` is a type, the closures of `f` with its first `n` parameters captured, and calling that type makes one, so there is no `make`.
+`std.closures.erased(signature)` is the type the outline calls `closure`, one for each signature.
+The environment comes first among the code's arguments.
+
 A local function captures nothing: it sees the names around it, never the values (`[R-Unqual]`).
 Most languages have functions that do capture, and they agree on what one is: code, and the values it carries.
 `std.closures` is that common part, so two languages can pass closures to each other, and the core does not change.
@@ -458,13 +468,13 @@ Most languages have functions that do capture, and they agree on what one is: co
 3. **Attributes for reading, and `compiler.compiles`.**
    Then `.bin.doir` files that hold every component, and importing them (`[BIN-Import]`). *Done.*
 4. **Queries and the call hook**, with liveness and overload sets as their tests. *Done.*
-5. **The declaration builder**, with a toy frontend and `std.closures` as its tests.
+5. **The declaration builder**, with a toy frontend and `std.closures` as its tests. *Done.*
 6. **Levels, the graph builder and passes**, with constant folding as its test.
 
 Each step ends with worked programs in the corpus, so the engines have an oracle for it.
 Steps 1 to 5 are wanted before the Phase 2 core is designed; step 6 before its pass manager is.
 
 **Size.**
-The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 7,597.
+The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 7,711.
 Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the closures, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
 A step that does not fit is a question of what to cut, not of a larger budget.

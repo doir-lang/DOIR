@@ -172,7 +172,13 @@ def Reading.parsed {α : Type} (r : Reading) (e : Entity) (component : String) (
   | .ok [value] => pure value
   | _ => malformed e s!"has the {component} `{text}`, which does not read"
 
-def Reading.name (r : Reading) (e : Entity) : Name := ((r.text? e "name").map r.rename).getD "_"
+/-- What a declaration is called: its name, or, for a line another refers to directly and for anything built without a name, the name that gives it. -/
+def Reading.name (r : Reading) (e : Entity) : Name :=
+  match r.named e, r.referenced.contains e, r.text? e "name" with
+  | some ⟨[n]⟩, true, _ => n
+  | _, _, some n => r.rename n
+  | some p, _, none => if p.segs.length > 1 then p.segs.getLast! else "_"
+  | none, _, none => "_"
 
 /-- What a reference names: a path as it was written, or a declaration that was built. -/
 def Reading.path (r : Reading) (e : Entity) : Check Path := do
@@ -224,17 +230,7 @@ def Reading.declaration (r : Reading) (e : Entity) : (fuel : Nat) → Check Decl
 def Reading.lines (r : Reading) (e : Entity) : (fuel : Nat) → Check (List Decl)
   | 0 => malformed e "is nested too deeply"
   | fuel + 1 => do
-    let parameterLines ← match r.get? e "declared_type" with
-      | some [.entity signature] => pure ((r.inside signature "parameter").flatMap fun (q, _) => alias q)
-      | _ => pure []
-    let lines ← (r.inside e "declared_type").mapM fun (line, _) => do pure ((← r.declaration line fuel) :: alias line)
-    return parameterLines ++ lines.flatten
-where
-  /-- A built line refers to another by its entity, so the other gets a name nothing else has. -/
-  alias (e : Entity) : List Decl :=
-    match r.named e, r.referenced.contains e with
-    | some ⟨[n]⟩, true => [.mk .default n (.named "alias") (some (.path ⟨[r.name e]⟩))]
-    | _, _ => []
+    (r.inside e "declared_type").mapM fun (line, _) => r.declaration line fuel
 end
 
 /-- The deepest a declaration may be nested. -/

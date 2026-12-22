@@ -1,0 +1,9 @@
+// What is built is checked as if it were written, though nothing calls it.
+// rejected: WF-Type
+build : (here: compiler.entity) -> void = {
+    function := std.builder.function(here, ("wrong" : std.byte_pointer), compiler.entities.of(std.u32))
+    parameter := std.builder.parameter(function, ("x" : std.byte_pointer), compiler.entities.of(std.u64))
+    std.builder.return_value(function, parameter)
+    compiler.entities.declare(function)
+}
+_ := build(compiler.entities.this_file())

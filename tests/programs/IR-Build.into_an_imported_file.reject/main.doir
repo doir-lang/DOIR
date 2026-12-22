@@ -1,0 +1,5 @@
+// rejected: M-Freeze
+library_path : std.byte_pointer = "library.doir"
+library : namespace = compiler.import(library_path)
+build : (into: compiler.entity) -> void => compiler.entities.declare(std.builder.aggregate(into, ("Empty" : std.byte_pointer)))
+_ := build(compiler.entities.of(library.numbers))

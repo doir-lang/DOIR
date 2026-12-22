@@ -1,0 +1,4 @@
+# The area of a box's surface, for a box `w` by `h` by `d`.
+s! w h d = w * h + 0 * 2;
+p! x = x + x + 1;
+q x = x;

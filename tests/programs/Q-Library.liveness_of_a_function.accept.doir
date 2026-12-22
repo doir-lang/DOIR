@@ -51,7 +51,7 @@ liveness : (function: compiler.entity) -> std.u32 = {
             line := compiler.attributes.at(compiler.attributes.declared_type, std.pointers.load(earlier), function)
             std.if(compiler.attributes.has(line, compiler.attributes.name) `std.logical_and` std.logical_not(compiler.attributes.has(line, last_use)), {
                 name := compiler.attributes.get(line, compiler.attributes.name) |> std.extract_field(compiler.attributes.name.text)
-                _ : void = std.if(uses(user, name), {
+                std.if(uses(user, name), {
                     compiler.attributes.set(line, last_use(user))
                     std.pointers.store(live, std.pointers.load(live) `std.add` (1 : std.u32))
                 })

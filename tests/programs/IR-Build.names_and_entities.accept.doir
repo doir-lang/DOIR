@@ -1,0 +1,39 @@
+// A type, a namespace and two functions that no one wrote, which the program calls by their names.
+// One refers to what it uses by entity, so the `scale` around the call is not the one it means, and the other by name, which finds what is there.
+// argument: u32:3
+// outcome: returned 1307:u32
+
+inner : namespace = {
+    scale : (x: std.u32) -> std.u32 => x `std.multiply` (100 : std.u32)
+}
+scale : (x: std.u32) -> std.u32 => x `std.multiply` (2 : std.u32)
+
+// `name : (x: std.u32) -> std.u32 = scale(x)`, with a given `scale`.
+wrapper : (into: compiler.entity, name: std.byte_pointer, callee: compiler.entity) -> void = {
+    number := std.builder.path(("std.u32" : std.byte_pointer))
+    function := std.builder.function(into, name, number)
+    x := std.builder.parameter(function, ("x" : std.byte_pointer), number)
+    line := std.builder.call(function, callee)
+    std.builder.argument(line, x)
+    std.builder.return_value(function, line)
+    compiler.entities.declare(function)
+}
+build : (here: compiler.entity) -> void = {
+    // A namespace with a function in it.
+    made := std.builder.declaration(here, ("made" : std.byte_pointer), std.builder.path(("namespace" : std.byte_pointer)))
+    compiler.attributes.set(made, compiler.attributes.value((2 : std.u8), compiler.entities.none))
+    compiler.entities.declare(made)
+    wrapper(made, ("by_entity" : std.byte_pointer), compiler.entities.of(inner.scale))
+    wrapper(made, ("by_name" : std.byte_pointer), std.builder.path(("scale" : std.byte_pointer)))
+    // A type whose fields have names.
+    pair := std.builder.aggregate(here, ("Pair" : std.byte_pointer))
+    left := std.builder.declaration(pair, ("left" : std.byte_pointer), compiler.entities.of(std.u32))
+    right := std.builder.declaration(pair, ("right" : std.byte_pointer), compiler.entities.of(std.u32))
+    compiler.entities.declare(pair)
+}
+_ := build(compiler.entities.this_file())
+
+main : (n: std.u32) -> std.u32 = {
+    pair := Pair(made.by_entity(n), made.by_name(n))
+    std.extract_field(pair, Pair.left) `std.multiply` (4 : std.u32) `std.add` std.extract_field(pair, Pair.right) `std.add` (101 : std.u32)
+}

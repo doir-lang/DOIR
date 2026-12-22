@@ -208,7 +208,9 @@ partial def expr : Parser SExpr := do
   pure e
 
 partial def statement : Parser SStmt := do
-  if (← keyword "language") then failHere "`language` blocks are not read by the reference reader"
+  if (← keyword "language") then
+    if let .mk _ _ (.path language) (some (.constant text)) ← languageBlock then
+      return ← statementEnd (.declaration .default "_" (some (.path language)) (some (.lit text)))
   let saved ← get
   let vis ← visibility
   if let some n ← attempt identifier then
@@ -430,7 +432,7 @@ partial def locationLines (file : List UInt8) (l col : Nat) : D (List Decl) := d
         line "_" (named "void") (.call ⟨["compiler", "meta", "set_location"]⟩ [⟨[f]⟩, ⟨[ln]⟩, ⟨[cn]⟩])]
 
 /-- **[S-Block] A body's last expression is its value.**
-A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration, or a void function's body, yields `nothing`.
+A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration or a `std.if` with no `else`, or a void function's body, yields `nothing`.
 
 The value has the type the program already names for it: a function's return type, or the type of the line a block or a `std.if` is bound to, whose branches have it too.
 So a constant or a `std.if` can end a body without its type written again: `(x: std.u64) -> std.u64 => std.if(x `std.is_less` limit, { x }, { 0 })`. -/
@@ -452,6 +454,8 @@ partial def stmts (ss : List SStmt) (ending : Ending) : D (List Decl) := do
   match last, ending with
   | some (.expr e), _ =>
     if isTerminator e then return out ++ (← lineFor "_" .deduce e)
+    -- A `std.if` without an `else` has no value to give.
+    if let .call _ ⟨["std", "if"]⟩ [_, _] := e then return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
     let type ← match ending with
       | .function none => return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
       | .function (some t) | .block t => pure t

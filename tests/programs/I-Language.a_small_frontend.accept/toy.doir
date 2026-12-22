@@ -1,0 +1,130 @@
+// A frontend for a small language, written in DOIR.
+//
+//     f x y = x * y + 2;
+//
+// is a function from two std.u32 values to one.
+// A name is one lowercase letter, a number is one digit, `+`, `-` and `*` are done from left to right, and `#` starts a comment.
+// `f` followed by `!` is a name others see.
+
+name : std.byte_pointer = "toy"
+_ := compiler.languages.add(name, read)
+
+Reader : type = {
+    source : std.byte_pointer
+    offset : compiler.types.pointer(std.i64)
+}
+
+letter_a : std.u8 = 'a'
+letter_z : std.u8 = 'z'
+digit_0 : std.u8 = '0'
+digit_9 : std.u8 = '9'
+hash : std.u8 = '#'
+newline : std.u8 = '\n'
+space : std.u8 = ' '
+
+peek : (reader: Reader) -> std.u8 => std.pointers.load(std.extract_field(reader, Reader.source) `std.pointers.offset` std.pointers.load(std.extract_field(reader, Reader.offset)))
+
+advance : (reader: Reader) -> void = {
+    offset := std.extract_field(reader, Reader.offset)
+    std.pointers.store(offset, std.pointers.load(offset) `std.add` (1 : std.i64))
+}
+
+// Pass spaces, line ends and comments, and give the character after them without passing it.
+next : (reader: Reader) -> std.u8 = {
+    _ : void = std.while({ std.true }, {
+        c := peek(reader)
+        _ : void = std.if(c `std.is_equal` hash, {
+            _ : void = std.while({ peek(reader) `std.is_not_equal` newline `std.logical_and` (peek(reader) `std.is_not_equal` (0 : std.u8)) }, { advance(reader) })
+        }, {
+            _ : void = std.if((c `std.is_equal` space) `std.logical_or` (c `std.is_equal` newline), { advance(reader) }, { compiler.return(c) })
+        })
+    })
+    compiler.unreachable()
+}
+
+is_between : (c: std.u8, lowest: std.u8, highest: std.u8) -> std.u1 => (lowest `std.is_less_equal` c) `std.logical_and` (c `std.is_less_equal` highest)
+
+// One character as a string, in a buffer of two; an attribute keeps a copy.
+text_of : (c: std.u8, buffer: std.byte_pointer) -> std.byte_pointer = {
+    std.pointers.store(buffer, c)
+    std.pointers.store(buffer `std.pointers.offset` (1 : std.i64), (0 : std.u8))
+    buffer
+}
+
+variable_at : (variables: compiler.types.pointer(compiler.entity), c: std.u8) -> compiler.types.pointer(compiler.entity) = {
+    index : std.i64 = std.numbers.widen(std.reinterpret_bits(c `std.subtract` letter_a) : std.i8)
+    variables `std.pointers.offset` (index `std.multiply` (4 : std.i64))
+}
+
+operand : (reader: Reader, function: compiler.entity, variables: compiler.types.pointer(compiler.entity)) -> compiler.entity = {
+    c := next(reader)
+    advance(reader)
+    std.if(is_between(c, digit_0, digit_9), { compiler.return(std.builder.literal(function, compiler.entities.of(std.u32), text_of(c, std.stack.allocate(std.u8, (2 : std.u64))))) })
+    std.if(is_between(c, letter_a, letter_z), {
+        variable := std.pointers.load(variable_at(variables, c))
+        std.if(variable `std.is_not_equal` compiler.entities.none, { compiler.return(variable) })
+    })
+    compiler.diagnostics.report(function, ("[Toy-Name] this name is no parameter" : std.byte_pointer))
+    compiler.entities.none
+}
+
+operator : (reader: Reader, function: compiler.entity) -> compiler.entity = {
+    plus : std.u8 = '+'
+    minus : std.u8 = '-'
+    times : std.u8 = '*'
+    c := next(reader)
+    advance(reader)
+    std.if(c `std.is_equal` plus, { compiler.return(std.builder.path(("std.add" : std.byte_pointer))) })
+    std.if(c `std.is_equal` minus, { compiler.return(std.builder.path(("std.subtract" : std.byte_pointer))) })
+    std.if(c `std.is_equal` times, { compiler.return(std.builder.path(("std.multiply" : std.byte_pointer))) })
+    compiler.diagnostics.report(function, ("[Toy-Syntax] an operator or `;` is expected" : std.byte_pointer))
+    compiler.entities.none
+}
+
+definition : (reader: Reader, target: compiler.entity) -> void = {
+    exclamation : std.u8 = '!'
+    equals : std.u8 = '='
+    semicolon : std.u8 = ';'
+    number := compiler.entities.of(std.u32)
+    function := std.builder.function(target, text_of(next(reader), std.stack.allocate(std.u8, (2 : std.u64))), number)
+    advance(reader)
+    std.if(next(reader) `std.is_equal` exclamation, {
+        advance(reader)
+        std.builder.exported(function)
+    })
+    variables := std.stack.allocate(compiler.entity, (26 : std.u64))
+    letter := std.stack.allocate(std.u8)
+    std.pointers.store(letter, letter_a)
+    _ : void = std.while({ std.pointers.load(letter) `std.is_less_equal` letter_z }, {
+        std.pointers.store(variable_at(variables, std.pointers.load(letter)), compiler.entities.none)
+        std.pointers.store(letter, std.pointers.load(letter) `std.add` (1 : std.u8))
+    })
+    _ : void = std.while({ next(reader) `std.is_not_equal` equals }, {
+        c := next(reader)
+        advance(reader)
+        std.if(std.logical_not(is_between(c, letter_a, letter_z)), { compiler.diagnostics.report(function, ("[Toy-Syntax] a parameter is one letter" : std.byte_pointer)) })
+        std.pointers.store(variable_at(variables, c), std.builder.parameter(function, text_of(c, std.stack.allocate(std.u8, (2 : std.u64))), number))
+    })
+    advance(reader)
+    value := std.stack.allocate(compiler.entity)
+    std.pointers.store(value, operand(reader, function, variables))
+    _ : void = std.while({ next(reader) `std.is_not_equal` semicolon }, {
+        callee := operator(reader, function)
+        right := operand(reader, function, variables)
+        line := std.builder.call(function, callee)
+        std.builder.argument(line, std.pointers.load(value))
+        std.builder.argument(line, right)
+        std.pointers.store(value, line)
+    })
+    advance(reader)
+    std.builder.return_value(function, std.pointers.load(value))
+    compiler.entities.declare(function)
+}
+
+read : (source: std.byte_pointer, target: compiler.entity) -> void = {
+    offset := std.stack.allocate(std.i64)
+    std.pointers.store(offset, (0 : std.i64))
+    reader := Reader(source, offset)
+    _ : void = std.while({ next(reader) `std.is_not_equal` (0 : std.u8) }, { definition(reader, target) })
+    compiler.return()
+}

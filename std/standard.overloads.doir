@@ -39,7 +39,7 @@ fit : (function: compiler.entity, call: compiler.entity) -> std.u32 = {
                 std.if(agreement `std.is_equal` (0 : std.u32), { compiler.return((0 : std.u32)) })
                 std.pointers.store(result, std.minimum(std.pointers.load(result), agreement))
             }, {
-                _ : void = std.if(std.extract_field(parameter, compiler.attributes.parameter.default_value) `std.is_equal` compiler.entities.none, { compiler.return((0 : std.u32)) })
+                std.if(std.extract_field(parameter, compiler.attributes.parameter.default_value) `std.is_equal` compiler.entities.none, { compiler.return((0 : std.u32)) })
             })
             std.pointers.store(passed, position `std.add` (1 : std.u32))
         })
@@ -85,7 +85,7 @@ choose : (call: compiler.entity) -> compiler.entity = {
         std.if(its_set `std.is_equal` set, {
             its_fit := fit(candidate, call)
             std.if(its_fit `std.is_equal` std.pointers.load(best_fit), { std.pointers.store(ties, std.pointers.load(ties) `std.add` (1 : std.u32)) })
-            _ : void = std.if(std.pointers.load(best_fit) `std.is_less` its_fit, {
+            std.if(std.pointers.load(best_fit) `std.is_less` its_fit, {
                 std.pointers.store(best, candidate)
                 std.pointers.store(best_fit, its_fit)
                 std.pointers.store(ties, (0 : std.u32))

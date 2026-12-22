@@ -143,7 +143,7 @@ def expressionOriented : Bool := true
 What every level needs whether or not it speaks `std` — a body's end, stages, inlining, types, packs, locations and the machine tier — is spelled `compiler.*`, once, with no `std` wrapper (`[STD-Compiler]`); the words a line is written with (`type`, `block`, `namespace`, `alias`, `pack`, `void`, `nothing`) are unqualified and may not be names (`[WF-Marker]`).
 
 The surface syntax is formalized as its translation to `.ir.doir` (`03_Surface`), and the machine tier as `10_Machine`, whose Mizu code refines `09_Semantics` on every accepted worked program (`[M-Refine]`).
-What this specification leaves to other documents is what it says it does not define: `language` blocks (`[I-Language]`), the parts of `std` above the core (`[STD-Prim]`), and each target's own backend.
+What this specification leaves to other documents is what it says it does not define: the parts of `std` above the core (`[STD-Prim]`), and each target's own backend.
 
 ## The Eight Declaration Forms
 
@@ -296,7 +296,7 @@ def checkMarkers (decls : List Decl) : Except String Unit := do
 
 The reference reader for DOIR IR, whose grammar is `doir_ir.peg` (in libparse's dialect; `lake exe grammar-check` checks it).
 It is a direct transcription of the grammar's rules into a backtracking recursive-descent parser, so each function below is named after the rule it implements.
-It reads the eight forms (`[F-Forms]`) and nothing else; `language` blocks (`[I-Language]`) hand their text to another frontend, which this specification does not define, so the reference reader rejects them.
+It reads the eight forms (`[F-Forms]`) and nothing else; a `language` block (`[I-Language]`) is a constant, whose text another frontend reads.
 A source location is not syntax: it is the call `compiler.meta.set_location(file, line, column)` (`[X-Location]`).
 
 Identifiers are ASCII letters, digits and `_`, or `%` followed by those, or `%"any text"`.
@@ -428,7 +428,7 @@ partial def locationLines (file : List UInt8) (l col : Nat) : D (List Decl) := d
 
 ### **[S-Block] A body's last expression is its value.**
 
-A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration, or a void function's body, yields `nothing`.
+A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration or a `std.if` with no `else`, or a void function's body, yields `nothing`.
 
 The value has the type the program already names for it: a function's return type, or the type of the line a block or a `std.if` is bound to, whose branches have it too.
 So a constant or a `std.if` can end a body without its type written again: `(x: std.u64) -> std.u64 => std.if(x `std.is_less` limit, { x }, { 0 })`.
@@ -452,6 +452,8 @@ partial def stmts (ss : List SStmt) (ending : Ending) : D (List Decl) := do
   match last, ending with
   | some (.expr e), _ =>
     if isTerminator e then return out ++ (← lineFor "_" .deduce e)
+    -- A `std.if` without an `else` has no value to give.
+    if let .call _ ⟨["std", "if"]⟩ [_, _] := e then return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
     let type ← match ending with
       | .function none => return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
       | .function (some t) | .block t => pure t
@@ -616,7 +618,8 @@ A name belongs to `compiler` when code that does not use `std` still needs it: a
 | Packs | `compiler.packs.{count, get, type_of}` | `[F-Pack]` |
 | Bindings | `compiler.{copy, move}` | `[V-Move]` |
 | Attributes | `compiler.meta.set_location`, `compiler.diagnostics.{assert, report}` | `[X-Location]`, `[DG-Assert]`, `[D-Assert]`, `[DG-Report]` |
-| Entities | `compiler.entities.{of, none, create, declare}`, `compiler.attributes.{has, get, set, remove, count, at}`, `compiler.types.of` | `[AT-Get]`, `[AT-Set]`, `[IR-Build]` |
+| Entities | `compiler.entities.{of, this_file, none, create, declare}`, `compiler.attributes.{has, get, set, remove, count, at}`, `compiler.{types, functions}.of` | `[AT-Get]`, `[AT-Set]`, `[IR-Build]` |
+| Frontends | `compiler.languages.add` | `[I-Language]` |
 | Asking | `compiler.compiles`, `compiler.queries.add` | `[C-Compiles]`, `[Q-Library]` |
 | Files | `compiler.{import, paste, this_file}` | `[I-Import]`, `[I-Paste]`, `[I-ThisFile]` |
 | Machine tier | `compiler.assembler.{place_label, jump_to, jump_to_if, label, share_register}` | `[B-Label]`, `[REG-Share]`, `[T-Machine]` |
@@ -638,7 +641,7 @@ def compilerNames : List String :=
    "compiler.diagnostics.assert", "compiler.diagnostics.report", "compiler.compiles", "compiler.queries.add",
    "compiler.entities.of", "compiler.entities.none", "compiler.entities.create", "compiler.entities.declare",
    "compiler.attributes.has", "compiler.attributes.get", "compiler.attributes.set", "compiler.attributes.remove",
-   "compiler.attributes.count", "compiler.attributes.at", "compiler.types.of",
+   "compiler.attributes.count", "compiler.attributes.at", "compiler.types.of", "compiler.functions.of", "compiler.entities.this_file", "compiler.languages.add",
    "compiler.import", "compiler.paste", "compiler.this_file", "compiler.assembler.place_label", "compiler.assembler.jump_to",
    "compiler.assembler.jump_to_if", "compiler.assembler.label", "compiler.assembler.share_register"]
 ```
@@ -720,7 +723,7 @@ Every other `std` primitive becomes the node `[STD-Prim]` names, and a call to a
 
 Two things are outside this module.
 Labels, jumps and registers are the machine tier (`10_Machine`), which code above the backends does not use (`[T-Tier]`).
-`language` blocks hand their text to another frontend (`[I-Language]`), which this specification does not define.
+What a `language` block's text means is its frontend's business (`[I-Language]`).
 
 ### Names
 
@@ -745,7 +748,7 @@ Past the root is the level below, `std`'s source (`[STD-Source]`), and what neit
 ```lean
 partial def Table.lookup (t : Table) (seen : List FullPath) (scope : FullPath) (p : Path) : List Found :=
   -- A built line names a declaration by its entity (`[IR-Build]`), wherever it is.
-  if p.segs.head? == some " @" then (t.find? (p.segs.drop 1)).toList.map fun e => { entry := e, reachable := true, visible := true } else
+  if p.segs.head? == some " @" then (t.find? (p.segs.drop 1)).toList.map fun entry => { entry, reachable := true, visible := true } else
   let root := fileOf scope
   let scopes := (List.range (scope.length - root.length + 1)).reverse.map fun k => scope.take (root.length + k)
   let found := (if root == standardRoot then scopes else scopes ++ [standardRoot]).map fun base =>
@@ -1665,10 +1668,8 @@ partial def checkWrite (component : Ecrs.Component) (e : Ecrs.Entity) : L Unit :
     lfail "Q-Library" s!"`{component.name}` is attached only by the query `{".".intercalate owner.path}`"
   if s.answering.isSome then lfail "Q-Library" s!"a query attaches only what it owns, and it does not own `{component.name}`"
   if derivedAttributes.contains component.name then lfail "AT-Set" s!"`{component.name}` is worked out, not attached"
-  let some root ← fileRoot w e w.store.made
-    | if e ≤ s.written || s.typeEntities.any (·.1 == e) then
-        lfail "AT-Set" s!"`{component.name}` is attached to a type or a name, which no file owns"
-      return
+  unless ← isFinished e do return
+  let some root ← fileRoot w e w.store.made | lfail "AT-Set" s!"`{component.name}` is attached to a type or a name, which no file owns"
   if Entities.structural.contains component.name then
     lfail "AT-Set" s!"`{component.name}` says how a declaration was written, so a finished one keeps it"
   unless root == s.home do lfail "M-Freeze" s!"`{component.name}` is attached to a declaration of {fileName root}, which only that file may change"
@@ -1683,6 +1684,69 @@ where
       | _ => pure (((← get).files.find? fun f => w.places.any (· == (e, f.root))).map (·.root))
 ```
 
+### **[IR-Build] Building is writing.**
+
+`compiler.entities.create()` makes an entity, which its maker gives the attributes of a declaration and of its parts (`[E-Declaration]`), and `compiler.entities.declare(e)` adds the declaration `e` to the namespace or file that is its `parent`.
+From then on the program means what it would if the declaration were written there, by the same rules, and it is finished: `[AT-Set]` protects it.
+
+- Where a written line has a path, a built one may refer to an entity: a type, a declaration of any file, whether or not it is exported, a parameter, or another line of the same body.
+  What a frontend has resolved is not looked up again, so its scoping is its own.
+  A path is still looked up from where it is, and a line that is referred to by entity has no name to find by a path.
+- Lines are in the order their entities were made (`[EC-Order]`).
+- A declaration is built only into the file whose code asked for it (`[M-Freeze]`).
+- A `_` line may build declarations with names, which every function then sees.
+  Any code but a query may build one without a name, which only its entity refers to: a function called through `compiler.functions.of(e)`, or a type through `compiler.types.of(e)`.
+
+```lean
+partial def declare (e : Ecrs.Entity) : L Unit := do
+  if ← isFinished e then lfail "IR-Build" s!"{← describeEntity e} is declared already"
+  let store := (← world).store
+  let some [.entity parent] := store.get? (Entities.coreId "parent") e | lfail "IR-Build" "a declaration has a `parent`, the namespace it is in"
+  unless ← isNamespaceEntity parent do lfail "IR-Build" "a declaration is built into a namespace or a file"
+  let some scope ← placeOf parent | lfail "IR-Build" "unreachable"
+  let s ← get
+  unless fileOf scope == s.home do lfail "M-Freeze" s!"a declaration is built into {fileName scope}, which only that file may add to"
+  if (store.get? (Entities.coreId "name") e).isSome && !s.inLine then
+    lfail "IR-Build" s!"{← describeEntity e} is built by a function's body, so it may not have a name that others could find or miss"
+  place (Entities.Reading.of store) scope e
+  let .mk visibility name type value ← lift ((← get).reading store |>.declaration e Entities.nestingLimit)
+  lift (checkBlocks [.mk visibility name type value])
+  let exported := (s.table.find? scope).any (·.exported)
+  let table ← lift (s.table.add scope [.mk visibility name type value] false exported)
+  modify fun s => { s with table }
+where
+  /-- Give a declaration its path, and those in it if it is a namespace or a type theirs. -/
+  place (r : Entities.Reading) (scope : FullPath) (e : Ecrs.Entity) : L Unit := do
+    let path := scope ++ [(r.text? e "name").getD (builtName e)]
+    write (modify fun w => { w with places := w.places.push (e, path) })
+    if let some [.entity type] := r.get? e "declared_type" then
+      if [some "namespace", some "type"].contains (r.text? type "path") then
+        for (inner, _) in r.inside e "declared_type" do place r path inner
+```
+
+### **[I-Language] A frontend is a function that builds declarations.**
+
+`_ := compiler.languages.add("name", f)` makes `f`, a `(source: std.byte_pointer, target: compiler.entity) -> void`, the frontend of a language.
+
+- `language "name" """…"""`, or with the text in braces that balance, is a line of a file or a namespace, and runs `f` with the text and that namespace, where the declarations the text stands for are built (`[IR-Build]`).
+  It is another way to write the constant `_ : compiler.languages.name = """…"""`.
+- Importing a file whose suffix is no DOIR one (`[X-Suffix]`), `geometry.name`, imports a file with that one line, so the declarations others are to see are built with `export` in their `flags`.
+- It is one of the file's `_` lines, so it runs after those of the files imported before it, and after the ones above it.
+  A name belongs to one frontend in a build.
+
+The text has no other meaning than what `f` builds, so a language needs no semantics of its own here.
+
+```lean
+partial def readLanguage (c : Context) (e : Entry) (language : Name) (text : List UInt8) : L Unit := do
+  let s ← get
+  let some f := s.languages.lookup language | lfail "I-Language" s!"nothing reads the language `{language}`; `compiler.languages.add` names its frontend, in a file imported before this line"
+  let some (target, _) := (← world).places.find? (·.2 == e.scope) | lfail "I-Language" "a `language` block is a line of a file or a namespace"
+  let some (parameters, _) ← plainSignature? c f | lfail "I-Language" "unreachable"
+  modify fun s => { s with home := fileOf e.path, inLine := true }
+  discard <| foldCall c f (parameters.map fun (n, t) => (n, .runtime t)) [.global (← internString text) 0, .int 32 target] .void
+  modify fun s => { s with home := s.home, inLine := false, answers := [] }
+```
+
 ### **[C-Service] What compile-time code asks of the compiler.**
 
 Each is a function of `compiler`, which a namespace-level line or a run of the interpreter calls with known values; `name` ends with the number of the component a type argument names.
@@ -1695,6 +1759,8 @@ Each is a function of `compiler`, which a namespace-level line or a run of the i
 | `compiler.attributes.remove(e, T)` | take it away |
 | `compiler.attributes.count(T)`, `count(T, e)` | how many entities have it, or how many of those whose `parent` is `e` |
 | `compiler.attributes.at(T, i)`, `at(T, i, e)` | the `i`-th of them, in the order they were made (`[EC-Order]`) |
+| `compiler.entities.create()`, `declare(e)` | build a declaration (`[IR-Build]`) |
+| `compiler.entities.this_file()` | the file whose code asked for the running function, where a library builds |
 | `compiler.diagnostics.report(e, message)` | **[DG-Report]** reject the program, saying where `e` is; a message may start with its rule, `[Rule] …` |
 
 An entity is a number inside the interpreter and exists nowhere else (`[C-Type]`), so none of these has a runtime form.
@@ -1717,6 +1783,14 @@ partial def service (c : Context) (name : String) (arguments : List CVal) : L (O
     let some payload ← attribute? c component e | lfail "AT-Get" s!"{← describeEntity e} has no `{component.name}`"
     return some (.agg (← (component.fields.zip payload).mapM fun ((_, kind), field) => ofField kind field))
   | "compiler.queries.ask", _ => ask c number arguments
+  | "compiler.entities.this_file", _ =>
+    let home := (← get).home
+    return ((← world).places.find? (·.2 == home)).map fun (e, _) => .int 32 e
+  | "compiler.entities.create", _ | "compiler.entities.declare", _ =>
+    if (← get).answering.isSome then lfail "Q-Library" "a query builds nothing"
+    let [.int _ e] := arguments | return some (.int 32 (← write Entities.make))
+    declare e
+    return none
   | "compiler.attributes.set", [.int _ e, .agg values] =>
     let payload ← (component.fields.zip values).mapM fun ((_, kind), v) => toField kind v
     if let some a := (← get).answering then
@@ -1724,6 +1798,9 @@ partial def service (c : Context) (name : String) (arguments : List CVal) : L (O
         modify fun s => { s with answering := some { a with attached := ((component.id, e), payload) :: a.attached } }
         return none
     checkWrite component e
+    if let ("parent", [.entity parent]) := (component.name, payload) then
+      if (← isFinished parent) && !(← isNamespaceEntity parent) then
+        lfail "AT-Set" s!"{← describeEntity parent} is finished, so nothing is added to it"
     let some store := (← world).store.set component.id e payload | lfail "AT-Set" s!"`{component.name}` holds an entity that was never made"
     modify fun s => { s with entities := s.entities.map ({ · with store }) }
     return none
@@ -2275,7 +2352,8 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
       continueWith none
     | _ => lfail "DG-Assert" "compiler.diagnostics.assert takes a u1"
   | "compiler.attributes.has" | "compiler.attributes.get" | "compiler.attributes.set" | "compiler.attributes.remove"
-  | "compiler.attributes.count" | "compiler.attributes.at" | "compiler.diagnostics.report" =>
+  | "compiler.attributes.count" | "compiler.attributes.at" | "compiler.diagnostics.report"
+  | "compiler.entities.create" | "compiler.entities.declare" | "compiler.entities.this_file" =>
     continueWith (← translateService c environment fname arguments)
   | "compiler.queries.add" =>
     let fp :: owned := arguments | lfail "Q-Library" "compiler.queries.add takes a function and the attributes it owns"
@@ -2291,6 +2369,21 @@ partial def translateStd (c : Context) (environment : Env) (d : Decl) (m : CallM
   | "compiler.entities.of" =>
     let [p] := arguments | lfail "E-Of" "compiler.entities.of takes the name of a declaration"
     continueWith (some (.comptime (.int 32 (← entityOf c environment p)) .entity))
+  | "compiler.functions.of" =>
+    -- [IR-Build] The function an entity is, for a line that calls it or takes its address.
+    let .comptime (.int _ e) .entity ← arg 0 | lfail "C-Comptime" "compiler.functions.of takes an entity known at compile time"
+    let some f := (← placeOf e).bind (← get).table.find? | lfail "IR-Build" s!"{← describeEntity e} is not declared"
+    unless c.table.isFunction f do lfail "IR-Build" s!"{← describeEntity e} is not a function"
+    continueWith (some (.func f))
+  | "compiler.languages.add" =>
+    let language ← messageText (← arg 0)
+    let .func f ← arg 1 | lfail "I-Language" "compiler.languages.add takes a language's name and its frontend"
+    let some ([(_, .pointer (.int 8 false)), (_, .entity)], .void) ← plainSignature? c f
+      | lfail "I-Language" s!"the frontend of `{language}` takes the text, a std.byte_pointer, and the namespace it is in, a compiler.entity, and gives nothing"
+    unless (← get).inLine do lfail "I-Language" "a `_` line names a language's frontend"
+    if ((← get).languages.lookup language).isSome then lfail "I-Language" s!"`{language}` has two frontends"
+    modify fun s => { s with languages := (language, f) :: s.languages }
+    continueWith none
   | "compiler.types.of" =>
     -- [AT-Type] The type an entity is, for a line that needs a type.
     let .comptime (.int _ e) .entity ← arg 0 | lfail "C-Comptime" "compiler.types.of takes an entity known at compile time"
@@ -2555,33 +2648,46 @@ Generic functions are lowered only as instances a call or an address asks for (`
 ```lean
 partial def lowerAll (c : Context) (p : Program) : L Unit := do
   -- `std`'s own source gives a program only what it uses.
-  let entries := c.table.entries.filter fun e => fileOf e.path != standardRoot
-  for e in entries do
-    if Table.isAggregate e then discard <| aggIndex (.declared e.path) (".".intercalate e.path)
+  let entriesFrom (first : Nat) : L (List Entry) :=
+    return (((← get).table.entries.toList.drop first).filter fun e => fileOf e.path != standardRoot)
+  let number (es : List Entry) : L Unit := do
+    for e in es do
+      if Table.isAggregate e then discard <| aggIndex (.declared e.path) (".".intercalate e.path)
+  number (← entriesFrom 0)
   -- `_` lines may attach what the functions read, so they run first (`[AT-Set]`).
   -- Those of the files a program imports run before its own, since those files are finished first (`[I-Import]`).
   let (own, imported) := (c.table.effects.filter (fileOf ·.path != standardRoot)).partition (fileOf ·.path == [])
-  for e in imported ++ own do discard <| foldEntry c e
-  let (functions, values) := (entries.filter fun e =>
-    !(Table.isNamespace e || Table.isThisFile e || Table.isAggregate e)).partition c.table.isFunction
-  -- Then the values, since computing one translates the functions asked for so far, and those may read any value.
-  for e in values do
-    -- A type a function body computes may name the body's deduced types, so it is computed where the body runs, not here.
-    let inBody := c.table.entries.any fun f =>
-      f.path != e.path && f.path.isPrefixOf e.path && c.table.isFunction f
-    unless inBody || e.declaration.ty.isMarker "block" do
-      match e.declaration.value with
-      | some (.call ..) | some (.constant _) | some (.block _) => discard <| entryBinding c e
-      | _ => pure ()
-  for e in functions do
-    if e.declaration.value.isSome && !(fnFlags c e).contains "compiler.stages.always_comptime" then
-      if let some (ps, rt) ← monomorphic? c e then
-        discard <| instanceOf c e .runtime (ps.map fun (n, t) => (n, .runtime t)) rt
-  if isScript p then
-    let root : Entry :=
-      { path := ["%root"], declaration := .mk .default "%root" (.function [] none) (some (.block p)), scope := [] }
-    discard <| instanceOf c root .runtime [] .void
-  drain c
+  for e in imported ++ own do
+    match languageBlock? e.declaration with
+    | some (language, text) => readLanguage c e language text
+    | none => discard <| foldEntry c e
+  -- What is built while the rest is translated is translated after it, until nothing is (`[IR-Build]`).
+  let mut done := 0
+  while done < (← get).table.entries.size do
+    let c := { c with table := (← get).table }
+    let entries ← entriesFrom done
+    number entries
+    let (functions, values) := (entries.filter fun e =>
+      !(Table.isNamespace e || Table.isThisFile e || Table.isAggregate e)).partition c.table.isFunction
+    -- Then the values, since computing one translates the functions asked for so far, and those may read any value.
+    for e in values do
+      -- A type a function body computes may name the body's deduced types, so it is computed where the body runs, not here.
+      let inBody := c.table.entries.any fun f =>
+        f.path != e.path && f.path.isPrefixOf e.path && c.table.isFunction f
+      unless inBody || e.declaration.ty.isMarker "block" do
+        match e.declaration.value with
+        | some (.call ..) | some (.constant _) | some (.block _) => discard <| entryBinding c e
+        | _ => pure ()
+    for e in functions do
+      if e.declaration.value.isSome && !(fnFlags c e).contains "compiler.stages.always_comptime" then
+        if let some (ps, rt) ← monomorphic? c e then
+          discard <| instanceOf c e .runtime (ps.map fun (n, t) => (n, .runtime t)) rt
+    if done == 0 && isScript p then
+      let root : Entry :=
+        { path := ["%root"], declaration := .mk .default "%root" (.function [] none) (some (.block p)), scope := [] }
+      discard <| instanceOf c root .runtime [] .void
+    done := c.table.entries.size
+    drain c
 ```
 
 ### **[X-Lower] **
@@ -2597,7 +2703,8 @@ def lowerBuild (files : List SourceFile) : Check Lowered := do
   let c : Context :=
     { table := t,
       frame := { scope := [], view := 0, exit := 0, result := .void, stage := .comptime } }
-  let (m, s) ← (do lowerAll c main.program; snapshot c : L Module).run { files, table := t }
+  let (m, s) ← (do lowerAll c main.program; snapshot { c with table := (← get).table } : L Module).run { files, table := t }
+  let t := s.table
   let keep := s.functions.toList.map (·.stage != .interpreted)
   let m := pruneComptime m keep
   verifyModule m

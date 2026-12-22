@@ -162,7 +162,7 @@ flowchart TD
   - Opcode names, in DOIR and in Mizu, come from the constructors' names, and a frozen opcode list is pinned by a fingerprint instead of a second copy.
   - The specification is 7,035 Lean lines, not counting comments, blank lines or `tools/`, against its budget of 8,000, which stays.
     That is 129 more than before this work: 395 for files and `std`'s source, less 266 from merging repeated code, the heap and the opcode tables.
-  - Next, in order: `drafts/imports-and-extensions.md`, steps 3 to 6 (attributes, queries and the call hook, the declaration builder, levels and passes).
+  - Next: `drafts/imports-and-extensions.md`, step 6 (levels, the graph builder and passes); steps 3 to 5 are done, below.
 - **Operations and safe joins (2026-12-22):** Mizu's 16-byte code units are *operations* (`Operation`, `OperationProgram`, *operation code*), no longer slots; the 64-bit value after a `load_immediate` is an *immediate* (`[MZ-Immediate]`), and a register's 8 bytes in a frame are its *home*.
   - A misused `join` (the main thread, the joining thread, no thread, or a thread another join has taken) traps `invalidJoin` (trap code 8) instead of being undefined; DOIR's `[OS-Thread]` still calls it undefined, which the trap refines.
   - `[MZ-Safe]` is stronger: a run of valid operation code, on a host that binds its prototypes, never ends in a fault *or undefined behaviour* (`OperationProgram.run_not_fault`), since operation code reserves no frames of virtual code (`Shared.Plain`).
@@ -194,6 +194,14 @@ flowchart TD
   - `call_hook`, core attribute 28, lets a function or a type choose what a call of it means (`[C-Hook]`).
     `std.overloads` is overload sets as a library over it: any file may add to a set, and the choice is by argument types and the destination's.
   - The specification is 7,597 lines.
+- **The declaration builder, frontends and closures (2026-12-22):** the end of `drafts/imports-and-extensions.md`, step 5.
+  - `compiler.entities.create` and `declare` add a declaration made of entities to the program, which then means what it would if it were written there (`[IR-Build]`).
+    `std.builder` is a library over them.
+  - A frontend is a DOIR function that builds declarations, named by `compiler.languages.add`; it reads `language "name" { … }` blocks and imported files with its suffix (`[I-Language]`).
+    Its worked program is a small language whose frontend is about 150 lines of DOIR.
+  - `std.closures` is known and erased closures as a library over the builder and the call hook.
+  - Known limits: a function with no `compiler.entity` parameter that only works at compile time has to be marked `always_comptime`, or it is translated for run time too and rejected; and `std.closures.erase` is not available inside a function that is itself run at compile time.
+  - The specification is 7,711 lines, which leaves 289 of its budget for step 6 (levels, the graph builder and passes).
 - **License (2026-12-22):** DOIR2, Mizu's `verified` branch and libECRS's `V2` branch are under Apache 2.0 with LLVM exceptions.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:

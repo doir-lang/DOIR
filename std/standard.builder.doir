@@ -1,0 +1,91 @@
+// The members of `std.builder`: declarations built by compile-time code, in the terms a program is written in.
+// Each function makes the entities the specification's `[E-Declaration]` describes; `compiler.entities.declare` then adds the finished declaration to the program.
+// Wherever an entity is asked for, a type, a function, a parameter or an earlier line of the body serves, and so does a name (`path`).
+// A null name makes something only its entity refers to.
+
+// A name as a program writes it, looked up from where it is used.
+path : (text: std.byte_pointer) -> compiler.entity = {
+    entity := compiler.entities.create()
+    compiler.attributes.set(entity, compiler.attributes.path(text))
+    entity
+}
+
+// `name : type`, in `parent`.
+declaration : (parent: compiler.entity, name: std.byte_pointer, type_entity: compiler.entity) -> compiler.entity = {
+    entity := compiler.entities.create()
+    compiler.attributes.set(entity, compiler.attributes.parent(parent))
+    std.if(std.logical_not(std.pointers.is_null(name)), { compiler.attributes.set(entity, compiler.attributes.name(name)) })
+    compiler.attributes.set(entity, compiler.attributes.declared_type(type_entity))
+    entity
+}
+
+// Let others name a declaration that is not declared yet.
+exported : (declaration: compiler.entity) -> void => compiler.attributes.set(declaration, compiler.attributes.flags((1 : std.u64)))
+
+// A line that works out nothing: a constant of a type, from its text.
+constant : (body: compiler.entity, type_entity: compiler.entity, text: std.byte_pointer) -> compiler.entity = {
+    literal := compiler.entities.create()
+    compiler.attributes.set(literal, compiler.attributes.constant(text))
+    line := declaration(body, std.pointers.null, type_entity)
+    compiler.attributes.set(line, compiler.attributes.value((1 : std.u8), literal))
+    line
+}
+
+// A constant for code that runs, wherever that is.
+literal : (body: compiler.entity, type_entity: compiler.entity, text: std.byte_pointer) -> compiler.entity = {
+    known := constant(body, type_entity, text)
+    line := call(body, path(("compiler.stages.comptime_to_runtime_if_needed" : std.byte_pointer)))
+    argument(line, known)
+    line
+}
+
+// A line that calls `callee`; the arguments follow.
+call : (body: compiler.entity, callee: compiler.entity) -> compiler.entity => typed_call(body, path(("_" : std.byte_pointer)), callee)
+
+// The same, where the call needs to know the type it gives.
+typed_call : (body: compiler.entity, type_entity: compiler.entity, callee: compiler.entity) -> compiler.entity = {
+    line := declaration(body, std.pointers.null, type_entity)
+    compiler.attributes.set(line, compiler.attributes.value((3 : std.u8), callee))
+    line
+}
+
+argument : (call: compiler.entity, value: compiler.entity) -> void = {
+    entity := compiler.entities.create()
+    compiler.attributes.set(entity, compiler.attributes.parent(call))
+    compiler.attributes.set(entity, compiler.attributes.argument(value))
+}
+
+// End a function's body with a value.
+return_value : (body: compiler.entity, value: compiler.entity) -> void => argument(call(body, path(("compiler.return" : std.byte_pointer))), value)
+
+// `name : (…) -> result = { … }`; the parameters and the lines follow.
+function : (parent: compiler.entity, name: std.byte_pointer, result: compiler.entity) -> compiler.entity = {
+    signature := compiler.entities.create()
+    entity := declaration(parent, name, signature)
+    compiler.attributes.set(signature, compiler.attributes.signature(result, entity))
+    compiler.attributes.set(entity, compiler.attributes.value((2 : std.u8), compiler.entities.none))
+    entity
+}
+
+parameter : (function: compiler.entity, name: std.byte_pointer, type_entity: compiler.entity) -> compiler.entity = {
+    entity := compiler.entities.create()
+    compiler.attributes.set(entity, compiler.attributes.parent(std.extract_field(compiler.attributes.get(function, compiler.attributes.declared_type), compiler.attributes.declared_type.written)))
+    std.if(std.logical_not(std.pointers.is_null(name)), { compiler.attributes.set(entity, compiler.attributes.name(name)) })
+    compiler.attributes.set(entity, compiler.attributes.parameter((0 : std.u8), type_entity, compiler.entities.none))
+    entity
+}
+
+// `name : type = { … }`; the fields, which are declarations in it, follow.
+aggregate : (parent: compiler.entity, name: std.byte_pointer) -> compiler.entity = {
+    entity := declaration(parent, name, path(("type" : std.byte_pointer)))
+    compiler.attributes.set(entity, compiler.attributes.value((2 : std.u8), compiler.entities.none))
+    entity
+}
+
+// `_ : type = former(of)`, declared: the type `former` makes of another, such as `compiler.types.pointer`.
+type_from : (parent: compiler.entity, former: std.byte_pointer, of: compiler.entity) -> compiler.entity = {
+    entity := typed_call(parent, path(("type" : std.byte_pointer)), path(former))
+    argument(entity, of)
+    compiler.entities.declare(entity)
+    entity
+}

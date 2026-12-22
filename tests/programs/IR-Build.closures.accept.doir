@@ -1,0 +1,31 @@
+// `std.closures`: partial application, called directly, and one type for closures of different functions, called through a pointer.
+// argument: u32:7
+// outcome: returned 7412:u32
+
+add : (left: std.u32, right: std.u32) -> std.u32 => left `std.add` right
+line : (slope: std.u32, offset: std.u32, x: std.u32) -> std.u32 => slope `std.multiply` x `std.add` offset
+
+Adder : type = std.closures.known(compiler.entities.of(add), (1 : std.u32))
+Line : type = std.closures.known(compiler.entities.of(line), (2 : std.u32))
+Signature : type = (std_value: std.u32) -> std.u32
+Callback : type = std.closures.erased(Signature)
+// Asking again gives the same type.
+Again : type = std.closures.erased(Signature)
+
+twice : (callback: Callback, x: std.u32) -> std.u32 => callback(x) |> callback()
+
+main : (n: std.u32) -> std.u32 = {
+    adder := Adder(n)
+    direct := adder((5 : std.u32))
+    stored := std.stack.allocate(Adder)
+    std.pointers.store(stored, adder)
+    slope := std.stack.allocate(Line)
+    std.pointers.store(slope, Line((10 : std.u32), n))
+    first : Callback = std.closures.erase(stored)
+    second : Again = std.closures.erase(slope)
+    // twice(first, 0) = 14; twice(second, 0) = 10 * 7 + 7 = 77
+    std.if(twice(first, (0 : std.u32)) `std.is_not_equal` (14 : std.u32), { compiler.return((0 : std.u32)) })
+    // twice(second, 7) = 10 * 77 + 7 = 777
+    std.if(twice(second, n) `std.is_not_equal` (777 : std.u32), { compiler.return((1 : std.u32)) })
+    direct `std.add` (7400 : std.u32)
+}

@@ -1,0 +1,187 @@
+// The members of `std.closures`: functions together with values they carry.
+// A closure is code and its captures, and this is the part languages agree on, so two of them can pass closures to each other.
+// Which variables are captured, and where an environment lives and who frees it, is the caller's business: nothing here allocates.
+//
+//     Adder : type = std.closures.known(compiler.entities.of(add), (1 : std.u32))
+//     adder := Adder(five)            // add, with its first parameter bound to `five`
+//     adder(x)                        // add(five, x), a direct call
+//
+//     Callback : type = std.closures.erased(Signature)
+//     callback : Callback = std.closures.erase(stored)    // `stored` points to an `Adder`, which must outlive `callback`
+//     callback(x)                     // an indirect call
+
+// Attached to a closure's type: the function that calls one, which takes the closure first.
+code : type = { function : compiler.entity }
+// Attached to an erased closure's type: the signature it is for.
+erased_signature : type = { type_entity : compiler.entity }
+
+// The type of the closures of `function` with its first `captured` parameters bound.
+// Its fields are the captures, so calling the type makes a closure, and every closure of the type has one known function, which a call reaches directly.
+known : (function: compiler.entity, captured: std.u32) -> type => compiler.types.of(known_type(function, captured))
+
+// The type of any closure that is called with `signature`, a function type: a pointer to code and a pointer to its environment, which the code takes first.
+erased : (signature: type) -> type => compiler.types.of(erased_type(compiler.entities.of(signature)))
+
+// A known closure as an erased one; `stored` points to it, and is the environment.
+erase : (P: deduced type, Known: deduced type, Erased: deduced type, stored: P) -> Erased = {
+    pointer_to_known : type = compiler.types.pointer(Known)
+    is_pointer : std.u1 = compiler.types.is_same_type(P, pointer_to_known)
+    message : std.byte_pointer = "a closure is erased through a pointer to where it is stored"
+    _ : void = compiler.diagnostics.assert(is_pointer, message)
+    function := erased_code(compiler.entities.of(Known), compiler.entities.of(Erased))
+    environment : std.byte_pointer = std.reinterpret_bits(stored)
+    Erased(std.functions.address(compiler.functions.of(function)), environment)
+}
+
+// The call hook of both kinds of type.
+code_of_type : (call: compiler.entity) -> compiler.entity = {
+    called := std.extract_field(compiler.attributes.get(call, compiler.attributes.value), compiler.attributes.value.target)
+    std.extract_field(compiler.attributes.get(called, code), code.function)
+}
+
+entity_at : (list: compiler.types.pointer(compiler.entity), index: std.u32) -> compiler.types.pointer(compiler.entity) = {
+    offset : std.i64 = std.numbers.widen(std.reinterpret_bits((index `std.multiply` (4 : std.u32))) : std.i32)
+    list `std.pointers.offset` offset
+}
+
+type_of : (entity: compiler.entity) -> compiler.entity => std.extract_field(compiler.attributes.get(entity, compiler.attributes.type_of), compiler.attributes.type_of.type_entity)
+
+parameter_at : (signature: compiler.entity, index: std.u32) -> compiler.entity => compiler.attributes.at(compiler.attributes.parameter, index, signature)
+
+known_type : (function: compiler.entity, captured: std.u32) -> compiler.entity = {
+    file := compiler.entities.this_file()
+    signature := std.overloads.signature_of(function)
+    count := compiler.attributes.count(compiler.attributes.parameter, signature)
+    closure := std.builder.aggregate(file, std.pointers.null)
+    caller := std.builder.function(file, std.pointers.null, type_of(signature))
+    self := std.builder.parameter(caller, std.pointers.null, closure)
+    passed := std.stack.allocate(compiler.entity, (256 : std.u64))
+    index := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` count }, {
+        i := std.pointers.load(index)
+        wanted := type_of(parameter_at(signature, i))
+        value : compiler.entity = std.if(i `std.is_less` captured, {
+            // A capture is a field of the closure.
+            field := std.builder.declaration(closure, std.pointers.null, wanted)
+            read := std.builder.call(caller, std.builder.path(("std.extract_field" : std.byte_pointer)))
+            std.builder.argument(read, self)
+            std.builder.argument(read, field)
+            read
+        }, { std.builder.parameter(caller, std.pointers.null, wanted) })
+        std.pointers.store(entity_at(passed, i), value)
+        std.pointers.store(index, i `std.add` (1 : std.u32))
+    })
+    pass(caller, function, passed, count)
+    make_callable(closure, caller)
+    closure
+}
+
+// End `body` with a call of `callee` on `count` values.
+pass : (body: compiler.entity, callee: compiler.entity, values: compiler.types.pointer(compiler.entity), count: std.u32) -> void = {
+    line := std.builder.call(body, callee)
+    index := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` count }, {
+        std.builder.argument(line, std.pointers.load(entity_at(values, std.pointers.load(index))))
+        std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
+    })
+    std.builder.return_value(body, line)
+}
+
+make_callable : (closure: compiler.entity, caller: compiler.entity) -> void = {
+    compiler.attributes.set(closure, code(caller))
+    compiler.attributes.set(closure, compiler.attributes.call_hook(compiler.entities.of(code_of_type)))
+    compiler.entities.declare(closure)
+    compiler.entities.declare(caller)
+}
+
+// Copy the parameters of `signature` to `function`, after those it has, writing them down from `values[1]`; the number of them, and one more.
+copy_parameters : (function: compiler.entity, signature: compiler.entity, values: compiler.types.pointer(compiler.entity)) -> std.u32 = {
+    count := compiler.attributes.count(compiler.attributes.parameter, signature)
+    index := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` count }, {
+        i := std.pointers.load(index)
+        copy := std.builder.parameter(function, std.pointers.null, type_of(parameter_at(signature, i)))
+        std.pointers.store(index, i `std.add` (1 : std.u32))
+        std.pointers.store(entity_at(values, i `std.add` (1 : std.u32)), copy)
+    })
+    count `std.add` (1 : std.u32)
+}
+
+erased_type : (signature: compiler.entity) -> compiler.entity = {
+    // One type for every closure of a signature.
+    index := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` compiler.attributes.count(erased_signature) }, {
+        made := compiler.attributes.at(erased_signature, std.pointers.load(index))
+        its_signature := std.extract_field(compiler.attributes.get(made, erased_signature), erased_signature.type_entity)
+        std.if(its_signature `std.is_equal` signature, { compiler.return(made) })
+        std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
+    })
+    file := compiler.entities.this_file()
+    values := std.stack.allocate(compiler.entity, (256 : std.u64))
+
+    // The code's type: the signature, after the environment.
+    code_signature := compiler.entities.create()
+    code_type := std.builder.declaration(file, std.pointers.null, std.builder.path(("type" : std.byte_pointer)))
+    compiler.attributes.set(code_type, compiler.attributes.value((5 : std.u8), code_signature))
+    compiler.attributes.set(code_signature, compiler.attributes.signature(type_of(signature), code_type))
+    environment_parameter := compiler.entities.create()
+    compiler.attributes.set(environment_parameter, compiler.attributes.parent(code_signature))
+    compiler.attributes.set(environment_parameter, compiler.attributes.parameter((0 : std.u8), std.builder.path(("std.byte_pointer" : std.byte_pointer)), compiler.entities.none))
+    add_types(code_signature, signature)
+    compiler.entities.declare(code_type)
+
+    closure := std.builder.aggregate(file, std.pointers.null)
+    pointer_field := std.builder.declaration(closure, std.pointers.null, std.builder.type_from(file, ("compiler.types.function_pointer" : std.byte_pointer), code_type))
+    environment_field := std.builder.declaration(closure, std.pointers.null, std.builder.path(("std.byte_pointer" : std.byte_pointer)))
+
+    caller := std.builder.function(file, std.pointers.null, type_of(signature))
+    self := std.builder.parameter(caller, std.pointers.null, closure)
+    count := copy_parameters(caller, signature, values)
+    pointer := std.builder.call(caller, std.builder.path(("std.extract_field" : std.byte_pointer)))
+    std.builder.argument(pointer, self)
+    std.builder.argument(pointer, pointer_field)
+    environment := std.builder.call(caller, std.builder.path(("std.extract_field" : std.byte_pointer)))
+    std.builder.argument(environment, self)
+    std.builder.argument(environment, environment_field)
+    std.pointers.store(values, environment)
+    pass(caller, pointer, values, count)
+
+    compiler.attributes.set(closure, erased_signature(signature))
+    make_callable(closure, caller)
+    closure
+}
+
+// Add parameters of the types `signature` has to another signature.
+add_types : (into: compiler.entity, signature: compiler.entity) -> void = {
+    count := compiler.attributes.count(compiler.attributes.parameter, signature)
+    index := std.stack.allocate(std.u32)
+    std.pointers.store(index, (0 : std.u32))
+    _ : void = std.while({ std.pointers.load(index) `std.is_less` count }, {
+        copy := compiler.entities.create()
+        compiler.attributes.set(copy, compiler.attributes.parent(into))
+        compiler.attributes.set(copy, compiler.attributes.parameter((0 : std.u8), type_of(parameter_at(signature, std.pointers.load(index))), compiler.entities.none))
+        std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
+    })
+}
+
+// The code of an erased closure: it reads the known one from its environment and calls that.
+erased_code : (known: compiler.entity, erased: compiler.entity) -> compiler.entity = {
+    file := compiler.entities.this_file()
+    signature := std.extract_field(compiler.attributes.get(erased, erased_signature), erased_signature.type_entity)
+    values := std.stack.allocate(compiler.entity, (256 : std.u64))
+    function := std.builder.function(file, std.pointers.null, type_of(signature))
+    environment := std.builder.parameter(function, std.pointers.null, std.builder.path(("std.byte_pointer" : std.byte_pointer)))
+    count := copy_parameters(function, signature, values)
+    pointer := std.builder.typed_call(function, std.builder.type_from(file, ("compiler.types.pointer" : std.byte_pointer), known), std.builder.path(("std.reinterpret_bits" : std.byte_pointer)))
+    std.builder.argument(pointer, environment)
+    self := std.builder.call(function, std.builder.path(("std.pointers.load" : std.byte_pointer)))
+    std.builder.argument(self, pointer)
+    std.pointers.store(values, self)
+    pass(function, std.extract_field(compiler.attributes.get(known, code), code.function), values, count)
+    compiler.entities.declare(function)
+    function
+}

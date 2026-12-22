@@ -117,6 +117,8 @@ def Case.binary (c : Case) : Option Case := do
     "\"".intercalate ((marked.splitOn "\"").map fun part =>
       if part.endsWith ".doir" && !part.endsWith ".bin.doir" then SourceKind.stem part ++ ".bin.doir" else part)
   let files ← c.files.mapM fun (path, bytes) => do
+    -- A file of another language stays as it is (`[I-Language]`).
+    if (SourceKind.ofPath path).isNone then return (path, bytes)
     let text ← String.fromUTF8? bytes
     let read : Files.Read Id := fun _ => some (retarget text).toUTF8
     let .ok ((program, surface), _) := (Files.readFile read path false).run {} | none

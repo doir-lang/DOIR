@@ -1,0 +1,7 @@
+// rejected: AT-Set
+one : () -> std.u32 => (1 : std.u32)
+extend : (function: compiler.entity) -> void = {
+    line := std.builder.constant(function, compiler.entities.of(std.u32), ("2" : std.byte_pointer))
+    compiler.return()
+}
+_ := extend(compiler.entities.of(one))

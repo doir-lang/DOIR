@@ -1,4 +1,5 @@
-// rejected: I-Path
+// A file whose suffix is not DOIR's is one of another language, and this build has no frontend for it.
+// rejected: I-Language
 
 geometry_path : std.byte_pointer = "geometry.ck"
 geometry : namespace = compiler.import(geometry_path)

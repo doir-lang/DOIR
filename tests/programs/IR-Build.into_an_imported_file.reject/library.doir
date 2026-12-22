@@ -1,0 +1,3 @@
+export numbers : namespace = {
+    one : () -> std.u32 => (1 : std.u32)
+}

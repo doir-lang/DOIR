@@ -1,0 +1,3 @@
+// rejected: I-Language
+language "toy" { f x = x; }
+main : (n: std.u32) -> std.u32 => n
