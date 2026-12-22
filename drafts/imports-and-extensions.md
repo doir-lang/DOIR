@@ -32,7 +32,7 @@ An import is one more way to write the block of a namespace.
 geometry_path : std.byte_pointer = "geometry.doir"
 geometry : namespace = compiler.import(geometry_path)
 
-main := (n: std.u64) -> std.u64 => geometry.double(n)
+main : (n: std.u64) -> std.u64 => geometry.double(n)
 ```
 
 `geometry` is a namespace whose members are what `geometry.doir` exports.
@@ -201,14 +201,14 @@ export multiply : (left: std.u64, right: std.u64) -> std.u64
 declarations_path : std.byte_pointer = "declarations.doir"
 wanted : namespace = compiler.import(declarations_path)
 export integer : namespace = {
-    multiply := (left: std.u64, right: std.u64) -> std.u64 = { … wanted.add(…) … }
+    multiply : (left: std.u64, right: std.u64) -> std.u64 = { … wanted.add(…) … }
 }
 
 // target.doir
 _ : namespace = compiler.import(emulated_path)
 integer : namespace = compiler.import(declarations_path)
 integer : namespace = {
-    add := (left: std.u64, right: std.u64) -> std.u64 => …
+    add : (left: std.u64, right: std.u64) -> std.u64 => …
 }
 ```
 

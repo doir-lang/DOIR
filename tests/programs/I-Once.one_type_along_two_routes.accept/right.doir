@@ -1,3 +1,3 @@
 point_path : std.byte_pointer = "./lib/point.doir"
 shapes : namespace = compiler.import(point_path)
-export sum := (p: shapes.point) -> std.u64 => std.extract_field(p, shapes.point.x) `std.add` std.extract_field(p, shapes.point.y)
+export sum : (p: shapes.point) -> std.u64 => std.extract_field(p, shapes.point.x) `std.add` std.extract_field(p, shapes.point.y)

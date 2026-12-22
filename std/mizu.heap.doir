@@ -33,12 +33,12 @@ mizu : namespace = {
     }
 }
 
-add_to := (cell: word_pointer, amount: word) -> void = {
+add_to : (cell: word_pointer, amount: word) -> void = {
     std.pointers.store(cell, std.pointers.load(cell) `std.add` amount)
 }
 
 // A block's size in bytes is the word before it.
-size_of := (allocation: std.byte_pointer) -> word_pointer = {
+size_of : (allocation: std.byte_pointer) -> word_pointer = {
     before := std.pointers.offset(allocation, (-8 : std.i64))
     cell : word_pointer = std.reinterpret_bits(before)
     cell
@@ -47,7 +47,7 @@ size_of := (allocation: std.byte_pointer) -> word_pointer = {
 std : namespace = {
     os : namespace = {
         heap : namespace = {
-            allocate := (bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer = {
+            allocate : (bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer = {
                 state := heap_state_address()
                 next := std.types.field_pointer(state, heap_state.next)
                 end := std.types.field_pointer(state, heap_state.end)
@@ -84,7 +84,7 @@ std : namespace = {
                 allocation
             }
 
-            free := (allocation: std.byte_pointer) -> void = {
+            free : (allocation: std.byte_pointer) -> void = {
                 std.if(std.pointers.is_null(allocation), { compiler.return(nothing) })
                 state := heap_state_address()
                 live := std.types.field_pointer(state, heap_state.live)
@@ -96,7 +96,7 @@ std : namespace = {
                 })
             }
 
-            reallocate := (allocation: std.byte_pointer, bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer = {
+            reallocate : (allocation: std.byte_pointer, bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer = {
                 // The old block stays live while the new one is allocated, as the reference heap counts it.
                 fresh := allocate(bits, alignment_bits)
                 std.if(std.logical_not(std.logical_not(std.pointers.is_null(allocation)) `std.logical_and` std.logical_not(std.pointers.is_null(fresh))), { compiler.return(fresh) })

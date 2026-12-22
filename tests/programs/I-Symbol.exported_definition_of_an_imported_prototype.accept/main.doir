@@ -4,5 +4,5 @@
 
 library_path : std.byte_pointer = "library.doir"
 library : namespace = compiler.import(library_path)
-export scale := (value: std.u64) -> std.u64 => value `std.multiply` (3 : std.u64)
-main := (n: std.u64) -> std.u64 => library.scaled(n)
+export scale : (value: std.u64) -> std.u64 => value `std.multiply` (3 : std.u64)
+main : (n: std.u64) -> std.u64 => library.scaled(n)

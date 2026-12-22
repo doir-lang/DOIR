@@ -14,10 +14,12 @@ plus_program <- _ (statement~decl(decl_sync) _)* !.
 @symbol
 statement <- language_block / plus_declaration / expression_statement
 
+# A named function is its name and signature, then `=>` or a block, the same as a function literal
+# bound to the name.
 # There are no operators, so `name =` can only be a declaration missing its type (fix-it `F-Type`).
 plus_declaration <- visibility:Visibility? name:Identifier (inferred / declared / &'=' ^decl("a declaration needs a type: `name := value` or `name : Type = value`")) statement_end
 inferred <- ':=' ^decl _ value:expr
-declared <- ':' ^decl _ type:plus_type (_ '=' ^decl _ value:expr)?
+declared <- ':' ^decl _ (value:function_literal / type:plus_type (_ '=' ^decl _ value:expr)?)
 expression_statement <- expr statement_end
 statement_end <- location:SourceLocation? end_of_declaration
 

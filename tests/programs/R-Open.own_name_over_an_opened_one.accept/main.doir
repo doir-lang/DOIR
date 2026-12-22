@@ -4,5 +4,5 @@
 
 geometry_path : std.byte_pointer = "geometry.doir"
 _ : namespace = compiler.import(geometry_path)
-double := (value: std.u64) -> std.u64 => value `std.add` (5 : std.u64)
-main := (n: std.u64) -> std.u64 => double(n) `std.add` triple(n)
+double : (value: std.u64) -> std.u64 => value `std.add` (5 : std.u64)
+main : (n: std.u64) -> std.u64 => double(n) `std.add` triple(n)

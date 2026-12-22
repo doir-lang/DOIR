@@ -6,5 +6,5 @@ declarations_path : std.byte_pointer = "declarations.doir"
 user_path : std.byte_pointer = "user.doir"
 _ : namespace = compiler.import(declarations_path)
 user : namespace = compiler.import(user_path)
-double := (value: std.u64) -> std.u64 => value `std.add` value
-main := (n: std.u64) -> std.u64 => user.run(n)
+double : (value: std.u64) -> std.u64 => value `std.add` value
+main : (n: std.u64) -> std.u64 => user.run(n)

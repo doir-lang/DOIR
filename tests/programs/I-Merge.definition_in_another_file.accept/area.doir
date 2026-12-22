@@ -1,2 +1,2 @@
 export area : (side: std.u64) -> std.u64
-export twice := (side: std.u64) -> std.u64 => area(side) `std.add` area(side)
+export twice : (side: std.u64) -> std.u64 => area(side) `std.add` area(side)

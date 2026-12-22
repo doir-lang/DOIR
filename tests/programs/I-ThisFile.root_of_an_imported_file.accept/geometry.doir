@@ -1,6 +1,6 @@
 here : alias = compiler.this_file()
-step := (value: std.u64) -> std.u64 => value `std.add` (10 : std.u64)
+step : (value: std.u64) -> std.u64 => value `std.add` (10 : std.u64)
 export inner : namespace = {
-    step := (value: std.u64) -> std.u64 => value `std.add` (1 : std.u64)
-    both := (value: std.u64) -> std.u64 => step(here.step(value))
+    step : (value: std.u64) -> std.u64 => value `std.add` (1 : std.u64)
+    both : (value: std.u64) -> std.u64 => step(here.step(value))
 }

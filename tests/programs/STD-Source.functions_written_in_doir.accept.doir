@@ -3,7 +3,7 @@
 // outcome: returned 1614:u32
 
 u32 : alias = std.u32
-main := (n: u32) -> u32 = {
+main : (n: u32) -> u32 = {
     sixteen : u32 = 16
     eight : u32 = 8
     twenty : u32 = 20

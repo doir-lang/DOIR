@@ -1,3 +1,3 @@
 // rejected: S-Location
 
-main := () -> std.u32 => (1 : std.u32) <"main.c":12-14:5>
+main : () -> std.u32 => (1 : std.u32) <"main.c":12-14:5>

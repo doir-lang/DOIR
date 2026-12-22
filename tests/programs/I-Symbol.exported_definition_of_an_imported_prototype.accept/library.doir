@@ -1,2 +1,2 @@
 scale : (value: std.u64) -> std.u64
-export scaled := (value: std.u64) -> std.u64 => scale(value) `std.add` (1 : std.u64)
+export scaled : (value: std.u64) -> std.u64 => scale(value) `std.add` (1 : std.u64)

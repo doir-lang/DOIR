@@ -1,7 +1,7 @@
 // outcome: returned 42:u32
 
-twice := (value: std.u32) -> std.u32 => value `std.integer.add` value <"main.c":3:5>
-main := () -> std.u32 = {
+twice : (value: std.u32) -> std.u32 => value `std.integer.add` value <"main.c":3:5>
+main : () -> std.u32 = {
     result := twice((21 : std.u32)) <main.c:7:9>
     result <"main.c":8:2>
 }

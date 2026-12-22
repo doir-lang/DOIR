@@ -1,1 +1,1 @@
-hundred := () -> std.u64 => (100 : std.u64)
+hundred : () -> std.u64 => (100 : std.u64)

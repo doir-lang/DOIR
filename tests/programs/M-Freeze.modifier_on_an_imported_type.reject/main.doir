@@ -3,4 +3,4 @@
 point_path : std.byte_pointer = "point.doir"
 shapes : namespace = compiler.import(point_path)
 _ : type = compiler.types.packed(shapes.point)
-main := (n: std.u64) -> std.u64 => n
+main : (n: std.u64) -> std.u64 => n

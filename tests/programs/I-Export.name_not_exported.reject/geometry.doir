@@ -1,1 +1,1 @@
-double := (value: std.u64) -> std.u64 => value `std.add` value
+double : (value: std.u64) -> std.u64 => value `std.add` value

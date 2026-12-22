@@ -3,6 +3,6 @@
 // outcome: returned 111:u64
 
 piece_path : std.byte_pointer = "lib/piece.doir"
-base := () -> std.u64 => (10 : std.u64)
+base : () -> std.u64 => (10 : std.u64)
 compiler.paste(piece_path)
-main := (n: std.u64) -> std.u64 => step(n) `std.add` deeper.hundred()
+main : (n: std.u64) -> std.u64 => step(n) `std.add` deeper.hundred()

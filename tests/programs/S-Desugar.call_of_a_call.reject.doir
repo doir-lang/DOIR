@@ -1,4 +1,4 @@
 // rejected: S-Call
 
-constant_one := () -> std.u32 => (1 : std.u32)
-main := () -> std.u32 => constant_one()()
+constant_one : () -> std.u32 => (1 : std.u32)
+main : () -> std.u32 => constant_one()()

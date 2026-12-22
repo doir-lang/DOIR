@@ -4,7 +4,7 @@ u64_pointer : type = compiler.types.pointer(u64)
 doir : namespace = {
     trace : (value: u64) -> void
 }
-main := () -> u64 = {
+main : () -> u64 = {
     counter : u64_pointer = std.stack.allocate(u64)
     std.pointers.store(counter, (0 : u64))
     items : u64_pointer = std.collect_while(

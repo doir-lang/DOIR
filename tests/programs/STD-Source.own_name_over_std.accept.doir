@@ -3,6 +3,6 @@
 // outcome: returned 70:u64
 
 std : namespace = {
-    maximum := (left: std.u64, right: std.u64) -> std.u64 => left
+    maximum : (left: std.u64, right: std.u64) -> std.u64 => left
 }
-main := (n: std.u64) -> std.u64 => std.maximum(n, (9 : std.u64)) `std.multiply` std.minimum(n, (10 : std.u64)) `std.add` (21 : std.u64)
+main : (n: std.u64) -> std.u64 => std.maximum(n, (9 : std.u64)) `std.multiply` std.minimum(n, (10 : std.u64)) `std.add` (21 : std.u64)

@@ -1,4 +1,4 @@
 export whole : namespace = {
-    unexport step := (value: std.u64) -> std.u64 => value `std.add` (1 : std.u64)
-    twice := (value: std.u64) -> std.u64 => step(step(value))
+    unexport step : (value: std.u64) -> std.u64 => value `std.add` (1 : std.u64)
+    twice : (value: std.u64) -> std.u64 => step(step(value))
 }

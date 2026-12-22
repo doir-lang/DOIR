@@ -160,8 +160,8 @@ flowchart TD
   - The heap DOIR links into Mizu programs is `std/mizu.heap.doir`, ordinary DOIR, instead of Mizu code written by hand in `10_Machine` (`[M-Heap]`).
     Its code runs more instructions than the hand-written heap did, until a backend optimizes it.
   - Opcode names, in DOIR and in Mizu, come from the constructors' names, and a frozen opcode list is pinned by a fingerprint instead of a second copy.
-  - The specification is 7,033 Lean lines, not counting comments, blank lines or `tools/`, against its budget of 8,000, which stays.
-    That is 127 more than before this work: 393 for files and `std`'s source, less 266 from merging repeated code, the heap and the opcode tables.
+  - The specification is 7,035 Lean lines, not counting comments, blank lines or `tools/`, against its budget of 8,000, which stays.
+    That is 129 more than before this work: 395 for files and `std`'s source, less 266 from merging repeated code, the heap and the opcode tables.
   - Next, in order: `drafts/imports-and-extensions.md`, steps 3 to 6 (attributes, queries and the call hook, the declaration builder, levels and passes).
 - **Operations and safe joins (2026-12-22):** Mizu's 16-byte code units are *operations* (`Operation`, `OperationProgram`, *operation code*), no longer slots; the 64-bit value after a `load_immediate` is an *immediate* (`[MZ-Immediate]`), and a register's 8 bytes in a frame are its *home*.
   - A misused `join` (the main thread, the joining thread, no thread, or a thread another join has taken) traps `invalidJoin` (trap code 8) instead of being undefined; DOIR's `[OS-Thread]` still calls it undefined, which the trap refines.
@@ -303,7 +303,7 @@ Enforced in `/home/j/Dev/DOIR2/` via `tools/budget` (a Creek `constexpr` tool; v
 Comments, documentation, blank lines and tests do not count.
 A line of Lean is therefore a line less of Creek.
 
-The Lean and DOIR written so far take about 17,300 lines: 7,033 for the DOIR specification, 9,514 for Mizu's, 6,790 of them proofs, 571 for the tools and about 130 for `std`.
+The Lean and DOIR written so far take about 17,300 lines: 7,035 for the DOIR specification, 9,514 for Mizu's, 6,790 of them proofs, 571 for the tools and about 130 for `std`.
 That leaves about 82,700 for everything below, enough for the targets (65,500 to 78,500) but not for every row at its ceiling (97,500).
 Any further proof in Lean, such as the end goal, comes out of the same room.
 

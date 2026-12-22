@@ -1,6 +1,6 @@
 doir : namespace = {
     trace : (value: std.u64) -> void
 }
-export same := (T: deduced type, value: T) -> T => value
+export same : (T: deduced type, value: T) -> T => value
 doir.trace((1 : std.u64))
 compiler.halt()

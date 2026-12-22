@@ -22,14 +22,14 @@ std : namespace = {
 }
 
 // `value` when `holds`, and otherwise 0.
-score := (holds: std.u1, value: word) -> word => std.if(holds, { value }, { 0 })
+score : (holds: std.u1, value: word) -> word => std.if(holds, { value }, { 0 })
 
-at := (allocation: std.byte_pointer, index: word) -> word_pointer = {
+at : (allocation: std.byte_pointer, index: word) -> word_pointer = {
     cell : word_pointer = std.reinterpret_bits(std.pointers.offset(allocation, index `std.multiply` eight))
     cell
 }
 
-fill := (allocation: std.byte_pointer, count: word) -> void = {
+fill : (allocation: std.byte_pointer, count: word) -> void = {
     index := std.stack.allocate(word)
     std.pointers.store(index, zero)
     std.while({ std.pointers.load(index) `std.is_less` count }, {
@@ -39,7 +39,7 @@ fill := (allocation: std.byte_pointer, count: word) -> void = {
     })
 }
 
-sum := (allocation: std.byte_pointer, count: word) -> word = {
+sum : (allocation: std.byte_pointer, count: word) -> word = {
     index := std.stack.allocate(word)
     total := std.stack.allocate(word)
     std.pointers.store(index, zero)
@@ -52,7 +52,7 @@ sum := (allocation: std.byte_pointer, count: word) -> word = {
     std.pointers.load(total)
 }
 
-main := () -> std.u64 = {
+main : () -> std.u64 = {
     // A block of one bit is a byte, and the next one is aligned to 256 bytes.
     small := std.os.heap.allocate(one, eight)
     aligned := std.os.heap.allocate((640 : std.u64), (2048 : std.u64))

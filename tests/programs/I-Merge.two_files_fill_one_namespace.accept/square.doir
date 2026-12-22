@@ -1,4 +1,4 @@
 export area : namespace = {
-    square := (side: std.u64) -> std.u64 => side `std.multiply` side
+    square : (side: std.u64) -> std.u64 => side `std.multiply` side
 }
-export corners := () -> std.u64 => (3 : std.u64)
+export corners : () -> std.u64 => (3 : std.u64)

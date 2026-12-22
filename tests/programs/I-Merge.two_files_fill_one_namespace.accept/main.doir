@@ -7,4 +7,4 @@ square_path : std.byte_pointer = "square.doir"
 shapes : namespace = compiler.import(circle_path)
 shapes : namespace = compiler.import(square_path)
 shapes : namespace = compiler.import(square_path)
-main := (n: std.u64) -> std.u64 => shapes.area.circle(n) `std.add` shapes.area.square(n) `std.add` shapes.corners()
+main : (n: std.u64) -> std.u64 => shapes.area.circle(n) `std.add` shapes.area.square(n) `std.add` shapes.corners()

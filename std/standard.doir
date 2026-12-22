@@ -6,17 +6,17 @@ integer_path : std.byte_pointer = "standard.integer.doir"
 
 export std : namespace = {
     // The larger of two values, the left one when neither is larger.
-    maximum := (T: deduced type, left: T, right: T) -> T => std.if(left `std.is_less` right, { right }, { left })
+    maximum : (T: deduced type, left: T, right: T) -> T => std.if(left `std.is_less` right, { right }, { left })
 
     // The smaller of two values, the left one when neither is smaller.
-    minimum := (T: deduced type, left: T, right: T) -> T => std.if(right `std.is_less` left, { right }, { left })
+    minimum : (T: deduced type, left: T, right: T) -> T => std.if(right `std.is_less` left, { right }, { left })
 
     // The value of `lowest` to `highest` nearest to `value`.
-    clamp := (T: deduced type, value: T, lowest: T, highest: T) -> T => value |> maximum(lowest) |> minimum(highest)
+    clamp : (T: deduced type, value: T, lowest: T, highest: T) -> T => value |> maximum(lowest) |> minimum(highest)
 
-    logical_or := (left: std.u1, right: std.u1) -> std.u1 => std.logical_not(std.logical_not(left) `std.logical_and` std.logical_not(right))
+    logical_or : (left: std.u1, right: std.u1) -> std.u1 => std.logical_not(std.logical_not(left) `std.logical_and` std.logical_not(right))
 
-    logical_exclusive_or := (left: std.u1, right: std.u1) -> std.u1 => left `std.integer.is_not_equal` right
+    logical_exclusive_or : (left: std.u1, right: std.u1) -> std.u1 => left `std.integer.is_not_equal` right
 
     integer : namespace = {
         compiler.paste(integer_path)

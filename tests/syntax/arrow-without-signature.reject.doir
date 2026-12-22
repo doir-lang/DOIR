@@ -1,0 +1,2 @@
+// `=>` gives a function its body, so it needs a signature before it.
+limit : std.u64 => 3

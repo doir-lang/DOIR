@@ -7,4 +7,4 @@ paths : namespace = {
 }
 outer_path : alias = paths.outer
 outer : namespace = compiler.import(outer_path)
-main := (n: std.u64) -> std.u64 => outer.inner.double(n)
+main : (n: std.u64) -> std.u64 => outer.inner.double(n)

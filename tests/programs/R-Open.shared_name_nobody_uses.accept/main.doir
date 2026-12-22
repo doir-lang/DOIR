@@ -6,4 +6,4 @@ left_path : std.byte_pointer = "left.doir"
 right_path : std.byte_pointer = "right.doir"
 _ : namespace = compiler.import(left_path)
 _ : namespace = compiler.import(right_path)
-main := (n: std.u64) -> std.u64 => left(n) `std.add` right(n) `std.add` parts.first(n) `std.add` parts.second(n)
+main : (n: std.u64) -> std.u64 => left(n) `std.add` right(n) `std.add` parts.first(n) `std.add` parts.second(n)

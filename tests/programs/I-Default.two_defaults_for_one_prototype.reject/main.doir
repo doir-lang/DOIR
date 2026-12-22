@@ -6,4 +6,4 @@ _ : namespace = compiler.import(left_path)
 _ : namespace = compiler.import(right_path)
 
 shared : (value: std.u64) -> std.u64
-main := (n: std.u64) -> std.u64 => n
+main : (n: std.u64) -> std.u64 => n

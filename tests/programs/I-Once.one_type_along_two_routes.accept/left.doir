@@ -1,3 +1,3 @@
 point_path : std.byte_pointer = "lib/point.doir"
 shapes : namespace = compiler.import(point_path)
-export make := (x: std.u64) -> shapes.point => shapes.point(x, x `std.add` (1 : std.u64))
+export make : (x: std.u64) -> shapes.point => shapes.point(x, x `std.add` (1 : std.u64))

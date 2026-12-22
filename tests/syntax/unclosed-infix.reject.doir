@@ -1,1 +1,1 @@
-increment := (value: T) -> T => value `add 1
+increment : (value: T) -> T => value `add 1

@@ -4,6 +4,6 @@
 doir : namespace = {
     trace : (value: std.u32) -> void
 }
-main := () -> void = {
+main : () -> void = {
     doir.trace((5 : std.u32))
 }

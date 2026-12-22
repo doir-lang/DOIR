@@ -17,7 +17,8 @@ A surface program means what its translation means.
 | `tail f(x)` | `compiler.calls.tail(f, x)` (`[B-Tail]`) |
 | `(3 : T)` | `t : T = 3` (`[S-Literal]`) |
 | `{ …; e }` | a block whose last line is `compiler.block_result(e)` (`[S-Block]`) |
-| `f := (x: T) -> R => e`, `f := (x: T) -> R = { …; e }`, `f : (x: T) -> R = { …; e }` | a function: form 8, ending `compiler.return(e)` |
+| `f : (x: T) -> R => e`, `f : (x: T) -> R = { …; e }` | a function: form 8, ending `compiler.return(e)` |
+| `f := (x: T) -> R => e`, or the literal as an argument | the same function, bound to `f` or to a temporary |
 | `std.if(c, { … })` | `std.if(c, { … }, { compiler.block_result(nothing) })` |
 | `p : compiler.types.pointer(T)` | `t : type = compiler.types.pointer(T)` then `p : t` |
 | `s <"f":L:C>` | `compiler.meta.set_location("f", L, C)` before `s` (`[S-Location]`) |
@@ -221,6 +222,8 @@ partial def statement : Parser SStmt := do
       let t ← plusType
       let s2 ← get
       wsc
+      if let .function ps r := t then
+        if (← lit "=>") then ws; return ← statementEnd (.declaration vis n none (some (.function ps r (← expr))))
       let v ← if (← lit "=") then do ws; some <$> expr else do set s2; pure none
       return ← statementEnd (.declaration vis n (some t) v)
     if (← peek) == some '=' && (← peekAt 1) != some '>' then
@@ -383,7 +386,7 @@ partial def lineFor (name : Name) (ty : TypeExpr) : SExpr → D (List Decl)
     else pure [line name ty (.block (← stmts ss (.of ty)))]
   | .function ps r body => do
     unless ty == .deduce do
-      dfail "S-Function" s!"`{name}` is a function: its type is its signature, `{name} := (…) -> R => …`"
+      dfail "S-Function" s!"`{name}` is a function: its type is its signature, `{name} : (…) -> R => …`"
     let (ds, sig) ← lowerSig ps r
     let ss := match body with
       | .block ss => ss

@@ -14,9 +14,9 @@ emulated_path : std.byte_pointer = "emulated.doir"
 _ : namespace = compiler.import(emulated_path)
 numbers : namespace = compiler.import(declarations_path)
 numbers : namespace = {
-    add := (left: std.u64, right: std.u64) -> std.u64 = {
+    add : (left: std.u64, right: std.u64) -> std.u64 = {
         doir.trace(left)
         left `std.add` right
     }
 }
-main := (n: std.u64) -> std.u64 => numbers.multiply(n, (3 : std.u64))
+main : (n: std.u64) -> std.u64 => numbers.multiply(n, (3 : std.u64))

@@ -1,2 +1,2 @@
-helper := (n: std.u64) -> std.u64 => n `std.multiply` (10 : std.u64)
-export of := (n: std.u64) -> std.u64 => helper(n)
+helper : (n: std.u64) -> std.u64 => n `std.multiply` (10 : std.u64)
+export of : (n: std.u64) -> std.u64 => helper(n)

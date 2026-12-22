@@ -2,8 +2,8 @@
 // outcome: returned 101:u64
 
 here : alias = compiler.this_file()
-scale := (value: std.u64) -> std.u64 => value `std.multiply` (100 : std.u64)
+scale : (value: std.u64) -> std.u64 => value `std.multiply` (100 : std.u64)
 inner : namespace = {
-    scale := (value: std.u64) -> std.u64 => here.scale(value) `std.add` value
+    scale : (value: std.u64) -> std.u64 => here.scale(value) `std.add` value
 }
-main := (n: std.u64) -> std.u64 => inner.scale(n)
+main : (n: std.u64) -> std.u64 => inner.scale(n)

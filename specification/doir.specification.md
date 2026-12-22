@@ -358,7 +358,8 @@ A surface program means what its translation means.
 | `tail f(x)` | `compiler.calls.tail(f, x)` (`[B-Tail]`) |
 | `(3 : T)` | `t : T = 3` (`[S-Literal]`) |
 | `{ …; e }` | a block whose last line is `compiler.block_result(e)` (`[S-Block]`) |
-| `f := (x: T) -> R => e`, `f := (x: T) -> R = { …; e }`, `f : (x: T) -> R = { …; e }` | a function: form 8, ending `compiler.return(e)` |
+| `f : (x: T) -> R => e`, `f : (x: T) -> R = { …; e }` | a function: form 8, ending `compiler.return(e)` |
+| `f := (x: T) -> R => e`, or the literal as an argument | the same function, bound to `f` or to a temporary |
 | `std.if(c, { … })` | `std.if(c, { … }, { compiler.block_result(nothing) })` |
 | `p : compiler.types.pointer(T)` | `t : type = compiler.types.pointer(T)` then `p : t` |
 | `s <"f":L:C>` | `compiler.meta.set_location("f", L, C)` before `s` (`[S-Location]`) |

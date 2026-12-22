@@ -1,1 +1,1 @@
-export double := (value: std.u64) -> std.u64 => value `std.add` value
+export double : (value: std.u64) -> std.u64 => value `std.add` value
