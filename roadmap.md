@@ -174,6 +174,7 @@ flowchart TD
   - Also proved: every operation keeps a store well formed, bringing one store into another loses nothing, and work that made no entities and wrote to different places can be applied in any order, after [Core ECS](https://doi.org/10.1145/3763050).
   - DOIR's pinned attributes are a schema of that library, and the `.bin.doir` codec uses its byte primitives, which took the DOIR specification from 7,035 lines to 6,960.
     The layout of `.bin.doir` itself has not changed; making it a written store is part of `[BIN-Import]`.
+- **License (2026-12-22):** DOIR2, Mizu's `verified` branch and libECRS's `V2` branch are under Apache 2.0 with LLVM exceptions.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:
     - a call with no result returns to an `add x0` of its own code;
