@@ -1,0 +1,15 @@
+name = "borrow-tools"
+version = "0.1.0"
+defaultTargets = ["BorrowTools", "borrow-reference"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[lean_lib]]
+name = "BorrowTools"
+globs = ["BorrowTools.Model"]
+
+[[lean_exe]]
+name = "borrow-reference"
+root = "BorrowTools.BorrowReference"

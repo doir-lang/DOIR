@@ -5,3 +5,4 @@ tools/pegcheck/.dub/
 dub.selections.json
 *.o
 tools/specification/.lake/
+tools/borrow/.lake/
