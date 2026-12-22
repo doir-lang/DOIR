@@ -1,4 +1,4 @@
-import MizuSpecification.«00_Numeric»
+import MizuSpecification.«02_Instructions»
 import MizuSpecification.«01_MemoryModel»
 
 /-!
@@ -150,44 +150,28 @@ inductive OpClass where
   | atomic
   deriving DecidableEq, Repr
 
-/-- Every opcode with its mnemonic, its spelling in `.ir.doir`, in stable order.
-An opcode's position in this list is its id.
-Opcodes added by a later schema version go at the end, so every earlier opcode keeps its id. -/
-def Opcode.table : List (Opcode × String) :=
-  [(.iconst, "iconst"), (.fconst, "fconst"), (.nullptr, "null"), (.add, "add"), (.sub, "sub"),
-   (.mul, "mul"), (.neg, "neg"), (.div, "div"), (.rem, "rem"), (.and, "and"), (.or, "or"),
-   (.xor, "xor"), (.not, "not"), (.shl, "shl"), (.shr, "shr"), (.rotl, "rotl"), (.rotr, "rotr"),
-   (.eq, "eq"), (.ne, "ne"), (.lt, "lt"), (.le, "le"), (.gt, "gt"), (.ge, "ge"),
-   (.addOverflows, "add_overflows"), (.subOverflows, "sub_overflows"),
-   (.mulOverflows, "mul_overflows"), (.widen, "widen"), (.truncate, "truncate"),
-   (.bitcast, "bitcast"), (.fToI, "f_to_i"), (.iToF, "i_to_f"), (.fConvert, "f_convert"),
-   (.fadd, "fadd"), (.fsub, "fsub"), (.fmul, "fmul"), (.fdiv, "fdiv"), (.fneg, "fneg"),
-   (.fsqrt, "fsqrt"), (.feq, "feq"), (.fne, "fne"), (.flt, "flt"), (.fle, "fle"),
-   (.select, "select"), (.alloca, "alloca"), (.load, "load"), (.store, "store"),
-   (.loadVolatile, "load_volatile"), (.storeVolatile, "store_volatile"), (.ptrAdd, "ptr_add"),
-   (.ptrDiff, "ptr_diff"), (.ptrToInt, "ptr_to_int"), (.fieldPtr, "field_ptr"),
-   (.elemPtr, "elem_ptr"), (.globalAddr, "global_addr"), (.fence, "fence"), (.aggMake, "agg_make"),
-   (.aggGet, "agg_get"), (.aggSet, "agg_set"), (.call, "call"), (.callIndirect, "call_indirect"),
-   (.funcAddr, "func_addr"), (.tailCall, "tail_call"), (.tailCallIndirect, "tail_call_indirect"),
-   (.trap, "trap"), (.atomicLoad, "atomic_load"), (.atomicStore, "atomic_store"),
-   (.atomicAdd, "atomic_add"), (.atomicSubtract, "atomic_subtract"), (.atomicAnd, "atomic_and"),
-   (.atomicOr, "atomic_or"), (.atomicXor, "atomic_xor"), (.atomicExchange, "atomic_exchange"),
-   (.atomicMinimum, "atomic_minimum"), (.atomicMaximum, "atomic_maximum"),
-   (.atomicCompareExchange, "atomic_compare_exchange"), (.atomicFloatAdd, "atomic_float_add"),
-   (.atomicFloatSubtract, "atomic_float_subtract"), (.intToPtr, "int_to_ptr")]
-
-def Opcode.all : List Opcode := Opcode.table.map (·.1)
-
-def Opcode.mnemonic (operation : Opcode) : String := (Opcode.table.lookup operation).getD ""
-
-/-- The opcode's stable numeric id, used in `.bin.doir` and the generated header. -/
-def Opcode.id (operation : Opcode) : Nat := Opcode.all.idxOf operation
-
-def Opcode.ofId? (n : Nat) : Option Opcode := Opcode.all[n]?
+/-- The opcodes of schema version 1, in the order of their ids. -/
+def versionOneOpcodes : List Opcode :=
+  [.iconst, .fconst, .nullptr,
+   .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
+   .eq, .ne, .lt, .le, .gt, .ge,
+   .addOverflows, .subOverflows, .mulOverflows,
+   .widen, .truncate, .bitcast, .fToI, .iToF, .fConvert,
+   .fadd, .fsub, .fmul, .fdiv, .fneg, .fsqrt, .feq, .fne, .flt, .fle,
+   .select,
+   .alloca, .load, .store, .loadVolatile, .storeVolatile,
+   .ptrAdd, .ptrDiff, .ptrToInt, .fieldPtr, .elemPtr, .globalAddr, .fence,
+   .aggMake, .aggGet, .aggSet,
+   .call, .callIndirect, .funcAddr, .tailCall, .tailCallIndirect,
+   .trap,
+   .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
+   .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
+   .atomicFloatAdd, .atomicFloatSubtract]
 
 /-- **[IR-Freeze] The opcode set is frozen.**
 
-`frozenOpcodes v` is the opcode list of schema version `v`, written out a second time so that changing `Opcode.all` alone fails `lake build`.
+`frozenOpcodes v` is the opcode list of schema version `v`, in the order of their ids.
+The current version lists every opcode (`Opcode.all_complete`), and a version's list is pinned by its fingerprint, so adding, removing or moving an opcode without a new version fails `lake build`.
 The set is closed: a new operation is a library over these opcodes, a target's primitive bound through `I-Extern`, or a pass that rewrites into them (`[IR-Op]`).
 Changing the set anyway means adding a new schema version here, with its list, and bumping `schemaVersion`, which every `.bin.doir` file records, so a decoder never reads one version's ids as another's.
 
@@ -198,32 +182,28 @@ A version 1 file is therefore not a version 2 file with fewer opcodes, and the d
 The freeze is of the set and the ids.
 The mnemonics, the opcodes' text spellings in `.ir.doir`, are not wire format and may still be renamed without a new version. -/
 def frozenOpcodes : Nat → Option (List Opcode)
-  | 1 => some
-    [.iconst, .fconst, .nullptr,
-     .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
-     .eq, .ne, .lt, .le, .gt, .ge,
-     .addOverflows, .subOverflows, .mulOverflows,
-     .widen, .truncate, .bitcast, .fToI, .iToF, .fConvert,
-     .fadd, .fsub, .fmul, .fdiv, .fneg, .fsqrt, .feq, .fne, .flt, .fle,
-     .select,
-     .alloca, .load, .store, .loadVolatile, .storeVolatile,
-     .ptrAdd, .ptrDiff, .ptrToInt, .fieldPtr, .elemPtr, .globalAddr, .fence,
-     .aggMake, .aggGet, .aggSet,
-     .call, .callIndirect, .funcAddr, .tailCall, .tailCallIndirect,
-     .trap,
-     .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
-     .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
-     .atomicFloatAdd, .atomicFloatSubtract]
-  | 2 => (frozenOpcodes 1).map (· ++ [.intToPtr])
+  | 1 => some versionOneOpcodes
+  | 2 => some (versionOneOpcodes ++ [.intToPtr])
   | _ => none
 
-#guard frozenOpcodes schemaVersion == some Opcode.all
+/-- Every opcode, in stable order: an opcode's position is its id.
+Opcodes added by a later schema version go at the end, so every earlier opcode keeps its id. -/
+def Opcode.all : List Opcode := (frozenOpcodes schemaVersion).getD []
+
 -- 78 opcodes, each listed once, so every id names exactly one opcode.
 #guard Opcode.all.length == 78 && Opcode.all.eraseDups.length == Opcode.all.length
--- Version 2 only appends to version 1, so an opcode of both has the same id in both.
-#guard match frozenOpcodes 1, frozenOpcodes 2 with
-  | some one, some two => one.length == 77 && two.take one.length == one
-  | _, _ => false
+#guard _root_.Mizu.fingerprint versionOneOpcodes == 412840327689102468
+
+/-- Every opcode's mnemonic, its spelling in messages and the generated header: its name in snake_case, but `null`. -/
+def Opcode.mnemonics : List (Opcode × String) := Opcode.all.map fun operation =>
+  (operation, if operation == .nullptr then "null" else _root_.Mizu.snakeCase (toString (repr operation)))
+
+def Opcode.mnemonic (operation : Opcode) : String := (Opcode.mnemonics.lookup operation).getD ""
+
+/-- The opcode's stable numeric id, used in `.bin.doir` and the generated header. -/
+def Opcode.id (operation : Opcode) : Nat := Opcode.all.idxOf operation
+
+def Opcode.ofId? (n : Nat) : Option Opcode := Opcode.all[n]?
 
 def Opcode.cls : Opcode → OpClass
   | .iconst | .fconst | .nullptr => .constant
@@ -319,7 +299,7 @@ def Opcode.pure (operation : Opcode) : Bool := !operation.takesState
 
 theorem Opcode.ids_distinct : Opcode.all.Nodup := by decide
 theorem Opcode.all_complete (operation : Opcode) : operation ∈ Opcode.all := by cases operation <;> decide
-theorem Opcode.mnemonics_distinct : (Opcode.all.map Opcode.mnemonic).Nodup := by decide
+#guard (Opcode.all.map Opcode.mnemonic).eraseDups.length == Opcode.all.length
 
 theorem Opcode.ofId_id (operation : Opcode) : Opcode.ofId? operation.id = some operation := by
   cases operation <;> decide

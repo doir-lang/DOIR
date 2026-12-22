@@ -2497,7 +2497,8 @@ inductive Opcode where
 
 ### **[IR-Freeze] The opcode set is frozen.**
 
-`frozenOpcodes v` is the opcode list of schema version `v`, written out a second time so that changing `Opcode.all` alone fails `lake build`.
+`frozenOpcodes v` is the opcode list of schema version `v`, in the order of their ids.
+The current version lists every opcode (`Opcode.all_complete`), and a version's list is pinned by its fingerprint, so adding, removing or moving an opcode without a new version fails `lake build`.
 The set is closed: a new operation is a library over these opcodes, a target's primitive bound through `I-Extern`, or a pass that rewrites into them (`[IR-Op]`).
 Changing the set anyway means adding a new schema version here, with its list, and bumping `schemaVersion`, which every `.bin.doir` file records, so a decoder never reads one version's ids as another's.
 
@@ -2510,23 +2511,8 @@ The mnemonics, the opcodes' text spellings in `.ir.doir`, are not wire format an
 
 ```lean
 def frozenOpcodes : Nat → Option (List Opcode)
-  | 1 => some
-    [.iconst, .fconst, .nullptr,
-     .add, .sub, .mul, .neg, .div, .rem, .and, .or, .xor, .not, .shl, .shr, .rotl, .rotr,
-     .eq, .ne, .lt, .le, .gt, .ge,
-     .addOverflows, .subOverflows, .mulOverflows,
-     .widen, .truncate, .bitcast, .fToI, .iToF, .fConvert,
-     .fadd, .fsub, .fmul, .fdiv, .fneg, .fsqrt, .feq, .fne, .flt, .fle,
-     .select,
-     .alloca, .load, .store, .loadVolatile, .storeVolatile,
-     .ptrAdd, .ptrDiff, .ptrToInt, .fieldPtr, .elemPtr, .globalAddr, .fence,
-     .aggMake, .aggGet, .aggSet,
-     .call, .callIndirect, .funcAddr, .tailCall, .tailCallIndirect,
-     .trap,
-     .atomicLoad, .atomicStore, .atomicAdd, .atomicSubtract, .atomicAnd, .atomicOr, .atomicXor,
-     .atomicExchange, .atomicMinimum, .atomicMaximum, .atomicCompareExchange,
-     .atomicFloatAdd, .atomicFloatSubtract]
-  | 2 => (frozenOpcodes 1).map (· ++ [.intToPtr])
+  | 1 => some versionOneOpcodes
+  | 2 => some (versionOneOpcodes ++ [.intToPtr])
   | _ => none
 ```
 
@@ -4561,82 +4547,26 @@ inductive Opcode where
   deriving DecidableEq, Repr, Inhabited, Hashable
 ```
 
-### **[MZ-Mnemonic] An instruction's name in text**
+### **[MZ-Freeze] Opcode codes are frozen per module format version.**
 
-: snake_case, as in assembly listings, traces and production Mizu's sources, followed by its modifier as `.` and the scalar, so `add.u32`, `load.u64`, `atomic_add.i32.acquire_release`.
+`frozenOpcodes v` lists the opcodes of format version `v` in code order, pinned by their `fingerprint` so that moving one fails `lake build`.
+A module records its version, so changing an opcode's code, adding an opcode or removing one means adding a version here with its list and making it `moduleFormatVersion`; a decoder then never reads one version's codes as another's.
+The freeze is of the codes, not the mnemonics (`[MZ-Mnemonic]`), which are text and may be renamed without a new version.
+Version 2 appends `yield` to version 1's opcodes, so every opcode of version 1 keeps its code.
 
 ```lean
-def Opcode.mnemonic : Opcode → String
-  | .loadImmediate => "load_immediate"
-  | .addImmediate => "add_immediate"
-  | .select => "select"
-  | .add => "add"
-  | .subtract => "subtract"
-  | .multiply => "multiply"
-  | .divide => "divide"
-  | .remainder => "remainder"
-  | .and => "and"
-  | .or => "or"
-  | .xor => "xor"
-  | .not => "not"
-  | .shiftLeft => "shift_left"
-  | .shiftRight => "shift_right"
-  | .rotateLeft => "rotate_left"
-  | .rotateRight => "rotate_right"
-  | .equal => "equal"
-  | .notEqual => "not_equal"
-  | .less => "less"
-  | .lessEqual => "less_equal"
-  | .extend => "extend"
-  | .floatAdd => "float_add"
-  | .floatSubtract => "float_subtract"
-  | .floatMultiply => "float_multiply"
-  | .floatDivide => "float_divide"
-  | .floatNegate => "float_negate"
-  | .floatSquareRoot => "float_square_root"
-  | .floatEqual => "float_equal"
-  | .floatNotEqual => "float_not_equal"
-  | .floatLess => "float_less"
-  | .floatLessEqual => "float_less_equal"
-  | .floatToInteger => "float_to_integer"
-  | .integerToFloat => "integer_to_float"
-  | .floatConvert => "float_convert"
-  | .load => "load"
-  | .store => "store"
-  | .loadVolatile => "load_volatile"
-  | .storeVolatile => "store_volatile"
-  | .copy => "copy"
-  | .fence => "fence"
-  | .stackAllocate => "stack_allocate"
-  | .stackPush => "stack_push"
-  | .stackPop => "stack_pop"
-  | .readStackPointer => "read_stack_pointer"
-  | .setStackPointer => "set_stack_pointer"
-  | .jump => "jump"
-  | .jumpIf => "jump_if"
-  | .jumpIfNot => "jump_if_not"
-  | .jumpRegister => "jump_register"
-  | .trap => "trap"
-  | .halt => "halt"
-  | .host => "host"
-  | .atomicLoad => "atomic_load"
-  | .atomicStore => "atomic_store"
-  | .atomicAdd => "atomic_add"
-  | .atomicSubtract => "atomic_subtract"
-  | .atomicAnd => "atomic_and"
-  | .atomicOr => "atomic_or"
-  | .atomicXor => "atomic_xor"
-  | .atomicExchange => "atomic_exchange"
-  | .atomicMinimum => "atomic_minimum"
-  | .atomicMaximum => "atomic_maximum"
-  | .atomicCompareExchange => "atomic_compare_exchange"
-  | .atomicFloatAdd => "atomic_float_add"
-  | .atomicFloatSubtract => "atomic_float_subtract"
-  | .fork => "fork"
-  | .join => "join"
-  | .wait => "wait"
-  | .wake => "wake"
-  | .yield => "yield"
+def frozenOpcodes : Nat → Option (List Opcode)
+  | 1 => some versionOneOpcodes
+  | 2 => some (versionOneOpcodes ++ [.yield])
+  | _ => none
+```
+
+### **[MZ-Mnemonic] An instruction's name in text**
+
+: its constructor's name in snake_case, as in assembly listings, traces and production Mizu's sources, followed by its modifier as `.` and the scalar, so `add.u32`, `load.u64`, `atomic_add.i32.acquire_release`.
+
+```lean
+def Opcode.mnemonics : List (Opcode × String) := Opcode.all.map fun o => (o, snakeCase (toString (repr o)))
 ```
 
 ### **[MZ-Inst] An instruction**
@@ -4736,20 +4666,6 @@ It is a magic, the bytes `MIZU`, then the module format version as 4 little-endi
 These are the parts of an operation program (`[MZ-Program]` in `03_Machine`), so a module is what a loader needs to run one.
 Decoding takes no byte on trust: a wrong magic, a version this Mizu does not read, an opcode or modifier code with no meaning, a reserved vector code (`[MZ-VectorReserved]`), a table that runs past the end and bytes after the last table are each an error, never a misread.
 Encoding then decoding gives the module back (`[MZ-ModuleRoundTrip]` in `Proofs/Encoding`).
-
-### **[MZ-Freeze] Opcode codes are frozen per module format version.**
-
-`frozenOpcodes v` lists the opcodes of format version `v` in code order, written out a second time so that changing `Opcode.all` alone fails `lake build`.
-A module records its version, so changing an opcode's code, adding an opcode or removing one means adding a version here with its list and making it `moduleFormatVersion`; a decoder then never reads one version's codes as another's.
-The freeze is of the codes, not the mnemonics (`[MZ-Mnemonic]`), which are text and may be renamed without a new version.
-Version 2 appends `yield` to version 1's opcodes, so every opcode of version 1 keeps its code.
-
-```lean
-def frozenOpcodes : Nat → Option (List Opcode)
-  | 1 => some versionOneOpcodes
-  | 2 => some (versionOneOpcodes ++ [.yield])
-  | _ => none
-```
 
 ## The Machine
 

@@ -157,8 +157,9 @@ flowchart TD
   - A corpus program may be a folder of files.
     `tests/programs` has 177 programs; `doir-reference` and the end goal (`[Goal-Certified]`) take programs of several files.
   - Fixed: two local functions of one name in different branches both ran the first one's body, and a path through an alias of a namespace was refused.
-  - The specification is 7,173 Lean lines, not counting comments, blank lines or `tools/`, against its budget of 8,000, which stays.
-    That is 267 more than before this work: 390 for files and `std`'s source, less 123 from merging repeated code.
+  - Opcode names, in DOIR and in Mizu, come from the constructors' names, and a frozen opcode list is pinned by a fingerprint instead of a second copy.
+  - The specification is 7,151 Lean lines, not counting comments, blank lines or `tools/`, against its budget of 8,000, which stays.
+    That is 245 more than before this work: 390 for files and `std`'s source, less 145 from merging repeated code and the opcode tables.
   - Next, in order: `drafts/imports-and-extensions.md`, steps 3 to 6 (attributes, queries and the call hook, the declaration builder, levels and passes).
 - **Operations and safe joins (2026-12-22):** Mizu's 16-byte code units are *operations* (`Operation`, `OperationProgram`, *operation code*), no longer slots; the 64-bit value after a `load_immediate` is an *immediate* (`[MZ-Immediate]`), and a register's 8 bytes in a frame are its *home*.
   - A misused `join` (the main thread, the joining thread, no thread, or a thread another join has taken) traps `invalidJoin` (trap code 8) instead of being undefined; DOIR's `[OS-Thread]` still calls it undefined, which the trap refines.
