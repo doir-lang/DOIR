@@ -248,7 +248,7 @@ def meaning (sources : Sources) (f : FuncId) (arguments : List Value) (fuel : Na
     some (outcome, events.toList)
 
 /-- A compilation target: the binaries it runs and the model that runs them.
-For the native backend the model is the trusted base of §4.1 (the Sail x86-64 model, the loader and the hardware); for Mizu it is `runMachine`. -/
+For the native backend the model is the trusted base of §4.1 (the model of x86-64 and Linux, and the hardware it describes); for Mizu it is `runMachine`. -/
 structure Target where
   Binary : Type
   run : Binary → FuncId → List Value → (fuel : Nat) → Host → Outcome × List Event

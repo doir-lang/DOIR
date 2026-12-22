@@ -265,10 +265,12 @@ flowchart TD
 
 ### Phase 3 — Native x86-64 JIT/Codegen, ISLE Encoding, Libraries, **Backend Verification** & **100% Phase 16 Oracle** (`~16k–20k` production SLOC)
 - **Deliverables:**
+  0. **Trial of the x86 model, before the backend's design is fixed:** pin a copy of the Lean packages `x86` and `x86-user` of [Rattle's x86 model](https://github.com/anthropics/rattle/tree/main/x86-model), port them to v2's Lean version, and prove one instruction-selection rule and one tiny ELF program against them.
+     If that is not practical, Sail's x86-64 model is the fallback (§4.1).
   1. **Engine #2 — Native x86-64 JIT & AOT Codegen (`~6k–7k` SLOC):** Clean register allocator (explicit register lists, hardware aliases, fixed inputs/outputs/clobbers, strict `tail`, `naked`/`no_red_zone`, scalar/float/vector banks) + W^X native JIT + AOT section placement (`SectionDef` entities, zero `.meta` sidecars) + structured pre/post-register allocation `.bin.doir` dump hook for the external Lean-compiled register-allocation validator.
   2. **Declarative ISLE-Style Isel/Encoding DSL + x86-64 Linux Libraries (`~12k–16.5k` SLOC):** Authored in Creek (`--emit-doir-module`) and/or surface `.doir` using `fp.dynarray(std.u8)` byte writers: `std` (`standard`, `emulated`, `overload` (overload sets on the core call hook: membership relation, viability through comptime `D-Deduce`/type-equivalence queries, swappable ranking policy, diagnostics for no viable member and ambiguity), `fat_pointers`/`fp.string`/`fp.dynarray`, `passes`, **`std/borrow`** ported cleanly onto DOIR v2's RVSDG IR ~2.0k–2.5k SLOC, `optimize`/`aegraph`, `jump_table`, `testing`, **`coverage.doir`** via §5 substrate), `x86-64` ISA + SSE2/AVX2/FMA, System V AMD64 ABI (`abi.x86_64.sysv`), Linux OS (`os.linux`), ELF64 + DWARF v4 + `.eh_frame`/LSDA (`format.elf`), Itanium C++ mangler (`mangle.itanium`), and `frontends/doir_surface.ir.doir`.
   3. **Backend & Optimizer Verification (`verify/` in `/home/j/Dev/DOIR2/` monorepo, external to 100k runtime SLOC) & Hard Anti-Drift CI Gate:**
-     - **VeriISLE-style SMT Rule & Encoder Verifier (`verify/isle_verify/`):** Parses the **exact same `.isle` files** compiled into `bin/doir` (zero hand-copied duplicates) and proves every x86-64 lowering rule AND byte-encoding round-trip (`decode_x86_64(encode(inst)) == semantics(inst)`) in Z3/Bitwuzla against Sail x86-64 semantics.
+     - **VeriISLE-style SMT Rule & Encoder Verifier (`verify/isle_verify/`):** Parses the **exact same `.isle` files** compiled into `bin/doir` (zero hand-copied duplicates) and proves every x86-64 lowering rule AND byte-encoding round-trip (`decode_x86_64(encode(inst)) == semantics(inst)`) in Z3/Bitwuzla against an x86-64 semantics: [Rattle's x86 model](https://github.com/anthropics/rattle/tree/main/x86-model) if the trial below (item 0) succeeds, otherwise Sail's.
      - **[Alive2](https://doi.org/10.1145/3453483.3454030)-style SMT Translation Validator (`verify/doir_tv/`, `--verify-smt`):** Parses the exact `std/aegraph` rewrite rules and validates actual pre/post `.bin.doir` IR emitted by `bin/doir` (`IR_before ⊑ IR_after`) across `std/optimize` and `abi.x86_64.sysv_lower`.
      - **[CompCert](https://doi.org/10.1145/1538788.1538814)-style Verified Regalloc Validator (`verify/regalloc_check/`, ~500 lines in Lean 4):** Proved in Lean 4 against `specification/DoirSpecification/09_Semantics.lean` and **compiled directly from Lean 4 to native/C** (zero manual Creek port to drift!) to run in CI on DOIR2's actual pre/post-register allocation `.bin.doir` dumps, checking register/spill/parallel-move/callee-saved/SysV ABI equivalence across every CFG edge.
      - **`std/borrow` Differential Lockstep:** Every DOIR2 `std/borrow` test & fuzzed function runs in differential lockstep against `specification/DoirSpecification/14_Borrow.lean` (`lake exe borrow-reference`).
@@ -312,6 +314,7 @@ Enforced in `/home/j/Dev/DOIR2/` via `tools/budget` (a Creek `constexpr` tool; v
 
 **What counts (2026-12-22):** the 100,000 lines cover all the code of v2, whatever its language: Lean (specification, proofs and tools, Mizu's included), Creek and DOIR.
 Comments, documentation, blank lines and tests do not count.
+Neither do outside dependencies, such as the x86 model of §4.1; what we write to use one does.
 A line of Lean is therefore a line less of Creek.
 
 The Lean and DOIR written so far take about 18,200 lines: 6,960 for the DOIR specification, 9,514 for Mizu's, 6,790 of them proofs, 1,052 for the entity store's, 724 of them proofs, 573 for the tools and about 130 for `std`.
@@ -407,7 +410,18 @@ The 15-million-line budget beats existing tools (rust-analyzer uses roughly 2–
 
 For any `.ir.doir` program, every binary that `bin/doir --certified` emits refines the Lean specification's meaning of that program.
 This is proved in Lean by composing proved validators.
-The trusted base is written down and kept short: the Lean kernel and compiler, the Sail x86-64 model, the loader, and the hardware.
+The trusted base is written down and kept short: the Lean kernel and compiler, the model of x86-64 and Linux, and the hardware and kernel that the model describes.
+
+**The model (2026-12-22)** is to be [Rattle's x86 model](https://github.com/anthropics/rattle/tree/main/x86-model), which is written in Lean 4.
+- It covers a Linux process as well as the processor: ELF loading, system calls, signals and threads, so the loader is part of the theorem instead of being trusted.
+  Its encoder is proved to decode back to the same instruction.
+- It goes under the native backend only: DOIR's semantics and Mizu stay as they are.
+- It is an outside dependency, pinned at one version, and does not count toward the 100,000 lines.
+- What it leaves to us: proving that DOIR's RC11 atomics compile correctly to its store-buffer memory (TSO), and a program logic beyond its demo's, which has one thread and integer registers.
+- Its authors test it against real chips and Linux but do not prove it, and publish it as a research preview they do not maintain, for Lean 4.33.1; we port the copy we pin.
+- Sail's x86-64 model, with a trusted loader, is the fallback if the trial at the start of Phase 3 fails.
+
+The proofs stay in Lean: Rattle's own proof language, AnTT, is not adopted.
 
 **Stretch goals, not part of the end goal:**
 - verifying Creek's C23 frontend, which needs a formal C23 + Creek semantics;
@@ -453,8 +467,9 @@ Per-compile Alive2 counts as *testing*; optimizer rules get per-rule verificatio
 1. Make the semantics, Lean Mizu and instruction selection total; prove `[M-Refine]` (graph to machine) and verifier progress (verified graphs never get stuck).
 2. Lean backend level 2, with its generic correctness theorem: a second fully verified backend, and a program-verification path for DOIR code.
 3. Prove the flat-memory refinement once: blocks with provenance onto Lean Mizu's flat memory.
-4. Finish the x86-64 chain: the instruction-selection rule driver, proofs for backend `std` primitives, calling-convention semantics, and either a final-binary validator or encoding and ELF writing listed as trusted.
+4. Finish the x86-64 chain on the model of §4.1: the instruction-selection rule driver, proofs for backend `std` primitives, calling-convention semantics, atomics from RC11 to TSO, and encoding and ELF writing checked against the model's decoder and loader.
 5. Compose the theorem and add `--certified`, which runs every validator and refuses to emit on any failure.
+   The gate rechecks the main theorems from scratch with `leanchecker`, and the large definitions are `irreducible` except where a proof unfolds them, which keeps that quick.
 
 ### 4.4 Mizu as a runtime
 
