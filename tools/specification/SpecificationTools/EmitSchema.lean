@@ -26,9 +26,10 @@ def OpClass.name (c : OpClass) : String :=
   | .floatCompare => "floatCompare" | .select => "select" | .memory => "memory"
   | .aggregate => "aggregate" | .call => "call" | .trap => "trap" | .atomic => "atomic"
 
-def FieldKind.cType : FieldKind → String
+/-- Lists and byte strings are held as the number of an interned one. -/
+def cType : Ecrs.FieldKind → String
   | .entity => "uint32_t" | .u8 => "uint8_t" | .u32 => "uint32_t" | .i32 => "int32_t"
-  | .u64 => "uint64_t" | .bytes => "uint32_t"
+  | .u64 => "uint64_t" | .bytes | .entities => "uint32_t"
 
 end Doir
 
@@ -82,13 +83,13 @@ def header : String := Id.run do
   out := out ++ (enumBlock "doir_trap" "uint8_t"
     (Trap.all.map fun t => (s!"DOIR_TRAP_{screaming t.name}", t.code))).toArray
   out := out ++ (enumBlock "doir_attr" "uint16_t"
-    ((AttrDef.core.map fun a => (s!"DOIR_ATTR_{a.name.toUpper}", a.id)) ++
-      [("DOIR_ATTR_FIRST_LIBRARY", AttrDef.firstLibraryId)])).toArray
-  for a in AttrDef.core do
+    ((coreAttributes.map fun a => (s!"DOIR_ATTR_{a.name.toUpper}", a.id)) ++
+      [("DOIR_ATTR_FIRST_LIBRARY", Ecrs.Schema.firstRegistered)])).toArray
+  for a in coreAttributes do
     out := out.push (s!"struct doir_attr_{a.name} " ++ "{" ++
-      (if a.targetKeyed then " /* keyed by target */" else ""))
-    for (f, k) in a.payload do
-      out := out.push s!"    {k.cType} {f};{if k == .bytes then " /* interned bytes */" else ""}"
+      (if a.partitioned then " /* keyed by target */" else ""))
+    for (f, k) in a.fields do
+      out := out.push s!"    {cType k} {f};{if k == .bytes then " /* interned bytes */" else ""}"
     out := out ++ #["};", ""]
   out := out ++ (enumBlock "doir_core_flag" "uint8_t"
     (coreFlags.map fun (n, b) => (s!"DOIR_FLAG_{n.toUpper}", b))).toArray

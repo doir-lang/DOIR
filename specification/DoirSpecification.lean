@@ -5,6 +5,7 @@ import DoirSpecification.«03_Surface»
 import DoirSpecification.«04_Std»
 import DoirSpecification.«05_Lower»
 import MizuSpecification.«00_Numeric»
+import EcrsSpecification.«00_Store»
 import DoirSpecification.«07_Schema»
 import DoirSpecification.«08_Typing»
 import MizuSpecification.«01_MemoryModel»
@@ -16,6 +17,9 @@ import MizuSpecification.«03_Machine»
 import MizuSpecification.«04_Target»
 import DoirSpecification.«10_Machine»
 import DoirSpecification.«11_Files»
+import EcrsSpecification.«01_Changes»
+import EcrsSpecification.«02_Bytes»
+import EcrsSpecification.«03_File»
 import DoirSpecification.«12_Codec»
 import DoirSpecification.«06_Programs»
 import DoirSpecification.«13_Examples»

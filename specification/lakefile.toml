@@ -6,6 +6,10 @@ defaultTargets = ["DoirSpecification"]
 name = "mizu-specification"
 path = "../mizu/specification"
 
+[[require]]
+name = "ecrs-specification"
+path = "../libECRS/specification"
+
 [leanOptions]
 autoImplicit = false
 relaxedAutoImplicit = false

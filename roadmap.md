@@ -168,6 +168,12 @@ flowchart TD
   - `[MZ-Safe]` is stronger: a run of valid operation code, on a host that binds its prototypes, never ends in a fault *or undefined behaviour* (`OperationProgram.run_not_fault`), since operation code reserves no frames of virtual code (`Shared.Plain`).
   - The proofs are 6,790 lines.
   - Open: whether DOIR's thread handles become linear types, which would reject a double join when compiling; DOIR is to get linear types, but threads are not committed to them.
+- **The entity store has a specification (2026-12-22):** libECRS has a branch `V2`, a submodule here at `libECRS/`, which specifies the store in Lean as Mizu's `verified` branch does the machine, and knows nothing of DOIR.
+  - A store is a finite map from a component, a partition and an entity to plain data, with a schema (`[EC-Store]`); pages, pools and speed are left to the implementation, which Phase 1 writes on the same branch and tests against it.
+  - Its file format is there too (`[EC-Layout]`), and every well-formed store is proved to read back equal (`[EC-RoundTrip]`).
+  - Also proved: every operation keeps a store well formed, bringing one store into another loses nothing, and work that made no entities and wrote to different places can be applied in any order, after [Core ECS](https://doi.org/10.1145/3763050).
+  - DOIR's pinned attributes are a schema of that library, and the `.bin.doir` codec uses its byte primitives, which took the DOIR specification from 7,035 lines to 6,960.
+    The layout of `.bin.doir` itself has not changed; making it a written store is part of `[BIN-Import]`.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:
     - a call with no result returns to an `add x0` of its own code;
@@ -234,7 +240,7 @@ flowchart TD
 - **Location:** `/home/j/Dev/DOIR2/` (fresh git repository, `tools/budget` (a Creek `constexpr` tool; v2 has no Python) + `lake build` CI gates wired from day 1, built via Stage-0 `bin/creek --target=c11 -> clang -O2 -g -fsanitize=address,undefined` with `[[creek::borrow_checked]]` enforced on `DOIR2` modules!).
 - **Deliverables:**
   1. **`base/` (`~2.5k` SLOC):** `[[creek::must_consume]] Arena` with **monotonic-append `alloc`** (borrowing `const Arena * [[creek::lifetime(a)]]` via tiny `[[creek::unsafe]]` bump so multiple live allocations coexist while `destroy()` move & `reset()` exclusive `Arena *` statically reject dangling refs) + **`[[creek::must_consume]] ArenaScope`** (`scope()` / `defer s->end()`) pinning scratch lifetimes, `SmallBuffer` (`alloca` + arena/heap fallback), Odin/Jai-style ambient `Allocator` + self-describing custom header, `fp.pointer` / `fp.string` / `fp.dynarray` (`Vec(T)`), `PagedVec(T)`, `Map(K, V)`, `Interner`, `BitSet`, `StringBuilder`, Ariadne diagnostic renderer (`OriginMap` + multi-span hints), and UTF-8 interactive `io.reader` (for REPLs).
-  2. **`ecs/` (`~3k` SLOC):** `[[creek::must_consume]]` Paged Sparse-Set ECS (`sparse[entity >> 12]`, POD value-copy reads `ecs->copy(C, id)` + disjoint per-storage `ecs->storage(C)` borrows for effortless borrow-checker ergonomics), 20-byte `TreeLinks`, 8-byte `SliceRef` pools, strictly POD+handle components (zero destructors), Creek `constexpr for` reflection for automatic hashing/equality/debug-print/portable little-endian `.bin.doir` serialization conforming directly to `specification/DoirSpecification/07_Schema.lean`'s pinned `AT-Core` IDs & wire layout (remapping `EntityId`s ONLY at `.bin.doir` boundaries — zero `Relates`, zero `.meta`/blob sidecars!), native `(EntityId, ComponentId, TargetId)` component-granularity revisions, arena-backed `ScratchOverlay` for speculative probes, and `creek::Distinct(uint32_t)` typed IDs (`NodeId`, `DeclId`, `TypeId`, `BlockId`, `InstId`, `QueryId`).
+  2. **The entity store, in `libECRS/` on branch `V2` beside its specification (`~3k` SLOC):** `[[creek::must_consume]]` Paged Sparse-Set ECS (`sparse[entity >> 12]`, POD value-copy reads `ecs->copy(C, id)` + disjoint per-storage `ecs->storage(C)` borrows for effortless borrow-checker ergonomics), 20-byte `TreeLinks`, 8-byte `SliceRef` pools, strictly POD+handle components (zero destructors), Creek `constexpr for` reflection for automatic hashing/equality/debug-print/portable little-endian `.bin.doir` serialization conforming directly to `specification/DoirSpecification/07_Schema.lean`'s pinned `AT-Core` IDs & wire layout (remapping `EntityId`s ONLY at `.bin.doir` boundaries — zero `Relates`, zero `.meta`/blob sidecars!), native `(EntityId, ComponentId, TargetId)` component-granularity revisions, arena-backed `ScratchOverlay` for speculative probes, and `creek::Distinct(uint32_t)` typed IDs (`NodeId`, `DeclId`, `TypeId`, `BlockId`, `InstId`, `QueryId`).
   3. **Skeleton `include/doir.h` + CLI harness** so the `doir-reference` corpus can drive `DOIR2` immediately.
 - **Gate:** Unit tests + randomized ECS/overlay/serialization fuzz tests pass under `clang -fsanitize=address,undefined` with 0 leaks, and `.bin.doir` round-trips cleanly into `specification/DoirSpecification/07_Schema.lean`'s Lean decoder.
 
@@ -303,8 +309,8 @@ Enforced in `/home/j/Dev/DOIR2/` via `tools/budget` (a Creek `constexpr` tool; v
 Comments, documentation, blank lines and tests do not count.
 A line of Lean is therefore a line less of Creek.
 
-The Lean and DOIR written so far take about 17,300 lines: 7,035 for the DOIR specification, 9,514 for Mizu's, 6,790 of them proofs, 571 for the tools and about 130 for `std`.
-That leaves about 82,700 for everything below, enough for the targets (65,500 to 78,500) but not for every row at its ceiling (97,500).
+The Lean and DOIR written so far take about 18,200 lines: 6,960 for the DOIR specification, 9,514 for Mizu's, 6,790 of them proofs, 1,052 for the entity store's, 724 of them proofs, 573 for the tools and about 130 for `std`.
+That leaves about 81,800 for everything below, enough for the targets (65,500 to 78,500) but not for every row at its ceiling (97,500).
 Any further proof in Lean, such as the end goal, comes out of the same room.
 
 | Layer in `/home/j/Dev/DOIR2/` | `DOIRprototype` Today | `DOIR2` Target | Ceiling |
@@ -317,7 +323,7 @@ Any further proof in Lean, such as the end goal, comes out of the same room.
 | Clean-Sheet `creek` v2 (`source` + `creek.peg` + `creek_stdlib.ck`) | `54,966` | **~18k–20k** | `<= 24.0k` |
 | Shared ECRS Creek + DOIR LSP + Zero-TLS JSON-RPC | `4,440` *(+3k HTTP)* | **~4.5k–5.3k** | `<= 6.5k` |
 | **Total Complete x86-64 Linux Creek Stack + Borrow Checker + LSP** | **`241,701`** | **~65.5k–78.5k** | **`<= 100,000`** |
-| *`specification/` & `verify/`, counted in the 100,000 but not in the rows above (Literate Lean 4 Core Specification `specification/*.lean` + `doir.specification.md` renderer + VeriISLE/`doir-tv` SMT + Lean-compiled register-allocation validator)* | *—* | *about 17.3k today* | *not linked into runtime* |
+| *`specification/` & `verify/`, counted in the 100,000 but not in the rows above (Literate Lean 4 Core Specification `specification/*.lean` + `doir.specification.md` renderer + VeriISLE/`doir-tv` SMT + Lean-compiled register-allocation validator)* | *—* | *about 18.2k today* | *not linked into runtime* |
 
 
 ### 3.1 Speed, memory and size budgets

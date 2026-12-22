@@ -235,6 +235,7 @@ A real `std.emulated` pastes nothing and names no target, so every target shares
   - A generic function has no graph until it is used, so its lines are stored as declarations.
   - **[BIN-Import] Importing the binary is importing the source:** a program means the same whether it imports `a.ir.doir` or the `a.bin.doir` made from it.
     The corpus can check that for every program of several files.
+  - The file is then a store written by libECRS (`[EC-Layout]`), whose round trip is proved, and importing brings it into the program's store (`[EC-Append]`).
   - It comes right after step 3, which gives the specification entities and attributes to write out.
 
 ---
@@ -273,10 +274,11 @@ Memory layout, and how an engine keeps and updates answers, are not described.
 
 **The store (D10).**
 
-- The specification says what the store means: a finite map from a component and an entity to a payload of plain data, whose fields the schema gives (`AttrDef`).
+- The specification says what the store means: a finite map from a component and an entity to a payload of plain data, whose fields the schema gives.
+  It is a library of its own, libECRS on branch `V2`, which knows nothing of DOIR (`[EC-Store]`).
   Reading, attaching and removing are operations on that map, and going through a component's entities is in entity order, so every engine answers alike.
 - Pages, pools, handles and layout in memory are the compiler's business, and tests compare it with the map.
-- Attributes, queries, the builder and `.bin.doir` all need this same map, so it comes first in step 3.
+- Attributes, queries, the builder and `.bin.doir` all need this same map, so it came first; *done.*
 - Waiting until DOIR can be translated to Lean would leave Phase 1's store and file format with nothing to be checked against, and a specification translated from the implementation repeats its mistakes.
   That translation has another use: proving that the real store behaves as the map.
 
@@ -453,6 +455,6 @@ Each step ends with worked programs in the corpus, so the engines have an oracle
 Steps 1 to 5 are wanted before the Phase 2 core is designed; step 6 before its pass manager is.
 
 **Size.**
-The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at about 7,030.
+The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at 6,960.
 Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the closures, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
 A step that does not fit is a question of what to cut, not of a larger budget.

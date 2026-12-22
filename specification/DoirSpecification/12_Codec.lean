@@ -1,4 +1,5 @@
 import DoirSpecification.«07_Schema»
+import EcrsSpecification.«03_File»
 
 /-!
 # The `.bin.doir` Wire Layout
@@ -11,13 +12,12 @@ This module defines the layout by an encoder and a decoder; the compiler's codec
 
 namespace Doir
 open _root_.Mizu
+open _root_.Ecrs (uleb sleb encodeString encodeList encodeFlag Decoder readByte endOfFile fileFuel readUleb readSleb readFlag
+  readList readString readMagic)
 
 /-- **[BIN-Layout] The `.bin.doir` layout.**
 
-All integers are LEB128: unsigned values as ULEB128, signed immediates as SLEB128.
-A string is its byte length followed by its UTF-8 bytes.
-A list is its length followed by its elements.
-A flag is one byte, 0 or 1.
+Numbers, strings, lists and flags are written as the entity store writes them (`[EC-Bytes]`); immediates are signed, and every other integer is not.
 
 ```
 file     := magic version types globals functions
@@ -47,26 +47,6 @@ Bytes after the last function are an error. -/
 def binMagic : List UInt8 := [0x44, 0x4F, 0x49, 0x52, 0x42, 0x49, 0x4E, 0x00]
 
 /-! ## Encoding -/
-
-def uleb (n : Nat) : List UInt8 :=
-  if h : n < 128 then [UInt8.ofNat n] else UInt8.ofNat (n % 128 + 128) :: uleb (n / 128)
-termination_by n
-decreasing_by omega
-
-def sleb (i : Int) : List UInt8 :=
-  let byte := i % 128          -- in 0..127 (Int.emod is non-negative)
-  let rest := (i - byte) / 128
-  let done := (rest == 0 && byte < 64) || (rest == -1 && byte ≥ 64)
-  if h : done then [UInt8.ofNat byte.toNat] else UInt8.ofNat (byte.toNat + 128) :: sleb rest
-termination_by i.natAbs
-decreasing_by
-  simp only [done, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  omega
-
-def encodeString (s : String) : List UInt8 := let bs := s.toUTF8.data.toList; uleb bs.length ++ bs
-def encodeList {α : Type} (f : α → List UInt8) (xs : List α) : List UInt8 :=
-  uleb xs.length ++ xs.flatMap f
-def encodeFlag (b : Bool) : List UInt8 := [if b then 1 else 0]
 
 def encodeTy : Ty → List UInt8
   | .int w s => [0] ++ uleb w ++ encodeFlag s
@@ -123,69 +103,6 @@ def encodeModule (m : Module) : ByteArray :=
 
 /-! ## Decoding -/
 
-/-- A decoder reads from a byte array at a position, failing with a message. -/
-abbrev Decoder := StateT Nat (ReaderT ByteArray (Except String))
-
-def Decoder.exec {α : Type} (d : Decoder α) (bytes : ByteArray) : Except String α := do
-  let (a, pos) ← (StateT.run d 0).run bytes
-  if pos == bytes.size then pure a
-  else throw s!"[BIN-Layout] {bytes.size - pos} unexpected bytes after the module at offset {pos}"
-
-def readByte : Decoder UInt8 := do
-  let bytes ← read
-  let pos ← get
-  if h : pos < bytes.size then
-    set (pos + 1); pure bytes[pos]
-  else throw s!"[BIN-Layout] the file ends at offset {pos} in the middle of a value"
-
-/-- The error of a value cut off by the end of the file. -/
-def endOfFile {α : Type} : Decoder α := do
-  throw s!"[BIN-Layout] the file ends at offset {← get} in the middle of a value"
-
-/-- Readers of values of unbounded length (LEB128 numbers, nested regions) take fuel to be total.
-Every step consumes at least one byte, so the byte count of the file is always enough: running out of fuel means the file ended. -/
-def fileFuel : Decoder Nat := do pure (← read).size
-
-def readUleb : Decoder Nat := do go (← fileFuel) 0 1
-where
-  go : Nat → Nat → Nat → Decoder Nat
-    | 0, _, _ => endOfFile
-    | fuel + 1, acc, scale => do
-      let b ← readByte
-      let acc := acc + (b.toNat % 128) * scale
-      if b.toNat < 128 then pure acc else go fuel acc (scale * 128)
-
-def readSleb : Decoder Int := do go (← fileFuel) 0 1
-where
-  go : Nat → Int → Nat → Decoder Int
-    | 0, _, _ => endOfFile
-    | fuel + 1, acc, scale => do
-      let b ← readByte
-      let acc := acc + ((b.toNat % 128 : Nat) : Int) * scale
-      if b.toNat < 128 then
-        pure (if b.toNat % 128 ≥ 64 then acc - (scale * 128 : Nat) else acc)
-      else go fuel acc (scale * 128)
-
-def readFlag : Decoder Bool := do
-  match (← readByte) with
-  | 0 => pure false
-  | 1 => pure true
-  | b => throw s!"[BIN-Layout] expected a flag byte 0 or 1, found {b}"
-
-/-- Read `count` values. -/
-def readCount {α : Type} (d : Decoder α) : Nat → Decoder (List α)
-  | 0 => pure []
-  | count + 1 => do let x ← d; let xs ← readCount d count; pure (x :: xs)
-
-def readList {α : Type} (d : Decoder α) : Decoder (List α) := do
-  readCount d (← readUleb)
-
-def readString : Decoder String := do
-  let bytes ← readList readByte
-  match String.fromUTF8? ⟨bytes.toArray⟩ with
-  | some s => pure s
-  | none => throw "[BIN-Layout] a string is not valid UTF-8"
-
 def readTy : Decoder Ty := do
   match (← readByte) with
   | 0 => do pure (.int (← readUleb) (← readFlag))
@@ -193,18 +110,18 @@ def readTy : Decoder Ty := do
     match (← readByte) with
     | 0 => pure (.float .f32)
     | 1 => pure (.float .f64)
-    | b => throw s!"[BIN-Layout] unknown float format {b}"
+    | b => throw s!"unknown float format {b}"
   | 2 => pure .ptr
   | 3 => do pure (.agg (← readUleb))
   | 4 => pure .void
   | 5 => pure .state
-  | t => throw s!"[BIN-Layout] unknown type tag {t}"
+  | t => throw s!"unknown type tag {t}"
 
 def readOpcode : Decoder Opcode := do
   let n ← readUleb
   match Opcode.ofId? n with
   | some operation => pure operation
-  | none => throw s!"[BIN-Layout] unknown opcode {n}"
+  | none => throw s!"unknown opcode {n}"
 
 def readBinding : Decoder (VarId × Ty) := do pure ((← readUleb), (← readTy))
 
@@ -222,7 +139,7 @@ def readNodeWith : Nat → Decoder Node
     | 1 => pure (.gamma (← readUleb) (← readList readSleb) (← readList readUleb) (← readList (readRegionWith fuel))
         (← readList readBinding))
     | 2 => pure (.theta (← readList readUleb) (← readRegionWith fuel) (← readList readBinding))
-    | k => throw s!"[BIN-Layout] unknown node kind {k}"
+    | k => throw s!"unknown node kind {k}"
 end
 
 def readRegion : Decoder Region := do readRegionWith (← fileFuel)
@@ -235,20 +152,13 @@ def readAgg : Decoder AggDef := do
   let name ← readString
   let fields ← readList readTy
   let flags ← readByte
-  if flags > 3 then throw s!"[BIN-Layout] unknown aggregate flags {flags}"
+  if flags > 3 then throw s!"unknown aggregate flags {flags}"
   let align ← readUleb
   pure { name, fields, packed := flags % 2 == 1, union := flags / 2 == 1,
          alignBits := if align == 0 then none else some (align - 1) }
 
 def readGlobal : Decoder Global := do
   pure { name := ← readString, ty := ← readTy, readOnly := ← readFlag, init := ← readList readByte }
-
-/-- Read exactly the bytes `expected`. -/
-def readMagic : List UInt8 → Decoder Unit
-  | [] => pure ()
-  | expected :: rest => do
-    if (← readByte) != expected then throw "[BIN-Layout] not a .bin.doir file (bad magic)"
-    readMagic rest
 
 /-- **[BIN-Version] A reader reads exactly its own schema version.**
 
@@ -263,7 +173,7 @@ def checkVersion (version : Nat) : Except String Unit :=
 
 /-- Decode a `.bin.doir` file. -/
 def decodeModule (bytes : ByteArray) : Except String Module :=
-  Decoder.exec (do
+  Except.mapError (fun message => if message.startsWith "[" then message else s!"[BIN-Layout] {message}") <| Decoder.exec (do
     readMagic binMagic
     let v ← readUleb
     match checkVersion v with
@@ -279,9 +189,6 @@ def roundTrips (m : Module) : Bool :=
   | .ok m' => m' == m
   | .error _ => false
 
-#guard (Decoder.exec readUleb ⟨(uleb 624485).toArray⟩).toOption == some 624485
-#guard [0, 1, 63, 64, -1, -64, -65, 127, -128, 1000000, -1000000, 2^63, -(2^63)].all
-  fun (i : Int) => (Decoder.exec readSleb ⟨(sleb i).toArray⟩).toOption == some i
 #guard roundTrips {
   types := [{ name := "pair", fields := [.u8, .ptr], alignBits := some 128 },
             { name := "bits", fields := [.u1], packed := true }],

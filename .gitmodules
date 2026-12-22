@@ -2,3 +2,7 @@
 	path = mizu
 	url = https://github.com/doir-lang/mizu
 	branch = verified
+[submodule "libECRS"]
+	path = libECRS
+	url = https://github.com/doir-lang/libECRS
+	branch = V2

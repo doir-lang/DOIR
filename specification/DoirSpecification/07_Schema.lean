@@ -1,5 +1,6 @@
 import MizuSpecification.«02_Instructions»
 import MizuSpecification.«01_MemoryModel»
+import EcrsSpecification.«00_Store»
 
 /-!
 # The Graph Schema
@@ -381,22 +382,10 @@ def Module.agg? (m : Module) (i : Nat) : Option AggDef := m.types[i]?
 
 /-! ## Pinned attributes
 
-The entity store holds attributes as plain-data components.
+The entity store holds attributes as components (`[EC-Component]`), so the pinned ones are a schema.
+A partitioned one is keyed by target: each target's facts are in a partition of its own.
 Core attributes have pinned ids so every library, pass and `.bin.doir` file agrees on them; library attributes are allocated ids from 64 upward when the library is loaded.
 -/
-
-/-- The kind of a field in an attribute payload. -/
-inductive FieldKind where
-  | entity | u8 | u32 | i32 | u64 | bytes
-  deriving DecidableEq, Repr
-
-/-- A pinned attribute: its id, name, payload, and whether it is keyed by target. -/
-structure AttrDef where
-  id : Nat
-  name : String
-  payload : List (String × FieldKind)
-  targetKeyed : Bool := false
-  deriving Repr
 
 /-- **[AT-Core] The pinned core attributes.**
 
@@ -407,7 +396,7 @@ No attribute owns memory or has a destructor, so the store can copy, hash, compa
 `location` carries both ends of a span (`end_line`, `end_column`), which source-based coverage needs.
 `region_role` records which surface construct a region came from (`if_then`, `if_else`, `switch_case`, `loop_body`).
 `extra_successor` belongs to the backend's private control-flow graph, never to DOIR IR. -/
-def AttrDef.core : List AttrDef :=
+def coreAttributes : Ecrs.Schema :=
   [ ⟨1, "location", [("file", .bytes), ("byte_start", .u64), ("byte_end", .u64),
       ("line", .u32), ("column", .u32), ("end_line", .u32), ("end_column", .u32)], false⟩,
     ⟨2, "flags", [("bits", .u64)], false⟩,
@@ -431,12 +420,8 @@ def AttrDef.core : List AttrDef :=
     ⟨19, "no_alias", [("scope", .entity)], false⟩,
     ⟨20, "alias_scope", [("scope", .entity)], false⟩ ]
 
-/-- The first id a library attribute may receive. -/
-def AttrDef.firstLibraryId : Nat := 64
-
-theorem AttrDef.core_ids_distinct : (AttrDef.core.map (·.id)).Nodup := by decide
-theorem AttrDef.core_ids_reserved :
-    AttrDef.core.all (fun a => 0 < a.id && a.id < AttrDef.firstLibraryId) = true := by decide
+theorem coreAttributes_valid : coreAttributes.valid = true := by decide
+theorem coreAttributes_reserved : coreAttributes.all (·.id < Ecrs.Schema.firstRegistered) = true := by decide
 
 /-- **[AT-Flags] Level-0 flags are language-agnostic.**
 

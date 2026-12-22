@@ -181,6 +181,7 @@ def main : IO UInt32 := do
     return 1
   let mut sentences := (← leanSentenceProblems "DoirSpecification") ++
     (← leanSentenceProblems "../mizu/specification/MizuSpecification") ++
+    (← leanSentenceProblems "../libECRS/specification/EcrsSpecification") ++
     (← leanSentenceProblems "../tools/specification/SpecificationTools")
   for path in ["../roadmap.md", "../doir-v2-notes.md", "../minimal-core-specification.md", "../README.md", "../STYLE.md"] do
     sentences := sentences ++ (← markdownSentenceProblems path)
