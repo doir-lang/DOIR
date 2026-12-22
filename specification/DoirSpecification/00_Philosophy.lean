@@ -94,7 +94,8 @@ The names are fixed; there is no `.doirp` and no "DOIR+".
   Embedded as `language "doir-ir"`, language-server id `doir-ir`.
   Its `std`-level code is an RVSDG (`[X-Lower]`).
 - `.bin.doir` is a **serialized binary module** with no sidecar files.
-  In this revision its layout (`[BIN-Layout]`) serializes the graph form of `std`-level code.
+  It is the entity store written out: every entity with its components, its name among them (`[AT-Core]`).
+  In this revision its layout (`[BIN-Layout]`) covers one part of that, the graph form of `std`-level code.
 
 Surface DOIR lowers to DOIR IR, and DOIR IR to its graph. -/
 inductive SourceKind where

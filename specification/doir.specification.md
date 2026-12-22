@@ -90,7 +90,8 @@ The names are fixed; there is no `.doirp` and no "DOIR+".
   Embedded as `language "doir-ir"`, language-server id `doir-ir`.
   Its `std`-level code is an RVSDG (`[X-Lower]`).
 - `.bin.doir` is a **serialized binary module** with no sidecar files.
-  In this revision its layout (`[BIN-Layout]`) serializes the graph form of `std`-level code.
+  It is the entity store written out: every entity with its components, its name among them (`[AT-Core]`).
+  In this revision its layout (`[BIN-Layout]`) covers one part of that, the graph form of `std`-level code.
 
 Surface DOIR lowers to DOIR IR, and DOIR IR to its graph.
 
@@ -5965,7 +5966,7 @@ The path of an import or a paste is a name bound to a string literal, or an alia
 - It is relative to the folder of the file the line is written in, unless it starts with `/`.
 - `.` and `..` are worked out in the text, so two spellings of one file, `a.doir` and `lib/../a.doir`, are one file.
 - Its suffix says how it is read (`[X-Suffix]`).
-  A `.bin.doir` cannot be imported yet: its layout holds only the graph, with no names or types to import (`[BIN-Layout]`).
+  A `.bin.doir` cannot be imported yet: the layout this revision defines names a file's functions, globals and types, but leaves out its namespaces, exports, constants and generic functions (`[BIN-Layout]`).
 - A file that does not exist is an error at the line that names it.
 
 ```lean
@@ -6137,6 +6138,8 @@ def mizuCertified : Prop :=
 ## The `.bin.doir` Wire Layout
 
 A `.bin.doir` file is a module in a portable, position-addressed binary layout.
+This revision defines the part that runs: a module's functions, globals and aggregate types, each with its name, and the functions' graphs.
+The declarations around them, which an import needs, are components of the same store and are not laid out yet (`[I-Path]`).
 This module defines the layout by an encoder and a decoder; the compiler's codec is generated from the same constants (`[Schema-Single]`), and the reference interpreter reads modules through `decodeModule`, so the compiler and the specification read the same bytes the same way.
 
 ### **[BIN-Layout] The `.bin.doir` layout.**

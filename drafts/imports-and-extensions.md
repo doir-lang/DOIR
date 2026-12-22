@@ -17,6 +17,7 @@ Part 2 is an outline, and nothing of it is in the specification yet.
 | D7 | Does the language have library-defined queries? | Yes: a marked pure function that may own attributes |
 | D8 | What does a pass rewrite, declarations or the graph? | The graph; frontends build declarations |
 | D9 | Do closures belong in the core? | No: a `std` library, `std.closures`, over the call hook and the declaration builder |
+| D10 | Does the specification define the entity store? | Its meaning, as a map from component and entity to plain data; not its pages, pools or speed |
 
 D1, D5 and D8 shape everything else, so they are the ones to argue with first.
 
@@ -228,7 +229,13 @@ A real `std.emulated` pastes nothing and names no target, so every target shares
 - **Short names inside `std`.**
   Its source writes `std.integer.add` in full even inside `std.integer`, because the core's functions have no declarations to look up.
 - **Importing a `.bin.doir`.**
-  Its layout holds only the graph, without names, types or generic functions to import, so this needs the format extended.
+  The format is the entity store written out, so a declaration's name is a component like any other (`[AT-Core]` pins `name` as 3 and `symbol_name` as 4).
+  The specification's layout covers only the graph so far: it names functions, globals and types, but has no namespaces, exports, constants or generic functions.
+  - The file becomes a list of entities with their components, and a function's graph is one of them.
+  - A generic function has no graph until it is used, so its lines are stored as declarations.
+  - **[BIN-Import] Importing the binary is importing the source:** a program means the same whether it imports `a.ir.doir` or the `a.bin.doir` made from it.
+    The corpus can check that for every program of several files.
+  - It comes right after step 3, which gives the specification entities and attributes to write out.
 
 ---
 
@@ -263,6 +270,15 @@ Memory layout, and how an engine keeps and updates answers, are not described.
   Fields, parameters, sizes and names are attributes, and `std` wraps them in friendlier functions.
 - **When it is legal:** code reads its own file as it stands at that line, and anything imported or lower only once finished.
   It writes only to what is not finished.
+
+**The store (D10).**
+
+- The specification says what the store means: a finite map from a component and an entity to a payload of plain data, whose fields the schema gives (`AttrDef`).
+  Reading, attaching and removing are operations on that map, and going through a component's entities is in entity order, so every engine answers alike.
+- Pages, pools, handles and layout in memory are the compiler's business, and tests compare it with the map.
+- Attributes, queries, the builder and `.bin.doir` all need this same map, so it comes first in step 3.
+- Waiting until DOIR can be translated to Lean would leave Phase 1's store and file format with nothing to be checked against, and a specification translated from the implementation repeats its mistakes.
+  That translation has another use: proving that the real store behaves as the map.
 
 ### 2. `compiler.compiles(block)`
 
@@ -428,6 +444,7 @@ Most languages have functions that do capture, and they agree on what one is: co
 1. **Imports and pasting** (Part 1), with the alias fix. *Done.*
 2. **A small `standard.doir`:** the parts of `std` with ordinary bodies, such as `std.maximum`, read as the level below every program (`[STD-Source]`). *Done:* `std/standard.doir`, which pastes `std/standard.integer.doir`.
 3. **Attributes for reading, and `compiler.compiles`.**
+   Then `.bin.doir` files that hold every component, and importing them (`[BIN-Import]`).
 4. **Queries and the call hook**, with liveness and overload sets as their tests.
 5. **The declaration builder**, with a toy frontend and `std.closures` as its tests.
 6. **Levels, the graph builder and passes**, with constant folding as its test.

@@ -24,7 +24,7 @@ The path of an import or a paste is a name bound to a string literal, or an alia
 - It is relative to the folder of the file the line is written in, unless it starts with `/`.
 - `.` and `..` are worked out in the text, so two spellings of one file, `a.doir` and `lib/../a.doir`, are one file.
 - Its suffix says how it is read (`[X-Suffix]`).
-  A `.bin.doir` cannot be imported yet: its layout holds only the graph, with no names or types to import (`[BIN-Layout]`).
+  A `.bin.doir` cannot be imported yet: the layout this revision defines names a file's functions, globals and types, but leaves out its namespaces, exports, constants and generic functions (`[BIN-Layout]`).
 - A file that does not exist is an error at the line that names it. -/
 def resolvePath (file path : String) : String :=
   let folder := if path.startsWith "/" then [] else (file.splitOn "/").dropLast
@@ -79,7 +79,7 @@ def readFile {m : Type → Type} [Monad m] (read : String → m (Option String))
   let some kind := SourceKind.ofPath file
     | throw { rule := "I-Path", message := s!"nothing reads `{file}`: a DOIR file ends in .doir or .ir.doir" }
   if kind == .binary then
-    throw { rule := "I-Path", message := s!"`{file}` holds only a graph, which has no names to import" }
+    throw { rule := "I-Path", message := s!"`{file}` cannot be imported: a .bin.doir does not hold what its file exports yet" }
   let some source ← (read file : m (Option String)) | throw { rule := "I-Path", message := s!"there is no file `{file}`" }
   let located (message : String) : Diag :=
     let d := tagged message

@@ -4,6 +4,8 @@ import DoirSpecification.«07_Schema»
 # The `.bin.doir` Wire Layout
 
 A `.bin.doir` file is a module in a portable, position-addressed binary layout.
+This revision defines the part that runs: a module's functions, globals and aggregate types, each with its name, and the functions' graphs.
+The declarations around them, which an import needs, are components of the same store and are not laid out yet (`[I-Path]`).
 This module defines the layout by an encoder and a decoder; the compiler's codec is generated from the same constants (`[Schema-Single]`), and the reference interpreter reads modules through `decodeModule`, so the compiler and the specification read the same bytes the same way.
 -/
 
