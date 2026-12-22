@@ -82,7 +82,7 @@ def labelTable (code : Array MInst) : _root_.Std.HashMap Nat Nat :=
 
 /-! ## The machine tier is Mizu code
 
-Machine code means what Mizu does with the slot code made of it (`[M-Lower]`, `[M-Run]`): DOIR's machine tier is Mizu's virtual code (`[MZ-Virtual]`), its instruction set over as many registers as a function likes, with calls, returns and thread starts left abstract until Mizu's target lays them out (`[MZ-Target]`), which is proved to keep the meaning (`[MZ-TargetRefines]`). -/
+Machine code means what Mizu does with the operation code made of it (`[M-Lower]`, `[M-Run]`): DOIR's machine tier is Mizu's virtual code (`[MZ-Virtual]`), its instruction set over as many registers as a function likes, with calls, returns and thread starts left abstract until Mizu's target lays them out (`[MZ-Target]`), which is proved to keep the meaning (`[MZ-TargetRefines]`). -/
 
 abbrev MizuRegister := _root_.Mizu.Register
 abbrev MizuInstruction := _root_.Mizu.Instruction
@@ -770,7 +770,7 @@ def outcomeOf (m : Module) (function : Function) (resultAddress : Nat)
   | .stopped .outOfSteps => (.outOfFuel, events)
   | .stopped .deadlocked => (.deadlocked, events)
 
-/-- **[M-Run] Running machine code**: the slot code `[MZ-Target]` makes of `[M-Lower]`'s virtual code, run by Mizu (`[MZ-Run]`) under the schedule, its arguments in `a0`, `a1`, …, and its results and events read back as graph values. -/
+/-- **[M-Run] Running machine code**: the operation code `[MZ-Target]` makes of `[M-Lower]`'s virtual code, run by Mizu (`[MZ-Run]`) under the schedule, its arguments in `a0`, `a1`, …, and its results and events read back as graph values. -/
 def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 60000000)
     (host : Host := defaultHost) (schedule : Schedule := roundRobin) : Outcome × Array Event :=
   let m := p.module
@@ -781,9 +781,9 @@ def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat 
     match _root_.Mizu.compile program, entrySetup m function arguments with
     | .error message, _ => (.stuck s!"[MZ-Target] {message}", #[])
     | _, none => (.stuck "[M-Run] the arguments do not fit the entry's parameters", #[])
-    | .ok slots, some (resultAddress, stackPointer, words) =>
+    | .ok operations, some (resultAddress, stackPointer, words) =>
       outcomeOf m function resultAddress
-        (_root_.Mizu.runCompiled slots program f words stackPointer fuel (mizuHost m host) schedule)
+        (_root_.Mizu.runCompiled operations program f words stackPointer fuel (mizuHost m host) schedule)
 
 /-! ## What machine code must satisfy -/
 

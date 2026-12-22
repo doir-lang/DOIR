@@ -373,6 +373,7 @@ enum doir_trap : uint8_t {
     DOIR_TRAP_INVALID_CODE_ADDRESS = 5,
     DOIR_TRAP_STACK_OVERFLOW = 6,
     DOIR_TRAP_FOREIGN_UNWIND = 7,
+    DOIR_TRAP_INVALID_JOIN = 8,
 };
 
 enum doir_attr : uint16_t {

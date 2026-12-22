@@ -2149,6 +2149,8 @@ inductive Trap where
   | stackOverflow
   /-- An unwind reached code that does not handle it, such as one thrown by a host call. -/
   | foreignUnwind
+  /-- A `join` of the main thread, of the joining thread itself, of a thread that does not exist, or of a thread another join has taken. -/
+  | invalidJoin
   deriving DecidableEq, Repr, Inhabited
 ```
 
@@ -3248,7 +3250,7 @@ A litmus test is a few threads of straight-line memory operations.
 An engine running the test may show only these outcomes, and may show any of them; a racy test is undefined.
 
 ```lean
-def behaviours (locations : Nat) (threads : List (List Operation)) : Behaviours :=
+def behaviours (locations : Nat) (threads : List (List LitmusOperation)) : Behaviours :=
   let initial := (List.range locations).map fun l =>
     { thread := 0, kind := .write, location := l, ordering := .nonAtomic, value := 0 : Event }
   let threadEvents := threads.zipIdx.flatMap fun (operations, t) => operations.map (·.event (t + 1))
@@ -4385,7 +4387,7 @@ theorem run_deterministic (m : Module) (f : FuncId) (arguments : List Value) (fu
 
 Mizu is a register machine.
 Its instructions are three-address with an optional fourth field: every instruction names up to four registers, `d a b c`, in that order — the destination, the sources, then the optional extra — and an immediate.
-An omitted register is `x0`, which reads as zero and discards what is written to it, so a slot of zeros names `x0` everywhere.
+An omitted register is `x0`, which reads as zero and discards what is written to it, so an operation of zeros names `x0` everywhere.
 
 There are 70 instructions.
 Widths, signedness, float formats and memory orderings are not separate instructions but a *modifier* on one: `add.32` and `add.8` are the same instruction, as are `less+` and `less-`.
@@ -4407,7 +4409,7 @@ There is no SIMD, no foreign-function call and no half-precision float: those ar
 
 Instructions run on two kinds of code (`03_Machine`).
 *Virtual code* has as many registers as it likes and calls functions abstractly; it is what DOIR's machine tier is.
-*Slot code* has 256 registers and a calling convention, and is what production Mizu runs; `04_Target` makes slot code from virtual code.
+*Operation code* has 256 registers and a calling convention, and is what production Mizu runs; `04_Target` makes operation code from virtual code.
 The same instruction means the same thing in both.
 
 ### Registers
@@ -4559,7 +4561,7 @@ def Opcode.mnemonic : Opcode → String
 ### **[MZ-Inst] An instruction**
 
 : what it does, its modifier, its four registers and its immediate.
-A jump's immediate is where it goes: a slot in slot code, a label in virtual code.
+A jump's immediate is where it goes: an operation in operation code, a label in virtual code.
 
 ```lean
 structure Instruction where
@@ -4594,15 +4596,15 @@ def Opcode.reads : Opcode → List Field
   | _ => [.a, .b]
 ```
 
-### The slot encoding
+### The operation encoding
 
-**[MZ-Slot] An instruction is a 16-byte slot.**
+**[MZ-Operation] An instruction is a 16-byte operation.**
 Bytes 0–7 hold the handler: in production Mizu a pointer to the code that runs the instruction, specialized to its modifier; here its number, `opcode * 2^24 + modifier`.
 Bytes 8–11 hold `d a b c`, one byte each, and bytes 12–15 the immediate, a signed 32-bit integer.
-`load_immediate` takes two slots: the second holds its 64-bit value in bytes 0–7.
-Return addresses are host pointers into this code, `codeBase + 16 × slot` (`[MZ-Call]`).
+`load_immediate` takes two operations: the second holds its 64-bit value in bytes 0–7.
+Return addresses are host pointers into this code, `codeBase + 16 × operation` (`[MZ-Call]`).
 
-### **[MZ-ScalarValid] A scalar the slot encoding can hold**
+### **[MZ-ScalarValid] A scalar the operation encoding can hold**
 
 : an integer of 1 to 64 bits, or a float.
 `Scalar.code` gives every other integer width a code that decodes to a different scalar.
@@ -4613,7 +4615,7 @@ def Scalar.valid : Scalar → Bool
   | .float _ => true
 ```
 
-### **[MZ-ModifierValid] A modifier the slot encoding can hold**
+### **[MZ-ModifierValid] A modifier the operation encoding can hold**
 
 : its scalars valid (`[MZ-ScalarValid]`), and an alignment a power of two whose exponent fits the modifier's 16-bit field.
 The encoding stores an alignment as its base-two logarithm, so any other alignment, zero among them, decodes to a different one.
@@ -4642,15 +4644,15 @@ def Modifier.isVectorReserved (code : Nat) : Bool :=
 
 ### Modules
 
-**[MZ-Module] A module is slot code as a file.**
+**[MZ-Module] A module is operation code as a file.**
 It is a magic, the bytes `MIZU`, then the module format version as 4 little-endian bytes, then four tables, each its length in 4 bytes followed by its items:
 
-- the code, 16 bytes a slot (`[MZ-Slot]`), the data slot of a `load_immediate` right after it, with its 8 high bytes zero;
+- the code, 16 bytes an operation (`[MZ-Operation]`), the immediate of a `load_immediate` right after it, with its 8 high bytes zero;
 - the prototypes `host` names by index (`[MZ-Host]` in `03_Machine`), each a name as a length in 4 bytes and UTF-8, its parameter count in 4 bytes, and 1 if it returns a value or 0 if not;
-- the entries, each a function's address in 8 bytes and its first slot in 4;
+- the entries, each a function's address in 8 bytes and its first operation in 4;
 - the image, the initial contents of memory, each an address in 8 bytes and its byte.
 
-These are the parts of a slot program (`[MZ-Program]` in `03_Machine`), so a module is what a loader needs to run one.
+These are the parts of an operation program (`[MZ-Program]` in `03_Machine`), so a module is what a loader needs to run one.
 Decoding takes no byte on trust: a wrong magic, a version this Mizu does not read, an opcode or modifier code with no meaning, a reserved vector code (`[MZ-VectorReserved]`), a table that runs past the end and bytes after the last table are each an error, never a misread.
 Encoding then decoding gives the module back (`[MZ-ModuleRoundTrip]` in `Proofs/Encoding`).
 
@@ -4673,7 +4675,7 @@ def frozenOpcodes : Nat → Option (List Opcode)
 Mizu has nothing above the hardware level:
 
 - **Registers** are 64-bit words.
-  In slot code there are 256: `x0` reads as zero and discards writes; `x1`–`x20` are the temporaries `t0`–`t19`; `x21` is `ra`, the return address; `x22` onward are the argument registers `a0`, `a1`, … (`[MZ-Register]`).
+  In operation code there are 256: `x0` reads as zero and discards writes; `x1`–`x20` are the temporaries `t0`–`t19`; `x21` is `ra`, the return address; `x22` onward are the argument registers `a0`, `a1`, … (`[MZ-Register]`).
 - **Memory** is one flat, little-endian array of `memorySize` bytes (`[MZ-Limits]`).
   It has no blocks, no provenance and no undefined bytes: a byte never written reads as 0.
   An access that touches any byte outside it traps with `outOfBounds` (`[MZ-Bounds]`).
@@ -4684,17 +4686,18 @@ Mizu has nothing above the hardware level:
   A run can record its memory events as an execution of the memory model (`[MZ-Record]`), and every execution it records is consistent (`[MZ-Sound]`).
 
 Two kinds of code run here.
-*Slot code* (`SlotProgram`) is what production Mizu runs: one array of 16-byte slots (`[MZ-Slot]`), a program counter, and calls made of jumps and the calling convention.
-*Virtual code* (`VirtualProgram`) has unboundedly many registers per function and abstract calls, returns and thread starts; DOIR's machine tier is virtual code, and `04_Target` turns it into slot code.
+*Operation code* (`OperationProgram`) is what production Mizu runs: one array of 16-byte operations (`[MZ-Operation]`), a program counter, and calls made of jumps and the calling convention.
+*Virtual code* (`VirtualProgram`) has unboundedly many registers per function and abstract calls, returns and thread starts; DOIR's machine tier is virtual code, and `04_Target` turns it into operation code.
 Both use one meaning for each instruction (`execute`) and one scheduler (`runScheduled`).
 
 Undefined behaviour is the source language's to define.
 Mizu does not detect it: an access through a dangling pointer reads whatever the flat memory holds, and traps only when it leaves the memory (`outOfBounds`).
-Mizu reports undefined behaviour only from misused threads, and from virtual code that touches a frame the target lays out or calls an address that is no function's (`[MZ-Frame]`); in slot code a jump or call to an address that is no legal code target traps (`invalidCodeAddress`).
+Mizu reports undefined behaviour only from virtual code that touches a frame the target lays out or calls an address that is no function's (`[MZ-Frame]`); in operation code a jump or call to an address that is no legal code target traps (`invalidCodeAddress`).
+A misused `join` traps too (`invalidJoin`), so operation code never reports undefined behaviour of its own.
 
-### Registers of slot code
+### Registers of operation code
 
-### **[MZ-Register] The register file of slot code.**
+### **[MZ-Register] The register file of operation code.**
 
 ```lean
 def temporary (i : Nat) : Register := 1 + i
@@ -4787,7 +4790,7 @@ structure Shared where
   memoryEnd : Nat := memoryBase
   events : Array Event := #[]
   recording : Option Recording := none
-  /-- The bytes `[low, high)` of each frame of virtual code that has not returned; slot code reserves none. -/
+  /-- The bytes `[low, high)` of each frame of virtual code that has not returned; operation code reserves none. -/
   reserved : List (Nat × Nat) := []
   deriving Inhabited
 ```
@@ -4795,7 +4798,7 @@ structure Shared where
 ### **[MZ-Access] Checking an access**
 
 of `count` bytes at `address`: the address it starts at, or a trap with `outOfBounds` when it touches a byte outside memory (`[MZ-Bounds]`).
-An access that touches a frame of virtual code is undefined (`[MZ-Frame]`); slot code has no such frames, so for it this is the bounds check alone.
+An access that touches a frame of virtual code is undefined (`[MZ-Frame]`); operation code has no such frames, so for it this is the bounds check alone.
 
 ```lean
 def Shared.access (s : Shared) (limits : Limits) (address : Int) (count : Nat) : Except Stop Nat :=
@@ -4973,7 +4976,7 @@ def execute (i : Instruction) (operand : Field → BitVec 64) (shared : Shared)
 
 `fork d l` starts a thread at `l` with a copy of the forking thread's registers, its own stack, and `0` in `d`; the forking thread gets the new thread's number in `d`, or 0 when the system already holds its limits' `threadCapacity` threads.
 A thread ends with `halt`, its result in `a0`; when the main thread, number 0, ends, the program does.
-`join d a` waits for thread `a` to end and gives its result; joining the main thread, oneself, no thread, or a thread another join has taken, is undefined.
+`join d a` waits for thread `a` to end and gives its result; joining the main thread, oneself, no thread, or a thread another join has taken, traps `invalidJoin`, which every engine can check, since `join` looks the thread up anyway.
 `wait d a b` reads the `u32` at `a`, trapping with `outOfBounds` when it is not in memory: if it is not `b`, it gives 1 at once, and otherwise the thread sleeps until a `wake` of `a` wakes it, and gives 0.
 `wake d a b` wakes up to `b` of the threads sleeping on `a`, those that slept first first, and gives how many it woke.
 `yield` lets another thread run: the thread stays ready, and goes on at the next instruction when the schedule picks it again.
@@ -4995,16 +4998,16 @@ def runScheduled {τ : Type} [Inhabited τ] (engine : Engine τ) (choose : Sched
       runScheduled engine choose fuel picks ticket current threads shared
 ```
 
-### Slot code
+### Operation code
 
-### **[MZ-Program] A slot program**
+### **[MZ-Program] An operation program**
 
-: its code, the prototypes `host` names by index, each function's address with the slot it starts at, and the initial contents of memory.
-Slot 0 is `halt`, so the main function's return ends the program.
+: its code, the prototypes `host` names by index, each function's address with the operation it starts at, and the initial contents of memory.
+Operation 0 is `halt`, so the main function's return ends the program.
 
 ```lean
-structure SlotProgram where
-  code : Array Slot
+structure OperationProgram where
+  code : Array Operation
   prototypes : Array Prototype
   entries : List (Nat × Nat)
   image : List (Nat × UInt8)
@@ -5013,38 +5016,38 @@ structure SlotProgram where
 
 ### **[MZ-CodeTarget] The legal targets of indirect control.**
 
-Slot `slot` is one when it is slot 0, the `halt` the main function returns to; a function's first slot (`entries`); or a return point (`SlotProgram.isReturnPoint`).
+Operation `operation` is one when it is operation 0, the `halt` the main function returns to; a function's first operation (`entries`); or a return point (`OperationProgram.isReturnPoint`).
 A `fork` starts its thread at its immediate, which `[MZ-Valid]` checks, so a thread's start is no target of its own.
 
 ```lean
-def SlotProgram.isCodeTarget (p : SlotProgram) (slot : Nat) : Bool :=
-  slot == 0 || p.entries.any (·.2 == slot) || p.isReturnPoint slot
+def OperationProgram.isCodeTarget (p : OperationProgram) (operation : Nat) : Bool :=
+  operation == 0 || p.entries.any (·.2 == operation) || p.isReturnPoint operation
 ```
 
 ### **[MZ-CodeTargets] The code-target bitmap**
 
-: bit `slot` says whether slot `slot` is a legal target of indirect control (`[MZ-CodeTarget]`).
-It is computed once from the code, as a production loader builds it when it loads a program; `SlotProgram.slotAt` asks the same question of one slot at a time (`SlotProgram.codeTargets_getElem?`).
+: bit `operation` says whether operation number `operation` is a legal target of indirect control (`[MZ-CodeTarget]`).
+It is computed once from the code, as a production loader builds it when it loads a program; `OperationProgram.operationAt` asks the same question of one operation at a time (`OperationProgram.codeTargets_getElem?`).
 
 ```lean
-def SlotProgram.codeTargets (p : SlotProgram) : Array Bool :=
+def OperationProgram.codeTargets (p : OperationProgram) : Array Bool :=
   (Array.range p.code.size).map p.isCodeTarget
 ```
 
-### **[MZ-Step] One step of slot code.**
+### **[MZ-Step] One step of operation code.**
 
-`jump d i` continues at slot `i`, writing the return address of the next slot to `d`; `jump_if a i` and `jump_if_not a i` jump when `a` is, or is not, 1; `jump_register d a` jumps to the code address in `a`, a return address or a function's address, writing the return address to `d`, and traps `invalidCodeAddress` at any other address (`SlotProgram.slotAt`).
-`host i` calls prototype `i` on the argument registers and puts its result in `a0`, or 0 when it gives none; `halt` ends the thread with `a0`; `trap` stops with its trap; `yield` lets another thread run and goes on at the next slot.
+`jump d i` continues at operation `i`, writing the return address of the next operation to `d`; `jump_if a i` and `jump_if_not a i` jump when `a` is, or is not, 1; `jump_register d a` jumps to the code address in `a`, a return address or a function's address, writing the return address to `d`, and traps `invalidCodeAddress` at any other address (`OperationProgram.operationAt`).
+`host i` calls prototype `i` on the argument registers and puts its result in `a0`, or 0 when it gives none; `halt` ends the thread with `a0`; `trap` stops with its trap; `yield` lets another thread run and goes on at the next operation.
 Every other instruction runs through `execute` (`[MZ-Execute]`).
-A `load_immediate` does so with the value in the data slot after it as its immediate, and goes on after that slot; it stops with a fault when that slot holds no data.
+A `load_immediate` does so with the value the operation after it holds as its immediate, and goes on after that operation; it stops with a fault when that operation holds no immediate.
 
 ```lean
-def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared : Shared) (t : SlotThread) :
-    Shared × SlotThread × Pause SlotThread :=
+def OperationProgram.step (p : OperationProgram) (host : Host) (limits : Limits) (shared : Shared) (t : OperationThread) :
+    Shared × OperationThread × Pause OperationThread :=
   let stop (why : Stop) := (shared, t, Pause.stop why)
   match p.code[t.programCounter]? with
   | none => stop (.fault s!"the program counter {t.programCounter} is outside the code")
-  | some (.data _) => stop (.fault s!"slot {t.programCounter} holds data, not an instruction")
+  | some (.immediate _) => stop (.fault s!"operation {t.programCounter} holds an immediate, not an instruction")
   | some (.instruction i) =>
   let next := t.programCounter + 1
   let returnTo := BitVec.ofNat 64 (codeBase + 16 * next)
@@ -5060,18 +5063,18 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
       (effect.shared, { t with stackPointer := effect.stackPointer, programCounter := next }, .run)
   match i.opcode with
   | .loadImmediate =>
-    -- [MZ-Slot] The immediate is the value in the data slot after the instruction.
+    -- [MZ-Operation] The immediate is the value in the immediate after the instruction.
     match p.code[next]? with
-    | some (.data v) => run { i with immediate := v.toInt } (next + 1)
-    | _ => stop (.fault s!"the `loadImmediate` at slot {t.programCounter} has no data slot")
+    | some (.immediate v) => run { i with immediate := v.toInt } (next + 1)
+    | _ => stop (.fault s!"the `loadImmediate` at operation {t.programCounter} has no immediate")
   | .jump => (shared, { t.write i.d returnTo with programCounter := i.immediate.toNat }, .run)
   | .jumpIf | .jumpIfNot =>
     let one : Bool := t.read i.a == (1 : BitVec 64)
     let taken := one == (i.opcode == .jumpIf)
     (shared, { t with programCounter := if taken then i.immediate.toNat else next }, .run)
   | .jumpRegister =>
-    match p.slotAt (t.read i.a).toNat with
-    | .ok slot => (shared, { t.write i.d returnTo with programCounter := slot }, .run)
+    match p.operationAt (t.read i.a).toNat with
+    | .ok operation => (shared, { t.write i.d returnTo with programCounter := operation }, .run)
     | .error why => stop why
   | .trap =>
     match Trap.all.find? (·.code == i.immediate.toNat) with
@@ -5088,7 +5091,7 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
       | .ok (shared, result) =>
         (shared, { t.write (argument 0) (result.getD 0) with programCounter := next }, .run)
   | .fork =>
-    let child (n : Nat) : SlotThread :=
+    let child (n : Nat) : OperationThread :=
       { t.write i.d 0 with programCounter := i.immediate.toNat, stackPointer := limits.threadStackTop n,
                            stackLimit := limits.threadStackLimit n }
     (shared, { t with pending := i.d }, .fork child)
@@ -5106,26 +5109,26 @@ def SlotProgram.step (p : SlotProgram) (host : Host) (limits : Limits) (shared :
   | _ => run i next
 ```
 
-### **[MZ-Run] Running slot code**
+### **[MZ-Run] Running operation code**
 
-: the main thread starts at `entry` with `registers` set and the stack pointer at `stackPointer`, its return address the `halt` at slot 0, within `fuel` steps under `schedule` and `limits` (`[MZ-Limits]`).
+: the main thread starts at `entry` with `registers` set and the stack pointer at `stackPointer`, its return address the `halt` at operation 0, within `fuel` steps under `schedule` and `limits` (`[MZ-Limits]`).
 The default stack pointer is the reference limits' top of thread 0's stack; a run under other limits passes `limits.threadStackTop 0`.
 
 ```lean
-def SlotProgram.run (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
+def OperationProgram.run (p : OperationProgram) (entry : Nat) (registers : List (Register × BitVec 64))
     (stackPointer : Nat := stackTop) (fuel : Nat := 60000000) (host : Host := defaultHost)
     (schedule : Schedule := id) (limits : Limits := .reference) : Ending × Shared :=
   runScheduled (p.engine host limits) schedule fuel 1 0 0
     #[(.ready none, mainThread entry registers stackPointer limits)] (Shared.ofImage p.image)
 ```
 
-### **[MZ-RunRecording] Running slot code, recording the execution**
+### **[MZ-RunRecording] Running operation code, recording the execution**
 
 (`[MZ-Record]`): `run`, also giving the execution it recorded, or none for a run that never started a second thread.
-Recording changes nothing a run shows: it ends as `run` does, with the same memory and events (`SlotProgram.runRecording_run`, `Proofs/Recording`), so the target's refinement holds of it too (`compile_refines_recording`).
+Recording changes nothing a run shows: it ends as `run` does, with the same memory and events (`OperationProgram.runRecording_run`, `Proofs/Recording`), so the target's refinement holds of it too (`compile_refines_recording`).
 
 ```lean
-def SlotProgram.runRecording (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
+def OperationProgram.runRecording (p : OperationProgram) (entry : Nat) (registers : List (Register × BitVec 64))
     (stackPointer : Nat := stackTop) (fuel : Nat := 60000000) (host : Host := defaultHost)
     (schedule : Schedule := id) (limits : Limits := .reference) : Ending × Shared × Option MemoryModel.Execution :=
   let result := runScheduled (p.engine host limits) schedule fuel 1 0 0
@@ -5133,15 +5136,15 @@ def SlotProgram.runRecording (p : SlotProgram) (entry : Nat) (registers : List (
   (result.1, result.2, result.2.recorded)
 ```
 
-### **[MZ-Sound] Every execution recorded from a run of slot code is consistent**
+### **[MZ-Sound] Every execution recorded from a run of operation code is consistent**
 
 (`[MM-Consistent]`), whatever the program, arguments, host, fuel, schedule and limits.
 A recording is an interleaving (`[MM-Interleaving]`): Lean Mizu runs one thread at a time and records each event as it runs, so each read reads the latest write before it and the writes to a location take effect in the order they ran, and every interleaving is consistent (`[MM-InterleavingSound]`).
 The recording is also faithful (`[MM-Faithful]`): the value each load gave is the value of the write the recording says it reads.
-`SlotProgram.runRecording_faithful` (`Proofs/Faithful`) proves it when the program's accesses are uniform (`[MM-Uniform]`): accesses that touch a common byte start at one address and have one size, as `[MM-Execution]` assumes, since an event's location is the address of its first byte.
+`OperationProgram.runRecording_faithful` (`Proofs/Faithful`) proves it when the program's accesses are uniform (`[MM-Uniform]`): accesses that touch a common byte start at one address and have one size, as `[MM-Execution]` assumes, since an event's location is the address of its first byte.
 
 ```lean
-theorem SlotProgram.runRecording_isConsistent (p : SlotProgram) (entry : Nat) (registers : List (Register × BitVec 64))
+theorem OperationProgram.runRecording_isConsistent (p : OperationProgram) (entry : Nat) (registers : List (Register × BitVec 64))
     (stackPointer fuel : Nat) (host : Host) (schedule : Schedule) (limits : Limits) (x : MemoryModel.Execution)
     (recorded : (p.runRecording entry registers stackPointer fuel host schedule limits).2.2 = some x) :
     x.isConsistent = true :=
@@ -5150,7 +5153,7 @@ theorem SlotProgram.runRecording_isConsistent (p : SlotProgram) (entry : Nat) (r
 
 #### Recorded runs
 
-Small threaded slot programs, run under several schedules: each recording is consistent, as `[MZ-Sound]` proves, and the model finds a race exactly in the program that has one.
+Small threaded operation programs, run under several schedules: each recording is consistent, as `[MZ-Sound]` proves, and the model finds a race exactly in the program that has one.
 
 #### Growing memory
 
@@ -5213,14 +5216,14 @@ def Prototype.function (q : Prototype) (index : Nat) : VirtualFunction :=
 
 ### **[MZ-Frame] A call of virtual code takes a frame of its thread's stack**
 
-, the one slot code's calling convention lays out (`[MZ-Call]`), so the two kinds of code see the same stack addresses.
+, the one operation code's calling convention lays out (`[MZ-Call]`), so the two kinds of code see the same stack addresses.
 
 Called with the stack pointer at `s`, a function takes the 16 bytes below `s` for its return address and its caller's frame pointer, then eight bytes below those for each register it names (`VirtualFunction.registers`), and moves the stack pointer down past all of them, by `VirtualFunction.frameBytes` and to a multiple of 16.
-Taking it traps as the pushes and the allocation of slot code's prologue do: with `stackOverflow` when it would pass the bottom of the stack, and `outOfBounds` when the return address or the frame pointer would be outside memory.
+Taking it traps as the pushes and the allocation of operation code's prologue do: with `stackOverflow` when it would pass the bottom of the stack, and `outOfBounds` when the return address or the frame pointer would be outside memory.
 The frame is `[low, s)`, where `low` is `s - 16 - 8 ×` the registers.
 
 The frame is the target's: an access of virtual code that touches a frame of any thread's calls that have not returned is undefined (`[MZ-Access]`), as is a call whose frame would.
-A call gives its frame back when it returns, or when it makes a tail call, before the call: its bytes read as 0 again, as slot code's epilogue leaves them.
+A call gives its frame back when it returns, or when it makes a tail call, before the call: its bytes read as 0 again, as operation code's epilogue leaves them.
 A call of a prototype takes a frame too, since a prototype is a function (`[MZ-HostFunction]`).
 
 ```lean
@@ -5377,27 +5380,27 @@ These checks run whole programs against `[MZ-Bounds]` and the stack limit of `[M
 
 ## The Mizu Target
 
-`compile` makes slot code from virtual code: it allocates the registers and lays out the calls.
+`compile` makes operation code from virtual code: it allocates the registers and lays out the calls.
 It is the simplest correct target, the one that makes Mizu a specification rather than a fast engine:
 
-- **Register allocation**: every virtual register of a function has one home, an 8-byte slot in the function's frame, addressed from the frame pointer `t19`.
-  An instruction loads the registers it reads from their slots into temporaries (`d` into `t0`, `a` into `t1`, `b` into `t2`, `c` into `t3`), runs on the temporaries, and stores the ones it writes back (`[MZ-Fields]`).
+- **Register allocation**: every virtual register of a function has one home, 8 bytes in the function's frame, addressed from the frame pointer `t19`.
+  An instruction loads the registers it reads from their operations into temporaries (`d` into `t0`, `a` into `t1`, `b` into `t2`, `c` into `t3`), runs on the temporaries, and stores the ones it writes back (`[MZ-Fields]`).
 - **The calling convention** (`[MZ-Call]`).
 
-Running the slot code of a virtual program gives what running the virtual program does (`[MZ-TargetRefines]`, proved in `Proofs/Refinement`); DOIR's lockstep also checks it on every worked program.
+Running the operation code of a virtual program gives what running the virtual program does (`[MZ-TargetRefines]`, proved in `Proofs/Refinement`); DOIR's lockstep also checks it on every worked program.
 
 ### **[MZ-Call] The calling convention.**
 
 Arguments go in `a0`, `a1`, … and the result comes back in `a0`.
 A call is `jump f ra`, or `jump_register ra t0` through an address, then the keep of its result, or `add x0` when it keeps none, so it returns to an instruction of its own code.
-The callee pushes `ra` and the frame pointer `t19`, points `t19` at them, makes room for its frame below and writes 0 to its registers' slots (`[MZ-Frame]`); it returns by writing 0 to them again, restoring the stack pointer, popping both, writing 0 where they were, and `jump_register x0 ra`, with its result in `a0`, or 0 when it returns nothing.
+The callee pushes `ra` and the frame pointer `t19`, points `t19` at them, makes room for its frame below and writes 0 to its registers' operations (`[MZ-Frame]`); it returns by writing 0 to them again, restoring the stack pointer, popping both, writing 0 where they were, and `jump_register x0 ra`, with its result in `a0`, or 0 when it returns nothing.
 Every other register may be overwritten by a call.
 A prototype is a function like any other (`[MZ-HostFunction]`); its `host j arguments result` item passes its arguments as a call does, runs `host j`, and keeps `a0` in `result`.
 A tail call passes its arguments, tears its frame down, and jumps without linking.
-`forkCall` puts the function's address in `t1` and its argument in `a0`, forks a thread at the program's trampoline (`trampolineSlot`), which calls through `t1` and halts with the result, and keeps the new thread's number from `t0`, as `join`, `wait` and `wake` keep their answers.
+`forkCall` puts the function's address in `t1` and its argument in `a0`, forks a thread at the program's trampoline (`trampolineOperation`), which calls through `t1` and halts with the result, and keeps the new thread's number from `t0`, as `join`, `wait` and `wake` keep their answers.
 
 ```lean
-def selectVirtual (frame : SlotFrame) (v : Virtual) : Emit Unit := do
+def selectVirtual (frame : OperationFrame) (v : Virtual) : Emit Unit := do
   match v with
   | .label l => place l
   | .call f arguments result =>
@@ -5446,41 +5449,41 @@ def selectVirtual (frame : SlotFrame) (v : Virtual) : Emit Unit := do
       emitTo rewritten (.label i.immediate.toNat)
     else
       if i.opcode == .loadImmediate then
-        -- [MZ-Slot] The value goes in the second slot.
-        modify (·.push (.slot (.instruction { rewritten with immediate := 0 })))
-        modify (·.push (.slot (.data (BitVec.ofInt 64 i.immediate))))
-      else modify (·.push (.slot (.instruction rewritten)))
+        -- [MZ-Operation] The value goes in the second operation.
+        modify (·.push (.operation (.instruction { rewritten with immediate := 0 })))
+        modify (·.push (.operation (.immediate (BitVec.ofInt 64 i.immediate))))
+      else modify (·.push (.operation (.instruction rewritten)))
     for field in writes do
       if i.field field != zero then frame.keep (i.field field) field.temporary
 ```
 
-### **[MZ-Target] Compile a virtual program to slot code.**
+### **[MZ-Target] Compile a virtual program to operation code.**
 
-The first slots are `headSlots`, `halt` and the fork trampoline; then each function's code; then labels and calls are resolved to slots.
+The first operations are `headOperations`, `halt` and the fork trampoline; then each function's code; then labels and calls are resolved to operations.
 
 ```lean
-def compile (p : VirtualProgram) : Except String SlotProgram := do
+def compile (p : VirtualProgram) : Except String OperationProgram := do
   let functions ← p.functions.toList.mapM selectFunction
-  let entries := entryPositions functions headSlots.length
-  let code := headSlots ++ (← resolveFunctions entries.toArray functions headSlots.length)
+  let entries := entryPositions functions headOperations.length
+  let code := headOperations ++ (← resolveFunctions entries.toArray functions headOperations.length)
   checkFits code
   pure { code := code.toArray, prototypes := p.prototypes, entries := p.addresses.toList.zip entries, image := p.image }
 ```
 
 ### **[MZ-TargetRefines] The target keeps the meaning.**
 
-Running the slot code `compile` makes from a virtual program, with the entry's arguments in `a0`, `a1`, …, ends as running the virtual program does: the same result, trap or stop, and the same events, unless the virtual run is undefined or faults.
-`compile_refines` (`Proofs/Refinement`) proves it for well-formed virtual code (`[MZ-VirtualWellFormed]`) whose functions have addresses of their own below `codeBase`, whose slot code's addresses fit 64 bits, and whose entry is a function, under any host, schedule and limits whose memory fits 64 bits, the slot run given a budget of steps of its own.
+Running the operation code `compile` makes from a virtual program, with the entry's arguments in `a0`, `a1`, …, ends as running the virtual program does: the same result, trap or stop, and the same events, unless the virtual run is undefined or faults.
+`compile_refines` (`Proofs/Refinement`) proves it for well-formed virtual code (`[MZ-VirtualWellFormed]`) whose functions have addresses of their own below `codeBase`, whose operation code's addresses fit 64 bits, and whose entry is a function, under any host, schedule and limits whose memory fits 64 bits, the operation run given a budget of steps of its own.
 DOIR's lockstep also runs both on every worked program under every schedule it lists.
 
 ```lean
-def runCompiled (p : SlotProgram) (virtual : VirtualProgram) (entry : Nat) (arguments : List (BitVec 64))
+def runCompiled (p : OperationProgram) (virtual : VirtualProgram) (entry : Nat) (arguments : List (BitVec 64))
     (stackPointer : Nat := stackTop) (fuel : Nat := 60000000) (host : Host := defaultHost) (schedule : Schedule := id)
     (limits : Limits := .reference) : Ending × Shared :=
   match virtual.addresses[entry]?.bind fun a => p.entries.lookup a with
   | none => (.stopped (.fault s!"function {entry} has no code"), Shared.ofImage p.image)
-  | some slot =>
-    p.run slot (arguments.zipIdx.map fun (v, k) => (argument k, v)) stackPointer fuel host schedule limits
+  | some operation =>
+    p.run operation (arguments.zipIdx.map fun (v, k) => (argument k, v)) stackPointer fuel host schedule limits
 ```
 
 ## The Machine Tier
@@ -5525,7 +5528,7 @@ inductive MInst where
 
 ### The machine tier is Mizu code
 
-Machine code means what Mizu does with the slot code made of it (`[M-Lower]`, `[M-Run]`): DOIR's machine tier is Mizu's virtual code (`[MZ-Virtual]`), its instruction set over as many registers as a function likes, with calls, returns and thread starts left abstract until Mizu's target lays them out (`[MZ-Target]`), which is proved to keep the meaning (`[MZ-TargetRefines]`).
+Machine code means what Mizu does with the operation code made of it (`[M-Lower]`, `[M-Run]`): DOIR's machine tier is Mizu's virtual code (`[MZ-Virtual]`), its instruction set over as many registers as a function likes, with calls, returns and thread starts left abstract until Mizu's target lays them out (`[MZ-Target]`), which is proved to keep the meaning (`[MZ-TargetRefines]`).
 
 ### **[M-Value] A register holds a scalar in its low bits, the rest zero.**
 
@@ -5622,7 +5625,7 @@ def heapLibrary (state : Nat) (functions : HeapFunctions) : List VirtualEntry :=
 
 ### **[M-Run] Running machine code**
 
-: the slot code `[MZ-Target]` makes of `[M-Lower]`'s virtual code, run by Mizu (`[MZ-Run]`) under the schedule, its arguments in `a0`, `a1`, …, and its results and events read back as graph values.
+: the operation code `[MZ-Target]` makes of `[M-Lower]`'s virtual code, run by Mizu (`[MZ-Run]`) under the schedule, its arguments in `a0`, `a1`, …, and its results and events read back as graph values.
 
 ```lean
 def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 60000000)
@@ -5635,9 +5638,9 @@ def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat 
     match _root_.Mizu.compile program, entrySetup m function arguments with
     | .error message, _ => (.stuck s!"[MZ-Target] {message}", #[])
     | _, none => (.stuck "[M-Run] the arguments do not fit the entry's parameters", #[])
-    | .ok slots, some (resultAddress, stackPointer, words) =>
+    | .ok operations, some (resultAddress, stackPointer, words) =>
       outcomeOf m function resultAddress
-        (_root_.Mizu.runCompiled slots program f words stackPointer fuel (mizuHost m host) schedule)
+        (_root_.Mizu.runCompiled operations program f words stackPointer fuel (mizuHost m host) schedule)
 ```
 
 ### What machine code must satisfy
@@ -6101,7 +6104,7 @@ The worked programs, as text, are in `tests/programs`; the last section checks t
 `doir-reference --self-test` checks every program of `tests/programs` (`06_Programs`): its verdict, which a machine-tier body's checks are part of (`[T-Machine]`), its text reading back, its run on the graph under each of its schedules, and its run on Mizu.
 
 **[M-Refine] Mizu refines the graph.**
-For every accepted program, the slot code of its `[M-Select]` machine code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, running it on Mizu (`[M-Run]`) refines running the graph (`[Refine]`).
+For every accepted program, the operation code of its `[M-Select]` machine code is valid (`[MZ-Valid]`), so it never faults and is never undefined (`[MZ-Safe]`), and under every schedule the program lists, running it on Mizu (`[M-Run]`) refines running the graph (`[Refine]`).
 A program whose stated outcome is a stack overflow must overflow on Mizu too (`[H-Stack]`), since `[Refine]` alone would accept running out of fuel there.
 A machine-tier program has no graph to compare with, so its run on Mizu must show what the program states.
 A program the graph finds stuck, such as one calling a prototype nothing binds, has no behaviour to refine.

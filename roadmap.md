@@ -66,7 +66,7 @@ flowchart TD
 - **Gate:** `lake build` passes with **zero `sorry`**, `lake exe emit-schema` and `render-specification` are clean/deterministic with zero diffs, and self-tests on `doir-reference` and `borrow-reference` pass on core positive/negative rule cases.
 - **Status (2026-12-20): complete, with concurrency.**
   The first pass (below) treated programs as sequential, which is the wrong assumption for a 2026 core, so the phase was reopened and concurrency went into the core while changing it was cheap.
-  The gate passes again: `lake build` with no `sorry`, `specification-gate` (148 examples, borrow 23/23, machine code and Mizu slot code in lockstep with the graph on every worked program under every schedule) and `grammar-check`.
+  The gate passes again: `lake build` with no `sorry`, `specification-gate` (148 examples, borrow 23/23, machine code and Mizu operation code in lockstep with the graph on every worked program under every schedule) and `grammar-check`.
   - **Mizu package started:** `mizu/` is the `verified` branch of `doir-lang/mizu` (a separate history from `main` and `D`), registered as a submodule.
     Its Lean package `mizu/specification` (`MizuSpecification`, namespace `Mizu`) holds `00_Numeric` and `01_MemoryModel`, moved out of DOIR's specification; DOIR's specification requires it, opens `_root_.Mizu`, and renders both modules into `doir.specification.md`.
     DOIR's modules were renumbered `00_Philosophy` … `14_Borrow`.
@@ -108,26 +108,26 @@ flowchart TD
     - The host-call edge now has a program (`host_calls_order_the_threads_that_make_them`).
       Mutation-checked: each recorded edge, reading from the initial write, and the host edge.
   - **Mizu instruction set and the machine-tier merge: done** (Mizu's `02_Instructions`, `03_Machine`, `04_Target`; DOIR's `[M-Lower]`, `[M-Run]`, `11_Mizu`).
-    - Mizu's package now specifies the whole machine with no DOIR imports: the 69 instructions and their 16-byte slots (`[MZ-Inst]`, `[MZ-Slot]`), what each does (`[MZ-Execute]`), threads and the scheduler (`[MZ-Thread]`, pausing where DOIR's reference does, so one schedule means the same interleaving on both), slot code (`[MZ-Step]`), virtual code with abstract calls, returns and thread starts (`[MZ-Virtual]`), and the target from virtual to slot code, register allocation and calling convention (`[MZ-Target]`).
+    - Mizu's package now specifies the whole machine with no DOIR imports: the 69 instructions and their 16-byte operations (`[MZ-Inst]`, `[MZ-Operation]`), what each does (`[MZ-Execute]`), threads and the scheduler (`[MZ-Thread]`, pausing where DOIR's reference does, so one schedule means the same interleaving on both), operation code (`[MZ-Step]`), virtual code with abstract calls, returns and thread starts (`[MZ-Virtual]`), and the target from virtual to operation code, register allocation and calling convention (`[MZ-Target]`).
     - The machine tier is Mizu's virtual code: `[M-Lower]` lowers each machine instruction to Mizu instructions (aggregates in stack storage, passed by address; `std.os.threads.*` calls become `forkCall`, `join`, `wait`, `wake`), and `[M-Run]` runs it.
       DOIR's own machine interpreter and the old Lean Mizu are gone.
-    - Lockstep: graph, virtual code and slot code under every listed schedule, threaded programs included; slot code must end exactly as virtual code does and refine the graph.
-      Mutation-checked: atomic add lowered as subtract, `gt` without swapped operands, and a slot `wait` that never sleeps each fail.
+    - Lockstep: graph, virtual code and operation code under every listed schedule, threaded programs included; operation code must end exactly as virtual code does and refine the graph.
+      Mutation-checked: atomic add lowered as subtract, `gt` without swapped operands, and an operation `wait` that never sleeps each fail.
     - Lean Mizu is sequentially consistent (one thread at a time), a valid refinement of the memory model.
   - **Lean Mizu is a verified abstract machine: done** (Mizu's `05_Valid` and `Proofs/`, no `sorry`, no axioms).
-    - Validator `[MZ-Valid]`: `SlotProgram.valid` checks register fields, modifier shapes, jump and fork targets, data slots, fall-through, trap codes, host indices and entries.
+    - Validator `[MZ-Valid]`: `OperationProgram.valid` checks register fields, modifier shapes, jump and fork targets, immediates, fall-through, trap codes, host indices and entries.
       Every program the lockstep compiles is checked valid.
-      `slotAt` now reports an address naming a data slot as undefined behaviour instead of faulting.
-    - Safety `[MZ-Safe]`: valid code on a host that binds its prototypes never ends in a fault, step by step and for whole runs (`SlotProgram.run_not_fault`).
-    - Encoding `[MZ-SlotRoundTrip]`: decoding an encoded slot gives it back, for instructions that fit and have valid modifiers.
+      `operationAt` now reports an address naming an immediate as undefined behaviour instead of faulting.
+    - Safety `[MZ-Safe]`: valid code on a host that binds its prototypes never ends in a fault (since 2026-12-22, nor in undefined behaviour), step by step and for whole runs (`OperationProgram.run_not_fault`).
+    - Encoding `[MZ-OperationRoundTrip]`: decoding an encoded operation gives it back, for instructions that fit and have valid modifiers.
     - Fuel `[MZ-Fuel]`: a run that ends with some fuel ends the same way with more; running out of steps is now `Stop.outOfSteps`, separate from stack exhaustion.
     - Invariants: `x0` stays zero and the register file keeps its size (`[MZ-Zero]`); scheduler validity is preserved (`[MZ-SchedulerValid]`), the thread array never exceeds its capacity, a thread is joined at most once, `wake` wakes the earliest sleepers, and deadlock is reported exactly when no thread can run.
       Join-once and the deadlock equivalence assume a valid scheduler.
-    - Target refinement `[MZ-TargetRefines]` (`compile_refines`, `Proofs/Refinement`): for well-formed virtual code whose functions have addresses of their own below `codeBase` and whose slot code's addresses fit 64 bits, every run that does not run out of steps, threaded or not, under any host, schedule and limits whose memory fits 64 bits, is matched by a run of the slot code `compile` makes that ends alike, with the same events, unless the virtual run is undefined or faults.
-      The proof relates each virtual thread to its slot thread (`ThreadRel`), matches each virtual step with slot steps (`ThreadRel.stepMatches`), lifts that to whole scheduler loops (`Runnable.simulates`), and closes with `[MZ-Simulation]`.
-    - Recording is invisible `[MZ-RecordingInvisible]` (`SlotProgram.runRecording_run`, `Proofs/Recording`): a recording run ends as the plain run does, with the same memory and events, so the target refinement holds of recording runs too (`compile_refines_recording`).
-    - Memory-model soundness `[MZ-Sound]`: every execution a slot-code run records is consistent (`[MM-Closure]`, `[MM-Acyclic]`, `[MM-Ordered]`, `[MM-InterleavingSound]`).
-      Recordings are also faithful `[MZ-Faithful]` (`SlotProgram.runRecording_faithful`, `Proofs/Faithful`): when the program's accesses are uniform `[MM-Uniform]` (accesses touching a common byte share one address and one size), each read's recorded value is the value of the write it reads from `[MM-Faithful]`.
+    - Target refinement `[MZ-TargetRefines]` (`compile_refines`, `Proofs/Refinement`): for well-formed virtual code whose functions have addresses of their own below `codeBase` and whose operation code's addresses fit 64 bits, every run that does not run out of steps, threaded or not, under any host, schedule and limits whose memory fits 64 bits, is matched by a run of the operation code `compile` makes that ends alike, with the same events, unless the virtual run is undefined or faults.
+      The proof relates each virtual thread to its operation thread (`ThreadRel`), matches each virtual step with operation steps (`ThreadRel.stepMatches`), lifts that to whole scheduler loops (`Runnable.simulates`), and closes with `[MZ-Simulation]`.
+    - Recording is invisible `[MZ-RecordingInvisible]` (`OperationProgram.runRecording_run`, `Proofs/Recording`): a recording run ends as the plain run does, with the same memory and events, so the target refinement holds of recording runs too (`compile_refines_recording`).
+    - Memory-model soundness `[MZ-Sound]`: every execution an operation-code run records is consistent (`[MM-Closure]`, `[MM-Acyclic]`, `[MM-Ordered]`, `[MM-InterleavingSound]`).
+      Recordings are also faithful `[MZ-Faithful]` (`OperationProgram.runRecording_faithful`, `Proofs/Faithful`): when the program's accesses are uniform `[MM-Uniform]` (accesses touching a common byte share one address and one size), each read's recorded value is the value of the write it reads from `[MM-Faithful]`.
     - `Instruction.fits` now includes `Modifier.valid`, so the round trip needs a single hypothesis.
   - **Runtime semantics, core gaps and core proofs: done (2026-12-21).**
     The rule: what changes the meaning of a program goes into the specification now; what changes only speed or hardening waits for production (§4.4).
@@ -148,18 +148,23 @@ flowchart TD
       - `[Refine-Order]`: `refines` is reflexive except for stuck runs and transitive except through runs out of fuel, and `[MZ-RefineChain]`: the lockstep's links compose;
       - `[IR-Pure]`: pure operations never trap, are never undefined and change nothing (their values read memory only through block addresses, whose stability is not yet proved);
       - `[H-Fuel]`: a run that ends ends the same way with more fuel.
-    - The lockstep requires slot code and virtual code to end identically only for programs with a defined meaning; for undefined ones, their stack layouts differ, and each is checked against the graph alone.
+    - The lockstep requires operation code and virtual code to end identically only for programs with a defined meaning; for undefined ones, their stack layouts differ, and each is checked against the graph alone.
     - Known gaps: Mizu's heap state is accessed with plain accesses, so a recording of two threads using the heap shows a race the reference heap does not have; recordings are proved faithful only for uniform accesses (`[MZ-Faithful]`); type safety (progress and preservation) is next, after the `partial` definitions are made total.
+- **Operations and safe joins (2026-12-22):** Mizu's 16-byte code units are *operations* (`Operation`, `OperationProgram`, *operation code*), no longer slots; the 64-bit value after a `load_immediate` is an *immediate* (`[MZ-Immediate]`), and a register's 8 bytes in a frame are its *home*.
+  - A misused `join` (the main thread, the joining thread, no thread, or a thread another join has taken) traps `invalidJoin` (trap code 8) instead of being undefined; DOIR's `[OS-Thread]` still calls it undefined, which the trap refines.
+  - `[MZ-Safe]` is stronger: a run of valid operation code, on a host that binds its prototypes, never ends in a fault *or undefined behaviour* (`OperationProgram.run_not_fault`), since operation code reserves no frames of virtual code (`Shared.Plain`).
+  - The proofs are 6,790 lines.
+  - Open: whether DOIR's thread handles become linear types, which would reject a double join when compiling; DOIR is to get linear types, but threads are not committed to them.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:
     - a call with no result returns to an `add x0` of its own code;
     - tail calls share the return's frame teardown and fetch in `callIndirect`'s order;
-    - slot code runs `load_immediate` through `execute`;
-    - one fork trampoline after slot 0 (`headSlots`) replaces a stub per fork site;
+    - operation code runs `load_immediate` through `execute`;
+    - one fork trampoline after operation 0 (`headOperations`) replaces a stub per fork site;
     - prototypes are generated definitions (`[MZ-HostFunction]`), so a host call takes a frame, which `[Refine]` allows;
     - an explicit `yield` instruction (module format version 2, 70 instructions) replaces the implicit yield before atomics, fences, `wait`, `wake` and host calls; DOIR's lowering emits it, so every program keeps its scheduling points.
   - The proofs were then tightened by hand, file group by file group, without changing any statement another file uses.
-  - Moving virtual code's registers into slot memory was considered and rejected: it saves about 800 lines but needs a return-address table, operands saved at yields and a new answer path.
+  - Moving virtual code's registers into memory was considered and rejected: it saves about 800 lines but needs a return-address table, operands saved at yields and a new answer path.
   - Open: no corpus program depends on where threads switch around a host call, so the `yield` in a generated host function is untested.
 - **Budget pass (2026-12-21):** the specification is 8,062 Lean lines, not counting doc comments, with no change to what a program means.
   - The worked programs are files of `tests/programs` (`<Tag>.<case>.<accept|reject>.ir.doir`, or `.doir` for surface DOIR), each with its verdict in its leading `//` lines; `doir-reference --self-test` checks all 132, and the 16 hand-built graphs of `13_Examples`.

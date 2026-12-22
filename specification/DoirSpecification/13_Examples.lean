@@ -208,7 +208,7 @@ def failures (_ : Unit) : List String :=
 `doir-reference --self-test` checks every program of `tests/programs` (`06_Programs`): its verdict, which a machine-tier body's checks are part of (`[T-Machine]`), its text reading back, its run on the graph under each of its schedules, and its run on Mizu.
 
 **[M-Refine] Mizu refines the graph.**
-For every accepted program, the slot code of its `[M-Select]` machine code is valid (`[MZ-Valid]`), so it never faults (`[MZ-Safe]`), and under every schedule the program lists, running it on Mizu (`[M-Run]`) refines running the graph (`[Refine]`).
+For every accepted program, the operation code of its `[M-Select]` machine code is valid (`[MZ-Valid]`), so it never faults and is never undefined (`[MZ-Safe]`), and under every schedule the program lists, running it on Mizu (`[M-Run]`) refines running the graph (`[Refine]`).
 A program whose stated outcome is a stack overflow must overflow on Mizu too (`[H-Stack]`), since `[Refine]` alone would accept running out of fuel there.
 A machine-tier program has no graph to compare with, so its run on Mizu must show what the program states.
 A program the graph finds stuck, such as one calling a prototype nothing binds, has no behaviour to refine. -/
@@ -228,12 +228,12 @@ def corpusProblem (c : Programs.Case) : Option String :=
     let missing := c.emits.find? fun (function, operation) =>
       !((m.functions.find? (·.name == function)).any fun f =>
         ((f.body.map regionOps).getD []).any (·.mnemonic == operation))
-    let slotsValid := match Machine.lower machineProgram >>= fun v => (_root_.Mizu.compile v).mapError fun message => ({ rule := "MZ-Target", message } : Diag) with
-      | .ok slots => slots.valid
+    let operationsValid := match Machine.lower machineProgram >>= fun v => (_root_.Mizu.compile v).mapError fun message => ({ rule := "MZ-Target", message } : Diag) with
+      | .ok operations => operations.valid
       | .error _ => false
     if !roundTrip then some "the text does not read back the same (`[P-RoundTrip]`)"
     else if let some (function, operation) := missing then some s!"`{function}` does not emit `{operation}`"
-    else if !slotsValid then some "the slot code is not valid (`[MZ-Valid]`)"
+    else if !operationsValid then some "the operation code is not valid (`[MZ-Valid]`)"
     else match m.functions.findIdx? (·.name == c.entry) with
     | none => if c.outcome.isSome then some s!"no function `{c.entry}`" else none
     | some f => c.schedules.findSome? fun schedule =>
