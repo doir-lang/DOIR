@@ -361,7 +361,6 @@ A surface program means what its translation means.
 | `{ …; e }` | a block whose last line is `compiler.block_result(e)` (`[S-Block]`) |
 | `f : (x: T) -> R => e`, `f : (x: T) -> R = { …; e }` | a function: form 8, ending `compiler.return(e)` |
 | `f := (x: T) -> R => e`, or the literal as an argument | the same function, bound to `f` or to a temporary |
-| `std.if(c, { … })` | `std.if(c, { … }, { compiler.block_result(nothing) })` |
 | `p : compiler.types.pointer(T)` | `t : type = compiler.types.pointer(T)` then `p : t` |
 | `s <"f":L:C>` | `compiler.meta.set_location("f", L, C)` before `s` (`[S-Location]`) |
 
@@ -428,7 +427,7 @@ partial def locationLines (file : List UInt8) (l col : Nat) : D (List Decl) := d
 
 ### **[S-Block] A body's last expression is its value.**
 
-A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration or a `std.if` with no `else`, or a void function's body, yields `nothing`.
+A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration, or with a `std.if` one of whose blocks ends with `nothing`, or a void function's body, yields `nothing`.
 
 The value has the type the program already names for it: a function's return type, or the type of the line a block or a `std.if` is bound to, whose branches have it too.
 So a constant or a `std.if` can end a body without its type written again: `(x: std.u64) -> std.u64 => std.if(x `std.is_less` limit, { x }, { 0 })`.
@@ -452,11 +451,13 @@ partial def stmts (ss : List SStmt) (ending : Ending) : D (List Decl) := do
   match last, ending with
   | some (.expr e), _ =>
     if isTerminator e then return out ++ (← lineFor "_" .deduce e)
-    -- A `std.if` without an `else` has no value to give.
-    if let .call _ ⟨["std", "if"]⟩ [_, _] := e then return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
     let type ← match ending with
       | .function none => return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
       | .function (some t) | .block t => pure t
+    -- A `std.if` with a branch that says it yields `nothing` is run for its effects.
+    if let .call _ ⟨["std", "if"]⟩ branches := e then
+      let isNothing : SExpr → Bool := fun | .block ss => (ss.getLast? matches some (.expr (.path ⟨["nothing"]⟩))) | _ => false
+      if type == .deduce && branches.any isNothing then return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
     -- A name has its type already, and a function literal's is its signature.
     let (ds, p) ← if e matches .path _ | .function .. then atom .deduce e else do
       let n ← temp
@@ -2006,6 +2007,7 @@ partial def runBlock (c : Context) (environment : Env) (d : Decl) (body : List D
 ### **[B-If] Selection is a γ node.**
 
 `r : T = std.if(c, then, else)` runs `then` when `c` is 1 and `else` otherwise, and `r` is the value the branch yields.
+Both blocks are always written; one with nothing to do is `{ nothing }`.
 When `c` is known at compile time, only the branch it selects is translated at all (`[C-Splice]`).
 Otherwise it becomes `gamma c [1] [then, else]`, and the branches yield runtime values.
 When neither branch can leave through an exit, the γ's outputs are `r` and the code after the `std.if` follows it.
@@ -2016,7 +2018,7 @@ This is the continuation of the `std.if` substituted into its branches, β-reduc
 ```lean
 partial def translateIf (c : Context) (environment : Env) (d : Decl) (arguments : List Path) (rest : List Decl)
     (k : Cont) : L (List VarId) := do
-  let [cp, tp, fp] := arguments | lfail "B-If" "std.if takes a condition and two blocks"
+  let [cp, tp, fp] := arguments | lfail "B-If" "std.if takes a condition and two blocks; an else with nothing to do is `{ nothing }`"
   let cond ← needBinding c environment cp
   unless bindingType cond == some .u1 do lfail "B-If" "the condition of std.if is a u1"
   let (tb, tf) ← quotedBlock c environment tp

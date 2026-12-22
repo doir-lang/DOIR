@@ -19,7 +19,6 @@ A surface program means what its translation means.
 | `{ …; e }` | a block whose last line is `compiler.block_result(e)` (`[S-Block]`) |
 | `f : (x: T) -> R => e`, `f : (x: T) -> R = { …; e }` | a function: form 8, ending `compiler.return(e)` |
 | `f := (x: T) -> R => e`, or the literal as an argument | the same function, bound to `f` or to a temporary |
-| `std.if(c, { … })` | `std.if(c, { … }, { compiler.block_result(nothing) })` |
 | `p : compiler.types.pointer(T)` | `t : type = compiler.types.pointer(T)` then `p : t` |
 | `s <"f":L:C>` | `compiler.meta.set_location("f", L, C)` before `s` (`[S-Location]`) |
 
@@ -372,9 +371,6 @@ partial def lineFor (name : Name) (ty : TypeExpr) : SExpr → D (List Decl)
     pure (dt ++ (← lineFor name te e))
   | .call m f arguments => do
     let selects := toString f == "std.if"
-    let arguments := if selects && arguments.length == 2 then
-        arguments ++ [.block [.expr (.call .none ⟨["compiler", "block_result"]⟩ [.path nothingPath])]]
-      else arguments
     let (ds, ps) ← atoms arguments (if selects && !ty.isMarker "void" then ty else .deduce)
     let v : Syntax.Value := match m with
       | .none => .call f ps
@@ -432,7 +428,7 @@ partial def locationLines (file : List UInt8) (l col : Nat) : D (List Decl) := d
         line "_" (named "void") (.call ⟨["compiler", "meta", "set_location"]⟩ [⟨[f]⟩, ⟨[ln]⟩, ⟨[cn]⟩])]
 
 /-- **[S-Block] A body's last expression is its value.**
-A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration or a `std.if` with no `else`, or a void function's body, yields `nothing`.
+A block's last line becomes `compiler.block_result(e)`, a function body's `compiler.return(e)`; a body that ends with a terminator ends there, and one that ends with a declaration, or with a `std.if` one of whose blocks ends with `nothing`, or a void function's body, yields `nothing`.
 
 The value has the type the program already names for it: a function's return type, or the type of the line a block or a `std.if` is bound to, whose branches have it too.
 So a constant or a `std.if` can end a body without its type written again: `(x: std.u64) -> std.u64 => std.if(x `std.is_less` limit, { x }, { 0 })`. -/
@@ -454,11 +450,13 @@ partial def stmts (ss : List SStmt) (ending : Ending) : D (List Decl) := do
   match last, ending with
   | some (.expr e), _ =>
     if isTerminator e then return out ++ (← lineFor "_" .deduce e)
-    -- A `std.if` without an `else` has no value to give.
-    if let .call _ ⟨["std", "if"]⟩ [_, _] := e then return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
     let type ← match ending with
       | .function none => return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
       | .function (some t) | .block t => pure t
+    -- A `std.if` with a branch that says it yields `nothing` is run for its effects.
+    if let .call _ ⟨["std", "if"]⟩ branches := e then
+      let isNothing : SExpr → Bool := fun | .block ss => (ss.getLast? matches some (.expr (.path ⟨["nothing"]⟩))) | _ => false
+      if type == .deduce && branches.any isNothing then return out ++ (← lineFor "_" .deduce e) ++ [finish nothingPath]
     -- A name has its type already, and a function literal's is its signature.
     let (ds, p) ← if e matches .path _ | .function .. then atom .deduce e else do
       let n ← temp

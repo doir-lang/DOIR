@@ -117,7 +117,7 @@ erased_type : (signature: compiler.entity) -> compiler.entity = {
     _ : void = std.while({ std.pointers.load(index) `std.is_less` compiler.attributes.count(erased_signature) }, {
         made := compiler.attributes.at(erased_signature, std.pointers.load(index))
         its_signature := std.extract_field(compiler.attributes.get(made, erased_signature), erased_signature.type_entity)
-        std.if(its_signature `std.is_equal` signature, { compiler.return(made) })
+        std.if(its_signature `std.is_equal` signature, { compiler.return(made) }, { nothing })
         std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
     })
     file := compiler.entities.this_file()

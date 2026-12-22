@@ -2484,6 +2484,7 @@ partial def yieldRuntime (c : Context) (t : STy) (v : Option Binding) : L (List 
 /-- **[B-If] Selection is a γ node.**
 
 `r : T = std.if(c, then, else)` runs `then` when `c` is 1 and `else` otherwise, and `r` is the value the branch yields.
+Both blocks are always written; one with nothing to do is `{ nothing }`.
 When `c` is known at compile time, only the branch it selects is translated at all (`[C-Splice]`).
 Otherwise it becomes `gamma c [1] [then, else]`, and the branches yield runtime values.
 When neither branch can leave through an exit, the γ's outputs are `r` and the code after the `std.if` follows it.
@@ -2492,7 +2493,7 @@ When neither branch can leave through an exit, the γ's outputs are `r` and the 
 This is the continuation of the `std.if` substituted into its branches, β-reduction again. -/
 partial def translateIf (c : Context) (environment : Env) (d : Decl) (arguments : List Path) (rest : List Decl)
     (k : Cont) : L (List VarId) := do
-  let [cp, tp, fp] := arguments | lfail "B-If" "std.if takes a condition and two blocks"
+  let [cp, tp, fp] := arguments | lfail "B-If" "std.if takes a condition and two blocks; an else with nothing to do is `{ nothing }`"
   let cond ← needBinding c environment cp
   unless bindingType cond == some .u1 do lfail "B-If" "the condition of std.if is a u1"
   let (tb, tf) ← quotedBlock c environment tp

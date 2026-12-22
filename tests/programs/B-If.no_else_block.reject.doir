@@ -1,0 +1,6 @@
+// An `else` with nothing to do is written `{ nothing }`.
+// rejected: B-If
+main : (n: std.u32) -> std.u32 = {
+    std.if(n `std.is_equal` (0 : std.u32), { compiler.return((1 : std.u32)) })
+    n
+}

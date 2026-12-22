@@ -59,11 +59,11 @@ variable_at : (variables: compiler.types.pointer(compiler.entity), c: std.u8) ->
 operand : (reader: Reader, function: compiler.entity, variables: compiler.types.pointer(compiler.entity)) -> compiler.entity = {
     c := next(reader)
     advance(reader)
-    std.if(is_between(c, digit_0, digit_9), { compiler.return(std.builder.literal(function, compiler.entities.of(std.u32), text_of(c, std.stack.allocate(std.u8, (2 : std.u64))))) })
+    std.if(is_between(c, digit_0, digit_9), { compiler.return(std.builder.literal(function, compiler.entities.of(std.u32), text_of(c, std.stack.allocate(std.u8, (2 : std.u64))))) }, { nothing })
     std.if(is_between(c, letter_a, letter_z), {
         variable := std.pointers.load(variable_at(variables, c))
-        std.if(variable `std.is_not_equal` compiler.entities.none, { compiler.return(variable) })
-    })
+        std.if(variable `std.is_not_equal` compiler.entities.none, { compiler.return(variable) }, { nothing })
+    }, { nothing })
     compiler.diagnostics.report(function, ("[Toy-Name] this name is no parameter" : std.byte_pointer))
     compiler.entities.none
 }
@@ -74,9 +74,9 @@ operator : (reader: Reader, function: compiler.entity) -> compiler.entity = {
     times : std.u8 = '*'
     c := next(reader)
     advance(reader)
-    std.if(c `std.is_equal` plus, { compiler.return(std.builder.path(("std.add" : std.byte_pointer))) })
-    std.if(c `std.is_equal` minus, { compiler.return(std.builder.path(("std.subtract" : std.byte_pointer))) })
-    std.if(c `std.is_equal` times, { compiler.return(std.builder.path(("std.multiply" : std.byte_pointer))) })
+    std.if(c `std.is_equal` plus, { compiler.return(std.builder.path(("std.add" : std.byte_pointer))) }, { nothing })
+    std.if(c `std.is_equal` minus, { compiler.return(std.builder.path(("std.subtract" : std.byte_pointer))) }, { nothing })
+    std.if(c `std.is_equal` times, { compiler.return(std.builder.path(("std.multiply" : std.byte_pointer))) }, { nothing })
     compiler.diagnostics.report(function, ("[Toy-Syntax] an operator or `;` is expected" : std.byte_pointer))
     compiler.entities.none
 }
@@ -91,7 +91,7 @@ definition : (reader: Reader, target: compiler.entity) -> void = {
     std.if(next(reader) `std.is_equal` exclamation, {
         advance(reader)
         std.builder.exported(function)
-    })
+    }, { nothing })
     variables := std.stack.allocate(compiler.entity, (26 : std.u64))
     letter := std.stack.allocate(std.u8)
     std.pointers.store(letter, letter_a)
@@ -102,7 +102,7 @@ definition : (reader: Reader, target: compiler.entity) -> void = {
     _ : void = std.while({ next(reader) `std.is_not_equal` equals }, {
         c := next(reader)
         advance(reader)
-        std.if(std.logical_not(is_between(c, letter_a, letter_z)), { compiler.diagnostics.report(function, ("[Toy-Syntax] a parameter is one letter" : std.byte_pointer)) })
+        std.if(std.logical_not(is_between(c, letter_a, letter_z)), { compiler.diagnostics.report(function, ("[Toy-Syntax] a parameter is one letter" : std.byte_pointer)) }, { nothing })
         std.pointers.store(variable_at(variables, c), std.builder.parameter(function, text_of(c, std.stack.allocate(std.u8, (2 : std.u64))), number))
     })
     advance(reader)

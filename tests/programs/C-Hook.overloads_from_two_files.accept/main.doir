@@ -21,6 +21,6 @@ main : (n: std.u32) -> std.u32 = {
     small := vectors.Vector(n, (1 : std.u32))
     // plus_vectors, then scale: (10, 2), then (120, 24)
     large := vectors.plus(small, small) |> vectors.plus(twelve)
-    std.if(equal, { compiler.return(std.extract_field(large, vectors.Vector.x) `std.multiply` (10 : std.u32) `std.add` std.extract_field(large, vectors.Vector.y) `std.add` twelve `std.add` (1 : std.u32)) })
+    std.if(equal, { compiler.return(std.extract_field(large, vectors.Vector.x) `std.multiply` (10 : std.u32) `std.add` std.extract_field(large, vectors.Vector.y) `std.add` twelve `std.add` (1 : std.u32)) }, { nothing })
     n
 }

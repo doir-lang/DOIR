@@ -24,8 +24,8 @@ main : (n: std.u32) -> std.u32 = {
     first : Callback = std.closures.erase(stored)
     second : Again = std.closures.erase(slope)
     // twice(first, 0) = 14; twice(second, 0) = 10 * 7 + 7 = 77
-    std.if(twice(first, (0 : std.u32)) `std.is_not_equal` (14 : std.u32), { compiler.return((0 : std.u32)) })
+    std.if(twice(first, (0 : std.u32)) `std.is_not_equal` (14 : std.u32), { compiler.return((0 : std.u32)) }, { nothing })
     // twice(second, 7) = 10 * 77 + 7 = 777
-    std.if(twice(second, n) `std.is_not_equal` (777 : std.u32), { compiler.return((1 : std.u32)) })
+    std.if(twice(second, n) `std.is_not_equal` (777 : std.u32), { compiler.return((1 : std.u32)) }, { nothing })
     direct `std.add` (7400 : std.u32)
 }

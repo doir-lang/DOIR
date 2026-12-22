@@ -54,28 +54,28 @@ std : namespace = {
                 in_use := std.types.field_pointer(state, heap_state.in_use)
                 partial_byte : word = std.numbers.widen(bits `std.remainder` eight `std.is_not_equal` zero)
                 bytes := bits `std.divide` eight `std.add` partial_byte
-                std.if(bytes `std.is_greater` (capacity `std.subtract` std.pointers.load(in_use)), { compiler.return(std.pointers.null) })
+                std.if(bytes `std.is_greater` (capacity `std.subtract` std.pointers.load(in_use)), { compiler.return(std.pointers.null) }, { nothing })
                 // The first call finds where the region ends, which is where the heap starts.
                 std.if(std.pointers.load(end) `std.is_equal` zero, {
                     region := mizu.memory.grow(zero)
-                    std.if(region `std.is_equal` refused, { compiler.return(std.pointers.null) })
+                    std.if(region `std.is_equal` refused, { compiler.return(std.pointers.null) }, { nothing })
                     std.pointers.store(next, region)
                     std.pointers.store(end, region)
                     std.pointers.store(std.types.field_pointer(state, heap_state.start), region)
-                })
+                }, { nothing })
                 // The block starts at the first multiple of its alignment past a word for its size.
                 alignment : word = std.if(alignment_bits `std.is_less` word_bits, { 8 }, { alignment_bits `std.divide` eight })
                 size := bytes `std.divide` chunk_bytes `std.add` one `std.multiply` chunk_bytes
                 lowest := std.pointers.load(next) `std.add` eight
-                std.if(lowest `std.would_overflow.add` alignment, { compiler.return(std.pointers.null) })
+                std.if(lowest `std.would_overflow.add` alignment, { compiler.return(std.pointers.null) }, { nothing })
                 address := lowest `std.add` alignment `std.subtract` one `std.divide` alignment `std.multiply` alignment
-                std.if(address `std.would_overflow.add` size, { compiler.return(std.pointers.null) })
+                std.if(address `std.would_overflow.add` size, { compiler.return(std.pointers.null) }, { nothing })
                 new_next := address `std.add` size
                 std.if(new_next `std.is_greater` std.pointers.load(end), {
                     grown := mizu.memory.grow(new_next `std.subtract` std.pointers.load(end))
-                    std.if(grown `std.is_equal` refused, { compiler.return(std.pointers.null) })
+                    std.if(grown `std.is_equal` refused, { compiler.return(std.pointers.null) }, { nothing })
                     std.pointers.store(end, new_next)
-                })
+                }, { nothing })
                 std.pointers.store(next, new_next)
                 allocation : std.byte_pointer = std.reinterpret_bits(address)
                 std.pointers.store(size_of(allocation), bytes)
@@ -85,7 +85,7 @@ std : namespace = {
             }
 
             free : (allocation: std.byte_pointer) -> void = {
-                std.if(std.pointers.is_null(allocation), { compiler.return(nothing) })
+                std.if(std.pointers.is_null(allocation), { compiler.return(nothing) }, { nothing })
                 state := heap_state_address()
                 live := std.types.field_pointer(state, heap_state.live)
                 add_to(std.types.field_pointer(state, heap_state.in_use), std.negate(std.pointers.load(size_of(allocation))))
@@ -93,13 +93,13 @@ std : namespace = {
                 // With no block left live, the region is used again from its start.
                 std.if(std.pointers.load(live) `std.is_equal` zero, {
                     std.pointers.store(std.types.field_pointer(state, heap_state.next), std.pointers.load(std.types.field_pointer(state, heap_state.start)))
-                })
+                }, { nothing })
             }
 
             reallocate : (allocation: std.byte_pointer, bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer = {
                 // The old block stays live while the new one is allocated, as the reference heap counts it.
                 fresh := allocate(bits, alignment_bits)
-                std.if(std.logical_not(std.logical_not(std.pointers.is_null(allocation)) `std.logical_and` std.logical_not(std.pointers.is_null(fresh))), { compiler.return(fresh) })
+                std.if(std.logical_not(std.logical_not(std.pointers.is_null(allocation)) `std.logical_and` std.logical_not(std.pointers.is_null(fresh))), { compiler.return(fresh) }, { nothing })
                 old_bytes := std.pointers.load(size_of(allocation))
                 new_bytes := std.pointers.load(size_of(fresh))
                 count : word = std.if(new_bytes `std.is_less` old_bytes, { new_bytes }, { old_bytes })

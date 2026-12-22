@@ -5,7 +5,7 @@ check_name : (e: compiler.entity) -> void = {
     second := std.pointers.load(name |> std.pointers.offset((1 : std.i64)))
     std.if(second `std.is_equal` (0 : std.u8), {
         compiler.diagnostics.report(e, ("[Short-Names] a name has at least two letters" : std.byte_pointer))
-    })
+    }, { nothing })
 }
 ok : () -> void => nothing
 f : () -> void => nothing

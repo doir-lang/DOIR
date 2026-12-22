@@ -186,6 +186,7 @@ flowchart TD
   - `_` lines of a file run first, then its values are computed, then its functions are translated, so what a function reads does not depend on the order functions are translated in (`[AT-Set]`).
   - `compiler.compiles` translates and checks a block and forgets it (`[C-Compiles]`).
   - Fixed in surface DOIR: a type written `_`, and a field whose type is a type call.
+    `std.if` always has both its blocks; an `else` with nothing to do is written `{ nothing }` (`[B-If]`).
   - The specification is 7,494 lines.
 - **Queries and the call hook (2026-12-22):** two more parts of the extension interface.
   - `compiler.queries.add(f, T…)` makes a function a query that owns attributes (`[Q-Library]`).
@@ -201,7 +202,7 @@ flowchart TD
     Its worked program is a small language whose frontend is about 150 lines of DOIR.
   - `std.closures` is known and erased closures as a library over the builder and the call hook.
   - Known limits: a function with no `compiler.entity` parameter that only works at compile time has to be marked `always_comptime`, or it is translated for run time too and rejected; and `std.closures.erase` is not available inside a function that is itself run at compile time.
-  - The specification is 7,711 lines, which leaves 289 of its budget for step 6 (levels, the graph builder and passes).
+  - The specification is 7,710 lines, which leaves 290 of its budget for step 6 (levels, the graph builder and passes).
 - **License (2026-12-22):** DOIR2, Mizu's `verified` branch and libECRS's `V2` branch are under Apache 2.0 with LLVM exceptions.
 - **Mizu proof pass (2026-12-21):** Mizu's proofs (`mizu/specification/MizuSpecification/Proofs`) went from 10,343 to 6,771 Lean lines, not counting comments or blank lines, against a 5,000-line budget; every `[MZ-…]` theorem is kept, including `[MZ-TargetRefines]`.
   - Six target simplifications, none changing what a DOIR program means:

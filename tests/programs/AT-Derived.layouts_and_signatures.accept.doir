@@ -29,6 +29,6 @@ same : std.u1 = compiler.types.is_same_type(Again, Small)
 
 main : () -> std.u32 = {
     scale := compiler.stages.comptime_to_runtime(pointed) `std.multiply` (3426 : std.u32)
-    std.if(compiler.stages.comptime_to_runtime(same), { compiler.return(scale `std.add` compiler.stages.comptime_to_runtime(result) `std.add` (24 : std.u32)) })
+    std.if(compiler.stages.comptime_to_runtime(same), { compiler.return(scale `std.add` compiler.stages.comptime_to_runtime(result) `std.add` (24 : std.u32)) }, { nothing })
     scale
 }

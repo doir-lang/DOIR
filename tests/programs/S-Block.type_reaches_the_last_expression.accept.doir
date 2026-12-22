@@ -13,7 +13,7 @@ grade : (value: std.u64) -> std.u64 => std.if(value `std.is_less` (10 : std.u64)
 
 // A block returns its last expression as `=>` does.
 early : (value: std.u64) -> std.u64 = {
-    std.if(value `std.is_equal` limit, { compiler.return(value) })
+    std.if(value `std.is_equal` limit, { compiler.return(value) }, { nothing })
     7
 }
 

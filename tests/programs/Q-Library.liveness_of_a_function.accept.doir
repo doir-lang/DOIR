@@ -10,8 +10,8 @@ is_same_text : (left: std.byte_pointer, right: std.byte_pointer) -> std.u1 = {
     _ : void = std.while({ std.true }, {
         a := std.pointers.load(std.pointers.offset(left, std.pointers.load(offset)))
         b := std.pointers.load(std.pointers.offset(right, std.pointers.load(offset)))
-        std.if(a `std.is_not_equal` b, { compiler.return(std.false) })
-        std.if(a `std.is_equal` (0 : std.u8), { compiler.return(std.true) })
+        std.if(a `std.is_not_equal` b, { compiler.return(std.false) }, { nothing })
+        std.if(a `std.is_equal` (0 : std.u8), { compiler.return(std.true) }, { nothing })
         std.pointers.store(offset, std.pointers.load(offset) `std.add` (1 : std.i64))
     })
     std.false
@@ -24,7 +24,7 @@ uses : (line: compiler.entity, name: std.byte_pointer) -> std.u1 = {
         argument := compiler.attributes.at(compiler.attributes.argument, std.pointers.load(index), line)
         value := compiler.attributes.get(argument, compiler.attributes.argument) |> std.extract_field(compiler.attributes.argument.value)
         text := compiler.attributes.get(value, compiler.attributes.path) |> std.extract_field(compiler.attributes.path.text)
-        std.if(is_same_text(text, name), { compiler.return(std.true) })
+        std.if(is_same_text(text, name), { compiler.return(std.true) }, { nothing })
         std.pointers.store(index, std.pointers.load(index) `std.add` (1 : std.u32))
     })
     std.false
@@ -44,7 +44,7 @@ liveness : (function: compiler.entity) -> std.u32 = {
         std.pointers.store(remaining, index)
         user := compiler.attributes.at(compiler.attributes.declared_type, index, function)
         // The value this line makes is not needed before it.
-        std.if(compiler.attributes.has(user, last_use), { std.pointers.store(live, std.pointers.load(live) `std.subtract` (1 : std.u32)) })
+        std.if(compiler.attributes.has(user, last_use), { std.pointers.store(live, std.pointers.load(live) `std.subtract` (1 : std.u32)) }, { nothing })
         earlier := std.stack.allocate(std.u32)
         std.pointers.store(earlier, (0 : std.u32))
         _ : void = std.while({ std.pointers.load(earlier) `std.is_less` index }, {
@@ -54,8 +54,8 @@ liveness : (function: compiler.entity) -> std.u32 = {
                 std.if(uses(user, name), {
                     compiler.attributes.set(line, last_use(user))
                     std.pointers.store(live, std.pointers.load(live) `std.add` (1 : std.u32))
-                })
-            })
+                }, { nothing })
+            }, { nothing })
             std.pointers.store(earlier, std.pointers.load(earlier) `std.add` (1 : std.u32))
         })
         std.pointers.store(most, std.maximum(std.pointers.load(most), std.pointers.load(live)))
