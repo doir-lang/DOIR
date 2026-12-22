@@ -1,0 +1,120 @@
+// The heap a Mizu program is linked with (`[M-Heap]`): `std.os.heap` over `mizu.memory.grow`.
+// It refuses exactly when the reference heap does (`[OS-Heap]`), and also when the region cannot grow or an address would overflow.
+
+word : alias = std.u64
+word_pointer : type = compiler.types.pointer(word)
+zero : word = 0
+one : word = 1
+eight : word = 8
+word_bits : word = 64
+// Blocks are whole chunks, which `reallocate` copies one at a time.
+chunk : type = compiler.types.array(word, eight)
+chunk_pointer : type = compiler.types.pointer(chunk)
+chunk_bytes : word = 64
+// The reference heap's capacity in bytes, `heapCapacity`.
+capacity : word = 65536
+// What `mizu.memory.grow` gives when it refuses.
+refused : word = 0xFFFFFFFFFFFFFFFF
+
+heap_state : type = {
+    next : std.u64      // Where the next block may start.
+    end : std.u64       // The end of the region, 0 before the first call.
+    in_use : std.u64    // The bytes the live blocks hold.
+    start : std.u64     // Where the region starts.
+    live : std.u64      // How many blocks are live.
+}
+heap_state_pointer : type = compiler.types.pointer(heap_state)
+// Where the state is, which linking gives.
+heap_state_address : () -> heap_state_pointer
+
+mizu : namespace = {
+    memory : namespace = {
+        grow : (bytes: std.u64) -> std.u64
+    }
+}
+
+add_to := (cell: word_pointer, amount: word) -> void = {
+    std.pointers.store(cell, std.pointers.load(cell) `std.add` amount)
+}
+
+// A block's size in bytes is the word before it.
+size_of := (allocation: std.byte_pointer) -> word_pointer = {
+    before := std.pointers.offset(allocation, (-8 : std.i64))
+    cell : word_pointer = std.reinterpret_bits(before)
+    cell
+}
+
+std : namespace = {
+    os : namespace = {
+        heap : namespace = {
+            allocate := (bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer = {
+                state := heap_state_address()
+                next := std.types.field_pointer(state, heap_state.next)
+                end := std.types.field_pointer(state, heap_state.end)
+                in_use := std.types.field_pointer(state, heap_state.in_use)
+                partial_byte : word = std.numbers.widen(bits `std.remainder` eight `std.is_not_equal` zero)
+                bytes := bits `std.divide` eight `std.add` partial_byte
+                std.if(bytes `std.is_greater` (capacity `std.subtract` std.pointers.load(in_use)), { compiler.return(std.pointers.null) })
+                // The first call finds where the region ends, which is where the heap starts.
+                std.if(std.pointers.load(end) `std.is_equal` zero, {
+                    region := mizu.memory.grow(zero)
+                    std.if(region `std.is_equal` refused, { compiler.return(std.pointers.null) })
+                    std.pointers.store(next, region)
+                    std.pointers.store(end, region)
+                    std.pointers.store(std.types.field_pointer(state, heap_state.start), region)
+                })
+                // The block starts at the first multiple of its alignment past a word for its size.
+                alignment : word = std.if(alignment_bits `std.is_less` word_bits, { eight }, { alignment_bits `std.divide` eight })
+                size := bytes `std.divide` chunk_bytes `std.add` one `std.multiply` chunk_bytes
+                lowest := std.pointers.load(next) `std.add` eight
+                std.if(lowest `std.would_overflow.add` alignment, { compiler.return(std.pointers.null) })
+                address := lowest `std.add` alignment `std.subtract` one `std.divide` alignment `std.multiply` alignment
+                std.if(address `std.would_overflow.add` size, { compiler.return(std.pointers.null) })
+                new_next := address `std.add` size
+                std.if(new_next `std.is_greater` std.pointers.load(end), {
+                    grown := mizu.memory.grow(new_next `std.subtract` std.pointers.load(end))
+                    std.if(grown `std.is_equal` refused, { compiler.return(std.pointers.null) })
+                    std.pointers.store(end, new_next)
+                })
+                std.pointers.store(next, new_next)
+                allocation : std.byte_pointer = std.reinterpret_bits(address)
+                std.pointers.store(size_of(allocation), bytes)
+                add_to(in_use, bytes)
+                add_to(std.types.field_pointer(state, heap_state.live), one)
+                allocation
+            }
+
+            free := (allocation: std.byte_pointer) -> void = {
+                std.if(std.pointers.is_null(allocation), { compiler.return(nothing) })
+                state := heap_state_address()
+                live := std.types.field_pointer(state, heap_state.live)
+                add_to(std.types.field_pointer(state, heap_state.in_use), std.negate(std.pointers.load(size_of(allocation))))
+                add_to(live, std.negate(one))
+                // With no block left live, the region is used again from its start.
+                std.if(std.pointers.load(live) `std.is_equal` zero, {
+                    std.pointers.store(std.types.field_pointer(state, heap_state.next), std.pointers.load(std.types.field_pointer(state, heap_state.start)))
+                })
+            }
+
+            reallocate := (allocation: std.byte_pointer, bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer = {
+                // The old block stays live while the new one is allocated, as the reference heap counts it.
+                fresh := allocate(bits, alignment_bits)
+                std.if(std.logical_not(std.logical_not(std.pointers.is_null(allocation)) `std.logical_and` std.logical_not(std.pointers.is_null(fresh))), { compiler.return(fresh) })
+                old_bytes := std.pointers.load(size_of(allocation))
+                new_bytes := std.pointers.load(size_of(fresh))
+                count : word = std.if(new_bytes `std.is_less` old_bytes, { new_bytes }, { old_bytes })
+                copied : word_pointer = std.stack.allocate(word)
+                std.pointers.store(copied, zero)
+                std.while({ std.pointers.load(copied) `std.is_less` count }, {
+                    index := std.pointers.load(copied)
+                    from : chunk_pointer = std.reinterpret_bits(std.pointers.offset(allocation, index))
+                    to : chunk_pointer = std.reinterpret_bits(std.pointers.offset(fresh, index))
+                    std.pointers.store(to, std.pointers.load(from))
+                    std.pointers.store(copied, index `std.add` chunk_bytes)
+                })
+                free(allocation)
+                fresh
+            }
+        }
+    }
+}

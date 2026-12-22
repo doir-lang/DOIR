@@ -1,0 +1,95 @@
+// The heap's edges, each check adding its own power of two: alignment, sizes in bits rounded up to bytes, contents kept by growing and shrinking, and refusing exactly past the capacity (`[OS-Heap]`).
+// On Mizu this runs the heap of `std/mizu.heap.doir` (`[M-Heap]`).
+// outcome: returned 255:u64
+
+word : alias = std.u64
+word_pointer : type = compiler.types.pointer(word)
+zero : word = 0
+one : word = 1
+eight : word = 8
+// 64 KiB in bits, the reference heap's capacity, and one bit more.
+capacity : word = 524288
+past_capacity : word = 524289
+
+std : namespace = {
+    os : namespace = {
+        heap : namespace = {
+            allocate : (bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer
+            free : (allocation: std.byte_pointer) -> void
+            reallocate : (allocation: std.byte_pointer, bits: std.u64, alignment_bits: std.u64) -> std.byte_pointer
+        }
+    }
+}
+
+// `value` when `holds`, and otherwise 0.
+score := (holds: std.u1, value: word) -> word = {
+    given : word = std.if(holds, { value }, { zero })
+    given
+}
+
+at := (allocation: std.byte_pointer, index: word) -> word_pointer = {
+    cell : word_pointer = std.reinterpret_bits(std.pointers.offset(allocation, index `std.multiply` eight))
+    cell
+}
+
+fill := (allocation: std.byte_pointer, count: word) -> void = {
+    index := std.stack.allocate(word)
+    std.pointers.store(index, zero)
+    std.while({ std.pointers.load(index) `std.is_less` count }, {
+        current := std.pointers.load(index)
+        std.pointers.store(at(allocation, current), current `std.add` one)
+        std.pointers.store(index, current `std.add` one)
+    })
+}
+
+sum := (allocation: std.byte_pointer, count: word) -> word = {
+    index := std.stack.allocate(word)
+    total := std.stack.allocate(word)
+    std.pointers.store(index, zero)
+    std.pointers.store(total, zero)
+    std.while({ std.pointers.load(index) `std.is_less` count }, {
+        current := std.pointers.load(index)
+        std.pointers.store(total, std.pointers.load(total) `std.add` std.pointers.load(at(allocation, current)))
+        std.pointers.store(index, current `std.add` one)
+    })
+    std.pointers.load(total)
+}
+
+main := () -> std.u64 = {
+    // A block of one bit is a byte, and the next one is aligned to 256 bytes.
+    small := std.os.heap.allocate(one, eight)
+    aligned := std.os.heap.allocate((640 : std.u64), (2048 : std.u64))
+    address : word = std.reinterpret_bits(aligned)
+    checks := std.stack.allocate(word)
+    std.pointers.store(checks, score(address `std.remainder` (256 : std.u64) `std.is_equal` zero, one))
+    note := std.pointers.load(checks)
+
+    // Ten words move to a block of forty and back to one of five, keeping what fits.
+    fill(aligned, (10 : std.u64))
+    grown := std.os.heap.reallocate(aligned, (2560 : std.u64), (64 : std.u64))
+    after_growing := score(sum(grown, (10 : std.u64)) `std.is_equal` (55 : std.u64), (2 : std.u64))
+    shrunk := std.os.heap.reallocate(grown, (320 : std.u64), (64 : std.u64))
+    after_shrinking := score(sum(shrunk, (5 : std.u64)) `std.is_equal` (15 : std.u64), (4 : std.u64))
+
+    // With 41 bytes live, a block of 65,495 fits and one of a bit more does not.
+    refused := std.os.heap.allocate((523961 : std.u64), eight)
+    refuses_past := score(std.pointers.is_null(refused), (8 : std.u64))
+    rest := std.os.heap.allocate((523960 : std.u64), eight)
+    fits_exactly := score(std.logical_not(std.pointers.is_null(rest)), (16 : std.u64))
+    // A refused `reallocate` leaves its block alone.
+    unmoved := std.os.heap.reallocate(shrunk, (640 : std.u64), (64 : std.u64))
+    keeps := score(std.pointers.is_null(unmoved) `std.logical_and` (sum(shrunk, (5 : std.u64)) `std.is_equal` (15 : std.u64)), (32 : std.u64))
+
+    // Freeing null does nothing, and freeing everything gives the whole capacity back.
+    nothing_there : std.byte_pointer = std.pointers.null
+    std.os.heap.free(nothing_there)
+    std.os.heap.free(rest)
+    std.os.heap.free(small)
+    std.os.heap.free(shrunk)
+    too_much := std.os.heap.allocate(past_capacity, eight)
+    refuses_too_much := score(std.pointers.is_null(too_much), (64 : std.u64))
+    everything := std.os.heap.reallocate(nothing_there, capacity, eight)
+    gives_everything := score(std.logical_not(std.pointers.is_null(everything)), (128 : std.u64))
+    std.os.heap.free(everything)
+    note `std.add` after_growing `std.add` after_shrinking `std.add` refuses_past `std.add` fits_exactly `std.add` keeps `std.add` refuses_too_much `std.add` gives_everything
+}

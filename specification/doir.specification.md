@@ -5592,54 +5592,6 @@ def LowerContext.lowerInstruction (c : LowerContext) : MInst → Lowering Unit
     else emitMizu { opcode := .add, modifier := wordModifier, d := virtual d, a := virtual s }
 ```
 
-### The heap on Mizu
-
-### **[M-Heap] The heap on Mizu.**
-
-Mizu has no heap of its own (`[MZ-Grow]`), so DOIR's Mizu backend links the reference heap (`[OS-Heap]`) into every Mizu program that declares one of its functions: `std.os.heap.allocate`, `free` and `reallocate` become Mizu virtual code, and the program gains Mizu's `mizu.memory.grow` and the heap's own functions after the module's.
-The heap keeps its state in five words past the module's statics, where the graph semantics' memory would put its first stack block, which Mizu's memory keeps elsewhere.
-
-- It refuses exactly when the reference heap does: when the bytes of the live blocks, counting the old block of a `reallocate`, would pass `heapCapacity`.
-  A target may refuse elsewhere too; this heap also refuses when the region cannot grow or an address would overflow, which no worked program reaches.
-- A block is the next multiple of its alignment past a word holding its size in bytes, at the end of what the heap has used, which it grows the region past with `mizu.memory.grow` when it must.
-  Freeing the last live block starts the region over, so a program that frees everything it allocates never runs out of the region.
-- Freeing, or reallocating, what the heap did not give is undefined (`[OS-Heap]`), and this heap does not detect it.
-- Neither the heap's code nor `mizu.memory.grow`'s function holds a `yield` (`[MZ-HostFunction]`), so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
-  That is also what makes the heap safe with threads on Lean Mizu, which switches threads only there; an engine that runs threads in parallel must run a heap call as one step, as if under a lock.
-- Its accesses to its state are plain accesses of the thread that calls it, so a recording (`[MZ-Record]`) of two threads using the heap shows them racing on its state, a race the reference heap does not have.
-
-A prototype of the heap with other arguments stays the host's, as the reference semantics leaves it.
-
-```lean
-def heapLibrary (state : Nat) (functions : HeapFunctions) : List VirtualEntry :=
-  [.prototype { name := "mizu.memory.grow", parameters := 1, returns := true },
-   .definition (heapAllocateFunction state functions),
-   .definition (heapFreeFunction state),
-   .definition (heapReallocateFunction functions)]
-```
-
-### Running machine code
-
-### **[M-Run] Running machine code**
-
-: the operation code `[MZ-Target]` makes of `[M-Lower]`'s virtual code, run by Mizu (`[MZ-Run]`) under the schedule, its arguments in `a0`, `a1`, …, and its results and events read back as graph values.
-
-```lean
-def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 60000000)
-    (host : Host := defaultHost) (schedule : Schedule := roundRobin) : Outcome × Array Event :=
-  let m := p.module
-  match lower p, m.function? f with
-  | .error d, _ => (.stuck s!"{d}", #[])
-  | _, none => (.stuck s!"no function {f}", #[])
-  | .ok program, some function =>
-    match _root_.Mizu.compile program, entrySetup m function arguments with
-    | .error message, _ => (.stuck s!"[MZ-Target] {message}", #[])
-    | _, none => (.stuck "[M-Run] the arguments do not fit the entry's parameters", #[])
-    | .ok operations, some (resultAddress, stackPointer, words) =>
-      outcomeOf m function resultAddress
-        (_root_.Mizu.runCompiled operations program f words stackPointer fuel (mizuHost m host) schedule)
-```
-
 ### What machine code must satisfy
 
 ### **[M-Term] Machine code ends in a jump, a return, a tail call or a trap**
@@ -5686,8 +5638,9 @@ def checkOrder (machineFunction : MFunction) : Check Unit := do
       let sets := entry ++ incoming
       let meet : Option (List Reg) := match sets with
         | [] => none
-        | s :: rest => some (s.filter fun r => rest.all (·.contains r))
-      if meet.map (·.eraseDups.mergeSort) != (inSets[programCounter]!).map (·.eraseDups.mergeSort) then
+        | s :: rest => some (s.eraseDups.filter fun r => rest.all (·.contains r))
+      -- A round only ever takes registers out of a set, so a set changed exactly when its size did.
+      if meet.map (·.length) != (inSets[programCounter]!).map (·.length) then
         inSets := inSets.set! programCounter meet
         changed := true
     if !changed then break
@@ -5936,6 +5889,55 @@ def translateLine (lowered : Lower.Lowered) (scope : Lower.FullPath) (result : T
 ```
 
 ### Machine programs from `.ir.doir`
+
+### The heap on Mizu
+
+### **[M-Heap] The heap on Mizu.**
+
+Mizu has no heap of its own (`[MZ-Grow]`), so DOIR's Mizu backend links the heap of `std/mizu.heap.doir` into every Mizu program that declares one of the reference heap's functions (`[OS-Heap]`).
+It is DOIR like any other, over Mizu's `mizu.memory.grow`, lowered as a program of its own; the program gains its functions after the module's, and the prototypes call them.
+The heap keeps its state in five words past the module's statics, where the graph semantics' memory would put its first stack block, which Mizu's memory keeps elsewhere.
+
+- It refuses exactly when the reference heap does: when the bytes of the live blocks, counting the old block of a `reallocate`, would pass `heapCapacity`.
+  A target may refuse elsewhere too; this heap also refuses when the region cannot grow or an address would overflow, which no worked program reaches.
+- A block is whole chunks of 64 bytes, starting at the next multiple of its alignment, and at least of 8, past a word holding its size in bytes.
+  It goes at the end of what the heap has used, which grows the region with `mizu.memory.grow` when it must.
+  Freeing the last live block starts the region over, so a program that frees everything it allocates never runs out of the region.
+- Freeing, or reallocating, what the heap did not give is undefined (`[OS-Heap]`), and this heap does not detect it.
+- Neither the heap's code nor `mizu.memory.grow`'s function holds a `yield` (`[MZ-HostFunction]`), so a thread switches nowhere inside a heap call, as in the reference semantics, where a heap call is not a synchronizing operation (`[OS-Thread]`).
+  That is also what makes the heap safe with threads on Lean Mizu, which switches threads only there; an engine that runs threads in parallel must run a heap call as one step, as if under a lock.
+- Its accesses to its state are plain accesses of the thread that calls it, so a recording (`[MZ-Record]`) of two threads using the heap shows them racing on its state, a race the reference heap does not have.
+
+A prototype of the heap with other arguments stays the host's, as the reference semantics leaves it.
+
+```lean
+def heapProgram : Check MProgram := do
+  let statements ← (Surface.parseSurface (include_str "../../std/mizu.heap.doir")).mapError Lower.tagged
+  let (program, _) ← Surface.desugarFrom 0 statements
+  ofLowered (← Lower.lowerBuild [{ program, surface := true }])
+```
+
+### Running machine code
+
+### **[M-Run] Running machine code**
+
+: the operation code `[MZ-Target]` makes of `[M-Lower]`'s virtual code, run by Mizu (`[MZ-Run]`) under the schedule, its arguments in `a0`, `a1`, …, and its results and events read back as graph values.
+
+```lean
+def runMachine (p : MProgram) (f : FuncId) (arguments : List Value) (fuel : Nat := 60000000)
+    (host : Host := defaultHost) (schedule : Schedule := roundRobin) : Outcome × Array Event :=
+  let m := p.module
+  match lower p, m.function? f with
+  | .error d, _ => (.stuck s!"{d}", #[])
+  | _, none => (.stuck s!"no function {f}", #[])
+  | .ok program, some function =>
+    match _root_.Mizu.compile program, entrySetup m function arguments with
+    | .error message, _ => (.stuck s!"[MZ-Target] {message}", #[])
+    | _, none => (.stuck "[M-Run] the arguments do not fit the entry's parameters", #[])
+    | .ok operations, some (resultAddress, stackPointer, words) =>
+      outcomeOf m function resultAddress
+        (_root_.Mizu.runCompiled operations program f words stackPointer fuel (mizuHost m host) schedule)
+```
 
 ## Files
 

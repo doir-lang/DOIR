@@ -400,6 +400,6 @@ Each step ends with worked programs in the corpus, so the engines have an oracle
 Steps 1 to 5 are wanted before the Phase 2 core is designed; step 6 before its pass manager is.
 
 **Size.**
-The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at about 7,150.
+The specification's budget stays at 8,000 Lean lines, not counting comments or blank lines, and it is at about 7,030.
 Steps 3 to 6 have the rest, so Lean gets only the hooks: the toy frontend, the overload sets, the liveness query and the constant-folding pass are DOIR programs in the corpus.
 A step that does not fit is a question of what to cut, not of a larger budget.
