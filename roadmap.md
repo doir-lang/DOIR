@@ -286,6 +286,11 @@ flowchart TD
      - Creek only emits DOIR's attributes and runs the pass on what contains a checked scope or pointer.
   4. **Linear values, last, in a file of their own (`DOIR/std/linear.doir`):** the prototype has no linear types, so `[[creek::must_consume]]` sets a `linear` attribute on the type and a small pass checks it.
      This pass is temporary: v2's linear types replace it, and Creek's spelling does not change.
+- **Status (2026-12-22): deliverable 1, the oracle, is done.**
+  - `tools/borrow` builds on its own, with the soundness proofs intact: from `tools/borrow`, `lake exe borrow-reference --self-test` passes its 27 examples.
+  - The proofs cover one path at a time, so the self-test also compares the graph checker with the proved path checker on 40,000 random bodies; without loops the two must agree exactly.
+  - Fixed on the way: unreachable code changed the verdict on live code, and assigning over an unconsumed linear value was accepted.
+  - **Not in the model yet, and needed before the gate can compare those cases:** borrowing through another reference, lifetimes across calls, and `[[creek::unsafe]]` blocks.
 - **Gate:** the borrow-checker suite passes under Stage-0 `bin/creek` and `targets.c11`, and every case gets the same verdict from `tools/borrow`'s `borrow-reference`.
   - **Loans:** aliasing XOR mutability, release at last use, move while borrowed, use after move, references that outlive an `Arena` or `ArenaScope`, single checked pointers, and the `[[creek::unsafe]]` boundary.
   - **Linear values:** a leak, a double consume, and a use after the consuming `defer`.
