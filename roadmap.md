@@ -207,6 +207,14 @@ flowchart TD
   1. **Day-0 `targets.c11` Smoke Gate ([doir-v2-notes.md §3.3](doir-v2-notes.md)):** Compile a representative Creek 1.0 stress test (`enum union`, `enum struct`, exhaustive `=>` `switch`, `creek::Distinct`, `constexpr type` `Vec(T)`/`PagedVec(T)`/`Map(K, V)`, `constexpr for` `creek::fields`, `creek::Allocator`, `or`/`error defer`, multi-file `.ck` modules, C `#include`) through **both** `bin/creek --target=c11 -> clang -O2 -g -Wall -Werror -fsanitize=address,undefined` and native `bin/creek`.
      Fix **only** the `format.c*.doir` / `creek/` P0/P1 defects from [defect_catalog.md](file:///home/j/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/a6422871-1738-40de-8767-fd4e66a79d27/defect_catalog.md) that actually break this subset (specifically auditing `format.c` `classify_path:1025`, `(uint16_t)` signed multiply UB, `remainder(INT_MIN,-1)`, `_pad_0`/`_Alignas` offset bug, and `emit_reloc_struct:389`).
   2. **Phase 16 (retired to v2):** v1's conformance corpus is frozen as a reference; v2 checks itself against `doir-reference` and the corpus in `tests/programs`, not against `conformance.py`.
+- **Status (2026-12-22): the smoke gate passes.**
+  - `creek/tests/creek/stage0_smoke.ck` (with `stage0_mod/`) covers the subset, and `stage0_arithmetic.ck` covers the named defects.
+    `creek_run.py` runs both natively and through C11 under the sanitizers (`creek/stage0_c11_sanitized`).
+  - **Fixed in the C11 backend:** `static` functions marked weak, signed overflow in 16-bit multiplication, and the most negative value over -1.
+  - **Fixed in the x86-64 backend:** the same division trapped for `i64`.
+  - **Fixed in speed and scale:** the C11 backend rescanned a function for every operand, compile-time memory checks scanned every allocation ever made, and one build stopped at 2^24 compiler calls.
+    `creek_1_0.ck` went from 252 s to under 3 s, and an 8,300-line program that used to be refused now compiles in 57 s.
+  - Build Creek with `--build=release` for this work; the debug build checks invariants on every step and is more than ten times slower.
 - **Gate:** Day-0 Creek 1.0 smoke test compiles cleanly under `targets.c11 -> clang -Wall -Werror -fsanitize=address,undefined` with 0 warnings and 0 sanitizer errors.
 
 ### Phase 0.5 — Pure-DOIR Polonius Borrow Checker (`std/borrow.doir`) & Stage-0 Creek Wiring (in `DOIRprototype`)
